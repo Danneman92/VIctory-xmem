@@ -343,17 +343,18 @@ pub(crate) fn amd(device: &ID3D12Device) -> bool {
 /// records a frame are refused.
 const REST: u32 = 1;
 
-/// Whether the clamps run a mesh record of x groups with y or z at 0 as
-/// (x, 1, 1) (`VICTORY_MESH_ONE_DIMENSIONAL=1`, off by default). The
-/// console's mesh dispatch is one-dimensional and the title leaves y and z
-/// at 0; by the D3D12 rule such a record runs no group, and what it was to
-/// draw is missing. VKtory documents `[1593, 0, 0]` as a filled record of
-/// this title, and the mangrove bank, the sea of the boat intro and their
-/// shadows drawn once such records ran (option G of
-/// `docs/ARCHITECTURE-PERF.md`). Either way the frame line counts them.
+/// Whether the clamps run a mesh record of x groups as (x, 1, 1) whatever
+/// its y and z hold (`VICTORY_MESH_ONE_DIM`, on; `0`: by the D3D12 rule,
+/// each of y and z at most 1). The console's mesh dispatch is
+/// one-dimensional and the title leaves y and z at 0; by the D3D12 rule
+/// such a record runs no group, and what it was to draw is missing: beaches
+/// shaded black, the mangrove bank, the sea of the boat intro and their
+/// shadows (option G of `docs/ARCHITECTURE-PERF.md`; VKtory documents
+/// `[1593, 0, 0]` as a filled record of this title). Either way the frame
+/// line counts them.
 pub(crate) fn mesh_one_dimensional() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var_os("VICTORY_MESH_ONE_DIMENSIONAL").is_some_and(|v| v == "1")
+        std::env::var_os("VICTORY_MESH_ONE_DIM").is_none_or(|v| v != "0")
     });
     *ON
 }
@@ -3864,7 +3865,7 @@ void main() {
     /// writes them (VKtory documents `[1593, 0, 0]`), is counted in the
     /// budget's sixth word by both clamps (the batch once for each execution
     /// that reads it), and runs no group by the D3D12 rule; with the rule of
-    /// `VICTORY_MESH_ONE_DIMENSIONAL` it runs as (1593, 1, 1). A dispatch
+    /// `VICTORY_MESH_ONE_DIM` it runs as (1593, 1, 1). A dispatch
     /// record of no group is counted in the seventh word.
     #[test]
     fn warp_flat_mesh_records_are_counted_and_run_one_dimensional_by_the_switch() {

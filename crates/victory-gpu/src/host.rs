@@ -2005,8 +2005,8 @@ static BUDGET_NOTES: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Indirect records since the last frame line: mesh records of x groups
-/// with y or z at 0 (run as (x, 1, 1) with `VICTORY_MESH_ONE_DIMENSIONAL=1`,
-/// as no group without), and dispatch records of no group. The clamp of one
+/// with y or z at 0 (run as (x, 1, 1), as no group with
+/// `VICTORY_MESH_ONE_DIM=0`), and dispatch records of no group. The clamp of one
 /// execution counts each record it bounds (a window clamped ahead of its
 /// executions once, its unfilled slots too); a batch counts a record once
 /// for each execution that reads it.
