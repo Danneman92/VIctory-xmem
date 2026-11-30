@@ -242,12 +242,13 @@ Result: no gain, and flickering. Reverted (`397466c`).
 | Still wait for draws | 169 |
 
 - The share of time held at a drain did not move: 34.9 % against 35.6 %. fps at the same draw counts was no better.
-- The case that was meant to pay, a barrier after draws that store nothing, happens 1.5 times a frame. Nearly every barrier follows a compute dispatch, and every dispatch stores. So the title's barriers are almost all real "this compute wrote, the next work reads" steps, not waits on unrelated work.
+- The case that was meant to pay, a barrier after draws that store nothing, happens 1.5 times a frame. Nearly every barrier follows a compute dispatch.
+- What was not measured: every dispatch was counted as storing without looking at its shader (`buffers_written` marked compute as stored unconditionally), so the "nothing that stores" count covers draws only. A dispatch that writes nothing would be unusual, but whether some barriers follow only such dispatches was not tested. Checking the dispatch's pipeline (`stores || image_stores`) would measure it.
 - About 490 groups a frame were narrowed from "compute and draws" to "compute only", which saved nothing: when no draw is pending, waiting for draws costs nothing.
 - About 169 groups a frame really wait for draws. Those and the roughly 660 waits for compute are where the 35 % goes.
-- The flickering means a skipped or narrowed wait was needed. Most likely something the tracker did not see (passes our own code inserts, clears); not found, since the change brings nothing.
+- The flickering is a correctness gap, not only a null result. Only about 60 groups a frame were skipped and about 490 narrowed, so some shader work or write did not pass through the tracker (`drew`, `buffers_written`). Candidates: passes our own code inserts ("twin to depth plane draw", `light_probe`, alias copies), render-target and depth clears, and any draw path that does not call `drew`. Any later attempt to skip, narrow or defer waits has to account for these first.
 
-What this rules out: cheap host-side barrier removal. The waits are real dependencies between the title's many small compute steps. What is left needs either knowing which resource each barrier names and which work touched it, making each small compute step finish sooner, or running compute beside drawing.
+What this shows: tracking by stage alone finds almost nothing to remove, because a dispatch precedes nearly every barrier. It does not prove every wait is needed. What is left is knowing which resource each barrier names and which work touched it, making each small compute step finish sooner, or running compute beside drawing.
 
 ## Later
 
