@@ -120,10 +120,12 @@ Every translated shader reads the title's descriptor records before touching a t
   - Shaders read the copy's place from one more row of the records' table; a record outside the copied heap is read in title memory as before. With the switch off the shaders and their cache key are as they were.
   - Checked: all 26,084 programs in `shaders.rpf` translated with the copy on validate exactly as with it off (14,247 vertex and pixel, 2,682 compute, 8,694 of 8,765 mesh; the 71 mesh programs that fail, fail the same way without it), and about 1.3 million record reads went through the copy path.
   - Risk: a slot the title changes without its stores marking it is read stale from the copy until the audit sweep reaches it (the whole heap about every 150 rounds, a few tenths of a second). Today such a slot would also miss its place in the slot table, so the marks are expected to be complete.
-- [ ] You: a test run with the switch on (the first start translates every shader again). Step 2's pages-on run is the comparison. Also play a few minutes in a busy area and look for wrong, missing or flickering textures.
-- [ ] Me: compare and check that the submit thread did not become the new limit.
+- [x] You: a test run with the switch on, plus two minutes in a busy area: no wrong, missing or flickering textures.
+- [x] Me: compare and check that the submit thread did not become the new limit.
 
 Check: fps and VRAM controller load go up with no visual errors. This is the step expected to win the most, 10 to 30 % of GPU frame time by the estimate in the report.
+
+Result: no visual errors and no GPU faults, but no clear gain either. The copy was live from loading on (38 MB, on the card). By draws per frame, against step 2 with page moves on: 27.7 against 27.2 fps at 8 to 10k draws, 26.2 against 24.5 at 10 to 12k, a gain of 2 to 7 % that is within the noise of one run. VRAM controller load (7 %), power (181 W) and GPU load did not move. The submit thread did not become the limit (30.5 ms busy a frame against 34.4). So the records' trip to RAM is not what keeps the card waiting, and the report's 10 to 30 % estimate does not hold on this card. The switch stays on the branch, off by default.
 
 ## Step 7: batch the page-table edits (P2)
 
@@ -171,3 +173,4 @@ Main's page moves skip the committed GPU heaps (at least 2.3 GB) and move at mos
 |---|---|---|---|---|---|---|---|
 | 2 | pages on | 27.0 / 23.3 | 8.6 | 93 % (log: 97 %) | 7 % | 182 W | 7,660 draws a frame; sclk 2,720 MHz median. Descriptor pool (7): 52 of 185 MB on the card, 80 MB touched by the CPU |
 | 2 | pages off | 28.8 / 23.9 (median 27.2) | 8.7 | 93 % (log: 97 %) | 7 % | 180 W | 7,070 draws a frame; the mean is lifted by two low-draw windows (63 and 45 fps) at the start and end |
+| 6 | records copy on | 26.5 / 24.4 (median 26.7) | 13.9 | 94 % (log: 97 %) | 7 % | 181 W | 10,130 draws a frame (a busier run than step 2: compare by draws); 4 min incl. 2 min in a busy area; no visual errors |
