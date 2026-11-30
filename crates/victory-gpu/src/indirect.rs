@@ -639,23 +639,6 @@ fn renew() -> Option<&'static Clamp> {
         .as_ref()
 }
 
-/// Whether indirect executions read clamped arguments. `VICTORY_INDIRECT_CLAMP=0`
-/// leaves the title's arguments unclamped, to measure what the clamp costs:
-/// a record that asks for too much then runs as asked, which can hang the
-/// card. Not for play.
-pub(crate) fn clamps() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_INDIRECT_CLAMP").is_none_or(|v| v != "0");
-        if !on {
-            tracing::warn!(
-                "VICTORY_INDIRECT_CLAMP=0: indirect executions read the title's arguments unclamped (for measuring only; bad arguments can hang the card)"
-            );
-        }
-        on
-    })
-}
-
 pub(crate) fn renews() -> bool {
     renew().is_some()
 }

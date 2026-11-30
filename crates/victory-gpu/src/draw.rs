@@ -5331,19 +5331,6 @@ impl State {
         if in_place {
             in_place_indirect(arguments, kind);
         }
-        // Measuring only (`VICTORY_INDIRECT_CLAMP=0`): the title's arguments
-        // as they are, with no batch or window.
-        let raw = (!crate::indirect::clamps()).then(|| {
-            args.refresh(list, arguments, len);
-            if let Some((s, at)) = &counter {
-                s.refresh(list, *at, 4);
-            }
-            (args.buffer.clone(), args.offset(arguments))
-        });
-        if raw.is_some() {
-            self.window = None;
-            self.batch = None;
-        }
         let ordered = in_place;
         // Alone: no batch at all. Else a batch that a shader writing buffers
         // was recorded after is not used: a new one is opened here, after it.
@@ -5351,7 +5338,7 @@ impl State {
             self.window = None;
         }
         // One record without a count: clamped in a batch (`batches`).
-        let batch = if max == 1 && count.is_none() && raw.is_none() {
+        let batch = if max == 1 && count.is_none() {
             args.refresh(list, arguments, len);
             self.batched(list, &args, arguments, kind)
         } else {
@@ -5386,7 +5373,7 @@ impl State {
                     && (offset - w.base) / u64::from(w.step) < u64::from(w.records)
             })
             .map(|w| (w.scratch.clone(), offset - w.base));
-        let (bounded, at) = match raw.or(batch).or(hit) {
+        let (bounded, at) = match batch.or(hit) {
             Some(hit) => hit,
             None => {
                 // A record a short step after the last window's last one

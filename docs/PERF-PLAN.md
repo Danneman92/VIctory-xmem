@@ -102,10 +102,14 @@ About 9,000 indirect draws per frame have their arguments checked by a compute p
 The current code already batches the way VKtory does (`crates/victory-gpu/src/indirect/batch.rs`): one pass clamps every single-record execution between two points where their arguments may change, and the step 4 run shows every clamp going through such batches (0 clamped alone, about 172 passes a frame). A batch ends whenever a title barrier waits for a draw or dispatch whose shaders can store to buffers, whether or not they could have touched the arguments. So what is left to try is fewer batch ends, and the first question is how much the clamp costs at all.
 
 - [x] Me: fix the counter that always reported every in-place execution as clamped alone (`draw.rs:294`; it now counts only those clamped alone), and add `VICTORY_INDIRECT_CLAMP=0`, which skips the clamp and reads the title's arguments as they are. Branch `perf`.
-- [ ] You: one test run with `VICTORY_INDIRECT_CLAMP=0` (only for measuring: a bad record can hang the GPU). Step 2's pages-on run is the comparison.
-- [ ] Me: compare. If clamp-off gains little, step 5 ends here. If it gains a lot, end batches only where the written buffers can hold arguments, and measure again.
+- [x] You: one test run with `VICTORY_INDIRECT_CLAMP=0`.
+- [x] Me: compare.
 
 Check: clamp-off shows whether the 172 passes a frame are worth working on.
+
+Result: clamp-off cannot be measured. Two seconds into the first world draws (about 530 a frame, still in the loading screen) the graphics ring timed out, its reset failed, and the kernel reset the whole GPU (VRAM lost), which took the GNOME session down with it. The title's arguments do need the clamp, even at load. I removed the switch again; the counter fix stays.
+
+Step 5 is parked. The cost of the 172 passes a frame can still be measured without running unclamped, from a GPU capture (step 10, RGP): the gaps around the clamp passes show what the drains cost. If that shows a large share, the next change is to end batches only where the written buffers can hold arguments.
 
 ## Step 6: keep a VRAM copy of the descriptor records (P1)
 
