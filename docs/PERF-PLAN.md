@@ -6,6 +6,8 @@ Each step lists what you do (play, rebuild, run root commands) and what I do (co
 
 Work happens on a branch `perf`, cut from `fsr-output`, one commit per step. Every code change ships behind an environment switch that is off by default until its check passes, so `main` and `fsr-output` stay playable.
 
+After steps 1 to 10, `docs/RESEARCH-PERF-DEEP-DIVE.md` re-examined every result here against the code, the drivers and the kernel. It corrects four statements below (marked "Corrected") and sets the order of what comes next: three measurements that need no new code, then the fixes it ranks.
+
 ## How every test run works
 
 These conditions apply to every run in steps 1 to 9, so that two runs can be compared.
@@ -51,7 +53,7 @@ This is the measurement the later steps compare against. It also shows whether m
 
 Check: if page moves raise fps and VRAM controller load, memory placement is the right lever and step 6 gets priority. If most of the descriptor pool is struck, step 6 is required.
 
-Result: page moves help a little where it is busy (fps by draws per frame, page moves on against off: 27.8 against 26.8 at 6 to 8k draws, 27.2 against 25.3 at 8 to 10k), about 4 to 7 %, close to the noise of a 2-minute run. GPU load, VRAM controller load (7 %) and power (180 W) do not move at all. So moving title pages as main does is not the big lever. The card reports itself busy 93 to 97 % of the time at full clock but draws only about half its 355 W board power and barely uses its VRAM bandwidth: it is mostly waiting, not computing. Most of the descriptor pool stays in RAM (52 of 185 MB on the card, 80 MB touched by the CPU), so step 6 is still required, and steps 3 to 5 should show where the waiting comes from.
+Result: page moves help a little where it is busy (fps by draws per frame, page moves on against off: 27.8 against 26.8 at 6 to 8k draws, 27.2 against 25.3 at 8 to 10k), about 4 to 7 %, close to the noise of a 2-minute run. GPU load, VRAM controller load (7 %) and power (180 W) do not move at all. So moving title pages as main does is not the big lever. The card reports itself busy 93 to 97 % of the time at full clock but draws only about 57 % of its 315 W board power (it is an RX 7900 XT, not the XTX the earlier notes assumed) and barely uses its VRAM bandwidth: it is mostly waiting, not computing. Most of the descriptor pool stays in RAM (52 of 185 MB on the card, 80 MB touched by the CPU), so step 6 is still required, and steps 3 to 5 should show where the waiting comes from.
 
 ## Step 3: count the GPU drains from page-table edits (E2)
 
@@ -76,6 +78,8 @@ Result (5 s at the house, about 26 fps and 10,500 draws a frame):
 
 About one graphics job in four waits for a VM flush, so about 14 times a frame the card drains before going on. That is not "close to every job", but it is not few either. The bigger surprise is `sdma1`: about 105 jobs a frame on a copy engine. They are most likely the kernel's page-table updates for the patched Mesa's map and unmap calls (the game log counts over half a million maps and 150,000 unmaps in a few minutes); the kernel runs page-table updates on the SDMA rings, but which ring these are is not confirmed. Graphics jobs that need those updates wait for them. Step 7 batches exactly these edits, so it stays in the plan at its place; it is worth more than the flush count alone suggests.
 
+Corrected by the deep dive (section 4): the last sentence is wrong. The edits already arrive in about 9 bursts a frame, fewer than the 17 flights, and the kernel makes every submission wait for a page-table job whatever it reads, so batching per submission (step 7 as written) saves almost nothing. Only applying edits once per frame cuts the count. The whole cost is estimated at 0.5 to 2 ms a frame.
+
 ## Step 4: diagnostics build for the counts the normal build hides (E5)
 
 - [x] Me: build the diagnostics version (`PROFILE=diag ./build.sh` in the distrobox) and point `run.conf` at it with `EXE=`, plus `VICTORY_PORT_TIMES=1`.
@@ -88,7 +92,7 @@ Result (medians over the 2 min 20 s run; the diagnostics build ran at 25 fps and
 
 - Indirect-argument clamp passes: about 172 a frame, covering about 9,500 indirect executions, every one of them clamped. 5,650 of those are mesh draws.
 - The title's barrier calls: about 920 a frame, 710 of them making draws wait.
-- The card's time on all compute dispatches, clamp passes included: only 2.4 ms a frame in 177 dispatches (by their own timestamps), plus 1.3 ms for FSR. So the clamp work itself is cheap. What most likely costs is the drain around each of the 172 passes, where the card finishes all earlier drawing before the clamp runs and the next draws wait for it; step 5's clamp-off run measures that.
+- The card's time on our own port dispatches: 2.4 ms a frame in 177 dispatches (by their own timestamps), plus 1.3 ms for FSR. Corrected by the deep dive (sections 3 and 5): this does not include the clamp passes or the title's own dispatches, which were not timed (`VICTORY_RT_STAMPS` was not set; the log line names the switch either way). What the clamp passes and the drains around them cost is unmeasured.
 - Uploads and copies: nothing moves over the bus during play (0 MB of host copies a frame, 40 KB of title buffer copies in place).
 - The CPU side waits about 8.5 ms a frame for the card (the cap of 256 lists in flight), and the thread that lands finished work sits idle 33 to 40 ms a frame waiting for the card. The game is GPU-bound, as in step 2.
 - Texture waits: late textures arrive in about 0.2 s at the median, but the slowest take seconds. That is pop-in, not frame time.
@@ -155,9 +159,9 @@ Main's page moves skip the committed GPU heaps (at least 2.3 GB) and move at mos
 
 - [x] Me: add the capture settings to `run.conf` (`MESA_VK_TRACE=rgp`, `MESA_VK_TRACE_TRIGGER=/tmp/trigger`, instruction timing off, `RADV_PROFILE_PSTATE=none` because the game makes several Vulkan devices and only one may hold the profiling clocks).
 - [x] You: installed Radeon GPU Profiler (now in `~/.local/opt/rdts`, `RadeonGPUProfiler` on the path).
-- [x] Capture: RADV first refused it ("hang condition", the card was not in a profiling power mode). With the card in `profile_peak` and the capture asked again, the game stopped drawing within seconds (hang watch at 23:20:27), lost its device and the whole PC crashed hard; no capture survived (it was in `/tmp`).
+- [x] Capture: RADV first refused it ("hang condition", the card was not in a profiling power mode). With the card in `profile_peak` and the capture asked again, the game stopped drawing within seconds (hang watch at 23:20:27), lost its device and the whole PC crashed hard.
 
-Result: a thread-trace capture of this game hangs this card, so step 10 is off. The capture settings are out of `run.conf`. What the capture was to show (how long the card waits at barriers, clamp passes and page-table flushes) can be measured instead with the card's own timestamps in a diagnostics build, which is what the build already does for dispatches (`VICTORY_RT_STAMPS`).
+Result: step 10 is off for now. The capture settings are out of `run.conf`. Corrected by the deep dive (section 5): RADV did write a capture to `/tmp` (22:20:22 UTC); the card hung about 5 s later during normal frames, and the file was lost with `/tmp` at reboot. The most likely cause is forcing `profile_peak` while the game ran. A retry is possible under the conditions listed there, as the last measurement to try. What the capture was to show can be measured first with the card's own timestamps in the diagnostics build (`VICTORY_RT_STAMPS=1`, `VICTORY_PASS_SAMPLE=1`, `VICTORY_CARD_TILES`).
 
 ## Later
 
