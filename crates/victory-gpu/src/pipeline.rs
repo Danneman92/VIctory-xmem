@@ -155,9 +155,6 @@ pub(crate) struct Translated {
     /// Whether the shader's code can store to buffer memory ([`stores`]);
     /// true when its code is not known.
     pub(crate) stores: bool,
-    /// Whether it can store to a texture ([`image_stores`]); true when its
-    /// code is not known.
-    pub(crate) image_stores: bool,
     /// Whether it can store through raw addresses ([`stores_by_address`]).
     pub(crate) stores_by_address: bool,
 }
@@ -227,7 +224,6 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
     };
     let host = crate::shader_cache::host_shader(container)?;
     let stores = programs.is_empty() || programs.iter().any(stores);
-    let image_stores = programs.is_empty() || programs.iter().any(image_stores);
     let threads = programs.iter().find_map(|p| match &p.io {
         victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => {
             Some(cs.threads)
@@ -252,7 +248,6 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         used,
         tables,
         stores,
-        image_stores,
         stores_by_address,
     })
 }
@@ -417,23 +412,6 @@ fn stores(program: &victory_shader::NativeProgram) -> bool {
             Encoding::Sop1 => name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64")),
             _ => false,
         }
-    })
-}
-
-/// Whether a console program can store to a texture: an image store or
-/// atomic, or an image instruction outside our table. With [`stores`],
-/// everything a shader can write besides its render targets
-/// (`crate::waits::Since`).
-#[cfg(windows)]
-fn image_stores(program: &victory_shader::NativeProgram) -> bool {
-    use victory_shader::gfx10::{Encoding, decode};
-    let Ok(code) = decode(&program.code) else {
-        return true;
-    };
-    code.iter().any(|i| {
-        i.encoding == Encoding::Mimg
-            && i.name()
-                .is_none_or(|n| n.contains("store") || n.contains("atomic"))
     })
 }
 
