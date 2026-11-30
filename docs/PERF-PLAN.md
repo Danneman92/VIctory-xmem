@@ -225,6 +225,30 @@ Second sample, same area, with the command processor's stall registers (27,638 s
 - Context rolls hold the engine 7.5 % of the time: worth a look after the barriers.
 - The same script gives a before-and-after figure for any barrier change: this share should fall.
 
+## Step 13: wait at a title barrier only for what was written since the last wait (deep dive fix)
+
+- [x] Me: `VICTORY_WAIT_FOR_WRITERS=1` (commit `b24208d`): per host list, track which stages ran anything and which ran a shader that can store since the last wait; a title barrier group then waits only for the stages that still have something to wait for.
+- [x] You: one run with the switch on, same area, with the status sampler.
+
+Result: no gain, and flickering. Reverted (`397466c`).
+
+| Per frame (medians over the sampled minute) | |
+|---|---|
+| Title groups that name stages | 697 |
+| Have to wait for every stage they name | 156 |
+| Narrowed to fewer stages | 492 |
+| Skipped, nothing ran since the last wait | 59 |
+| Skipped, something ran but nothing that stores | 1.5 |
+| Still wait for draws | 169 |
+
+- The share of time held at a drain did not move: 34.9 % against 35.6 %. fps at the same draw counts was no better.
+- The case that was meant to pay, a barrier after draws that store nothing, happens 1.5 times a frame. Nearly every barrier follows a compute dispatch, and every dispatch stores. So the title's barriers are almost all real "this compute wrote, the next work reads" steps, not waits on unrelated work.
+- About 490 groups a frame were narrowed from "compute and draws" to "compute only", which saved nothing: when no draw is pending, waiting for draws costs nothing.
+- About 169 groups a frame really wait for draws. Those and the roughly 660 waits for compute are where the 35 % goes.
+- The flickering means a skipped or narrowed wait was needed. Most likely something the tracker did not see (passes our own code inserts, clears); not found, since the change brings nothing.
+
+What this rules out: cheap host-side barrier removal. The waits are real dependencies between the title's many small compute steps. What is left needs either knowing which resource each barrier names and which work touched it, making each small compute step finish sooner, or running compute beside drawing.
+
 ## Later
 
 - Async compute: run the title's compute work on its own GPU queue. Large and risky, so only once the steps above have shown how much GPU time is still idle.
