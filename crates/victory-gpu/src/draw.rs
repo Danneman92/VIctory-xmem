@@ -307,6 +307,7 @@ pub(crate) fn in_place_indirect_line(frames: f64) {
     crate::indirect::batch::line(frames);
     #[cfg(feature = "diagnostics")]
     crate::waits::line(frames);
+    crate::waits::held_line(frames);
     let [all, alone] = [0, 1].map(|i| IN_PLACE_INDIRECT[i].swap(0, Ordering::Relaxed));
     if all == 0 {
         return;
@@ -413,6 +414,9 @@ pub(crate) struct State {
     /// The records clamped in a batch, if later executions may still read
     /// them ([`batches`]).
     batch: Option<Batch>,
+    /// What was recorded since the card last waited at a title barrier
+    /// ([`State::waits_for`]).
+    since: crate::waits::Since,
     /// The user data bound last, of the last stage that has some (for the
     /// report of a removed device, `crate::host::indirects`).
     #[cfg(feature = "diagnostics")]
@@ -1051,6 +1055,8 @@ impl State {
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
         self.host_heaps = [usize::MAX; 2];
+        // What it dispatched stores, and is not counted here.
+        self.since = Default::default();
     }
 
     pub(crate) fn set_heaps(&mut self, heaps: &[This]) {
@@ -4126,7 +4132,7 @@ impl State {
                 &p.name,
             );
         }
-        self.buffers_written();
+        self.buffers_written(list);
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         self.after_dispatch(list, p);
     }
@@ -5153,9 +5159,27 @@ impl State {
 }
 
 impl State {
+    /// What this host list recorded since its last wait: unknown again in
+    /// another host list (a new one after a cut, or this one after its reset).
+    fn since(&mut self, list: &HostList) -> &mut crate::waits::Since {
+        const SINCE_USE: usize = usize::MAX - 0x79;
+        if list.first_use(SINCE_USE) {
+            self.since = Default::default();
+        }
+        &mut self.since
+    }
+
+    /// The stages a title barrier group that asks for `asked` has to wait
+    /// for in `list` ([`crate::waits::Since::owed`]); the card is taken to
+    /// wait for them.
+    pub(crate) fn waits_for(&mut self, list: &HostList, asked: crate::waits::Asked) -> u8 {
+        self.since(list).owed(asked)
+    }
+
     /// Shaders that can write buffers were recorded: arguments may be others
     /// from here on.
-    fn buffers_written(&mut self) {
+    fn buffers_written(&mut self, list: &HostList) {
+        self.since(list).recorded(crate::waits::COMPUTE, true);
         match &mut self.batch {
             Some(batch) => batch.wrote |= crate::waits::COMPUTE,
             batch => *batch = None,
@@ -5167,7 +5191,16 @@ impl State {
     fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
         #[cfg(feature = "diagnostics")]
         self.follow(list, false, "after");
-        if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
+        let stores = |image: bool| {
+            p.is_none_or(|p| {
+                p.stages.iter().any(|stage| {
+                    let t = stage.translated();
+                    t.stores || (image && t.image_stores)
+                })
+            })
+        };
+        self.since(list).recorded(crate::waits::DRAWS, stores(true));
+        if stores(false) {
             match &mut self.batch {
                 Some(batch) => batch.wrote |= crate::waits::DRAWS,
                 batch => *batch = None,
@@ -5184,6 +5217,7 @@ impl State {
     pub(crate) fn copied(&mut self) {
         self.window = None;
         self.batch = None;
+        self.since = Default::default();
     }
 
     pub(crate) fn synced(&mut self, stages: u8) {
@@ -5527,7 +5561,7 @@ impl State {
             );
         }
         if kind == DISPATCH {
-            self.buffers_written();
+            self.buffers_written(list);
             #[cfg(feature = "diagnostics")]
             self.follow(list, true, "after");
             self.after_dispatch(list, p);

@@ -2191,8 +2191,18 @@ pub(crate) fn groups_asked(this: This, count: u32, asked: crate::waits::Asked) {
         crate::copystat::add(crate::copystat::C::WaitsForGroups, 1);
         match precise {
             Some(precise) => {
-                with_state(this, |_, state| state.synced(asked.stages()));
-                unsafe { crate::waits::record(precise, &crate::waits::after(asked.stages())) };
+                // What still has to be waited for, counted either way.
+                let mut owed = asked.stages();
+                with_state(this, |host, state| {
+                    let now = state.waits_for(host, asked);
+                    if crate::waits::by_writers() {
+                        owed = now;
+                    }
+                    state.synced(owed);
+                });
+                if owed != 0 {
+                    unsafe { crate::waits::record(precise, &crate::waits::after(owed)) };
+                }
             }
             None => {
                 with_state(this, |_, state| state.synced(crate::waits::SHADERS));
