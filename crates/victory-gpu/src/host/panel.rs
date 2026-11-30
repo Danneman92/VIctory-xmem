@@ -1272,7 +1272,7 @@ impl Panel {
         let (um_ram, um_vram, um_inplace, um_refused) = crate::um::panel_counts();
         let adapter = self.adapter.get_or_insert_with(|| gpu_name(host)).clone();
 
-        let mode_tag = match std::env::var("VICTORY_FSR_4K")
+        let mode_tag = match std::env::var("VICTORY_FSR")
             .ok()
             .as_deref()
             .map(str::trim)

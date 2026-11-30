@@ -51,7 +51,7 @@ pub(crate) const MODES: [(u32, u32); 5] = [
 
 /// `VICTORY_OUTPUT=<w>x<h>`: one of [`MODES`]. `None` if unset or not one
 /// (said why).
-pub(crate) fn asked_output() -> Option<(u32, u32)> {
+pub fn asked_output() -> Option<(u32, u32)> {
     let spec = std::env::var("VICTORY_OUTPUT").unwrap_or_else(|_| "2560x1440".into());
     if spec.trim() == "native" {
         return None;
@@ -320,6 +320,20 @@ pub(crate) unsafe fn write(base: usize, size: usize, site: &Site, code: &[u8]) -
     Patched::Done
 }
 
+/// A site, what goes there, and the value it stands for (for the log).
+#[cfg(windows)]
+type Asked = Vec<(&'static Site, Vec<u8>, String)>;
+
+/// The output size's sites: the settings' size applied and, for a size
+/// other than the pool's 3840x2160, the pool's left-over check.
+#[cfg(windows)]
+fn push_output(asked: &mut Asked, (w, h): (u32, u32)) {
+    asked.push((&OUTPUT, output_code(w, h), format!("{w}x{h}")));
+    if (w, h) != (3840, 2160) {
+        asked.push((&POOL_CHECK, pool_check_code(), format!("{w}x{h}")));
+    }
+}
+
 /// Applies what the switches ask for; a line each in the log and on
 /// standard output.
 ///
@@ -328,12 +342,9 @@ pub(crate) unsafe fn write(base: usize, size: usize, site: &Site, code: &[u8]) -
 /// code yet.
 #[cfg(windows)]
 pub unsafe fn apply_asked(base: usize, size: usize) {
-    let mut asked: Vec<(&Site, Vec<u8>, String)> = Vec::new();
-    if let Some((w, h)) = asked_output() {
-        asked.push((&OUTPUT, output_code(w, h), format!("{w}x{h}")));
-        if (w, h) != (3840, 2160) {
-            asked.push((&POOL_CHECK, pool_check_code(), format!("{w}x{h}")));
-        }
+    let mut asked = Asked::new();
+    if let Some(output) = asked_output() {
+        push_output(&mut asked, output);
     }
     if let Some(s) = asked_render_scale() {
         asked.push((&OWN_SCALE, own_scale_code(s), format!("{s}")));
@@ -344,6 +355,29 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     if let Some(kind) = asked_upscaler() {
         asked.push((&PICKER, picker_code(kind), format!("returns {kind}")));
     }
+    // SAFETY: the caller's promise.
+    unsafe { apply(base, size, asked) };
+}
+
+/// Applies the output size alone: with the PC FidelityFX upscaler, whose
+/// own patch takes the picker's and FidelityFX's render scale sites.
+///
+/// # Safety
+/// As [`apply_asked`].
+#[cfg(windows)]
+pub unsafe fn apply_output(base: usize, size: usize, output: (u32, u32)) {
+    let mut asked = Asked::new();
+    push_output(&mut asked, output);
+    // SAFETY: the caller's promise.
+    unsafe { apply(base, size, asked) };
+}
+
+/// Writes each site; a line each in the log and on standard output.
+///
+/// # Safety
+/// As [`apply_asked`].
+#[cfg(windows)]
+unsafe fn apply(base: usize, size: usize, asked: Asked) {
     for (site, code, value) in asked {
         // SAFETY: the caller's promise.
         let done = unsafe { write(base, size, site, &code) };
