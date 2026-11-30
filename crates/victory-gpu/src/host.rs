@@ -844,7 +844,7 @@ fn create() -> windows::core::Result<Host> {
         let card_tests = std::env::var_os("VICTORY_BVH_HARDWARE").is_none_or(|v| v != "0")
             && crate::memory::in_place()
             && crate::um::card_tests_nodes()
-            && node_test::runs(&device);
+            && node_test::apart();
         victory_shader::emit::set_host_bvh(card_tests);
         tracing::info!(
             on = card_tests,
@@ -3207,7 +3207,7 @@ pub(crate) mod awake;
 pub(crate) mod image_fence;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod indirects;
-mod node_test;
+pub mod node_test;
 mod panel;
 mod place;
 pub(crate) mod rec;
