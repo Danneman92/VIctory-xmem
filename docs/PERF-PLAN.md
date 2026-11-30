@@ -207,7 +207,23 @@ Result, share of 27,731 samples in which each part was busy:
 - Together with 57 % board power and step 11, the reading is: something is running almost all the time, but little of the card at once. The registers say a stage is busy, not how many of the 84 compute units are.
 - The geometry and raster stages are busy about a third of the time; the rest of the shader-busy time has no geometry stage busy, which fits step 11's compute at about half of the frame.
 - Page-table work is visible but small (copy engines 5 %), as the trace analysis estimated.
-- Not answered yet: how much of the time the command processor is held at a barrier waiting for earlier shaders to finish. The script now also samples the stall registers (`CP_STALLED_STAT2` bit `ME_WAITING_ON_PARTIAL_FLUSH`) for that.
+
+Second sample, same area, with the command processor's stall registers (27,638 samples; the figures above repeated within 2 points):
+
+| What the command processor was held by | Share of samples |
+|---|---|
+| Waiting for earlier shaders to finish, a barrier's drain (`ME_WAITING_ON_PARTIAL_FLUSH`) | 35.6 % |
+| An end-of-pipe event pending (`QU_STALLED_ON_EOP_DONE_PULSE`) | 13.7 % |
+| No free state context, a context roll waiting for earlier draws (`GFX_CNTX_NOT_AVAIL_TO_ME`) | 7.5 % |
+| Register writes waiting for the pipeline | 5.5 % |
+| Parser waiting for command or argument data | 2.7 % |
+| Waiting for a memory read, or on a cache sync | 0.0 % |
+
+- The card is held at a drain in more than a third of the samples: about 11 ms of a 32 ms frame. During that time earlier work is still running, but nothing new may start, so pieces cannot overlap. This is the first direct measurement of what the barriers cost, and it matches the deep dive's estimate of 4 to 11 ms.
+- This is an upper bound on what removing barriers can gain: the work being waited for still has to run. How much comes back depends on how much the next work can overlap with it.
+- Fetching indirect arguments is not the cost (parser waiting for data 2.7 %), and the engine never waits on memory reads.
+- Context rolls hold the engine 7.5 % of the time: worth a look after the barriers.
+- The same script gives a before-and-after figure for any barrier change: this share should fall.
 
 ## Later
 
