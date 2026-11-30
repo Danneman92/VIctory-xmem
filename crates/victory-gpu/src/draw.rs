@@ -291,7 +291,6 @@ static IN_PLACE_RANGES: std::sync::Mutex<std::collections::BTreeMap<u64, [u64; 3
 /// An indirect execution of `kind` with its arguments at `arguments` in place.
 fn in_place_indirect(arguments: u64, kind: u32) {
     IN_PLACE_INDIRECT[0].fetch_add(1, Ordering::Relaxed);
-    IN_PLACE_INDIRECT[1].fetch_add(u64::from(true), Ordering::Relaxed);
     let slot = match kind {
         2 => 1,
         10 => 2,
@@ -5332,6 +5331,19 @@ impl State {
         if in_place {
             in_place_indirect(arguments, kind);
         }
+        // Measuring only (`VICTORY_INDIRECT_CLAMP=0`): the title's arguments
+        // as they are, with no batch or window.
+        let raw = (!crate::indirect::clamps()).then(|| {
+            args.refresh(list, arguments, len);
+            if let Some((s, at)) = &counter {
+                s.refresh(list, *at, 4);
+            }
+            (args.buffer.clone(), args.offset(arguments))
+        });
+        if raw.is_some() {
+            self.window = None;
+            self.batch = None;
+        }
         let ordered = in_place;
         // Alone: no batch at all. Else a batch that a shader writing buffers
         // was recorded after is not used: a new one is opened here, after it.
@@ -5339,7 +5351,7 @@ impl State {
             self.window = None;
         }
         // One record without a count: clamped in a batch (`batches`).
-        let batch = if max == 1 && count.is_none() {
+        let batch = if max == 1 && count.is_none() && raw.is_none() {
             args.refresh(list, arguments, len);
             self.batched(list, &args, arguments, kind)
         } else {
@@ -5374,7 +5386,7 @@ impl State {
                     && (offset - w.base) / u64::from(w.step) < u64::from(w.records)
             })
             .map(|w| (w.scratch.clone(), offset - w.base));
-        let (bounded, at) = match batch.or(hit) {
+        let (bounded, at) = match raw.or(batch).or(hit) {
             Some(hit) => hit,
             None => {
                 // A record a short step after the last window's last one
@@ -5417,6 +5429,11 @@ impl State {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 // More than the record asked for: a window clamped ahead,
                 // whose unfilled slots must not spend the list's budget.
+                if in_place {
+                    // Renderer port 1: clamped alone, after a wait for every
+                    // earlier shader write.
+                    IN_PLACE_INDIRECT[1].fetch_add(1, Ordering::Relaxed);
+                }
                 let bounded = if windowed && records > 1 {
                     crate::indirect::bound_ahead(
                         list,
