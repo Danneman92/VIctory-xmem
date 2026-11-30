@@ -153,14 +153,11 @@ Main's page moves skip the committed GPU heaps (at least 2.3 GB) and move at mos
 
 ## Step 10: see what is left (E4)
 
-- [ ] Me: add these two lines to `run.conf`:
-  ```sh
-  MESA_VK_TRACE=rgp
-  MESA_VK_TRACE_TRIGGER=/tmp/trigger
-  ```
-- [ ] You: install Radeon GPU Profiler from AMD's site. Start the game, stand at the spot, run `touch /tmp/trigger` to capture one frame, then open the capture in RGP.
-- [ ] You and me: go through the capture together (you share screenshots or the views I ask for: barriers, gaps between submissions, wave occupancy, slowest passes).
-- [ ] Me: pick the next items from the rest of the report (texture upload waits, barrier translation, early depth, readbacks, the VRAM sweep) by what the capture shows, and add them here as new steps.
+- [x] Me: add the capture settings to `run.conf` (`MESA_VK_TRACE=rgp`, `MESA_VK_TRACE_TRIGGER=/tmp/trigger`, instruction timing off, `RADV_PROFILE_PSTATE=none` because the game makes several Vulkan devices and only one may hold the profiling clocks).
+- [x] You: installed Radeon GPU Profiler (now in `~/.local/opt/rdts`, `RadeonGPUProfiler` on the path).
+- [x] Capture: RADV first refused it ("hang condition", the card was not in a profiling power mode). With the card in `profile_peak` and the capture asked again, the game stopped drawing within seconds (hang watch at 23:20:27), lost its device and the whole PC crashed hard; no capture survived (it was in `/tmp`).
+
+Result: a thread-trace capture of this game hangs this card, so step 10 is off. The capture settings are out of `run.conf`. What the capture was to show (how long the card waits at barriers, clamp passes and page-table flushes) can be measured instead with the card's own timestamps in a diagnostics build, which is what the build already does for dispatches (`VICTORY_RT_STAMPS`).
 
 ## Later
 
