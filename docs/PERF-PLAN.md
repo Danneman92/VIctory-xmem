@@ -185,6 +185,30 @@ Result, medians per frame. Each figure is the time of that work when the card ru
 - A barrier's own flush is small: under 1 ms a frame for all of them. So the RADV change to skip the L2 flush at barriers moves down. What a barrier still costs is that work before it and after it cannot overlap, and a cold cache for the draws after it; neither shows in this figure.
 - Reads of title memory by address cost 0.3 ms a frame, which agrees with steps 2 and 6: memory placement is not the cost.
 
+## Step 12: what the card's "busy" is made of (deep dive M2)
+
+- [x] Me: `local/perf/gpu-status.py`, which samples the card's status registers about 460 times a second through the kernel's read-only register query (the one radeontop uses).
+- [x] You: 60 s of normal play with the release build (a different area: 6,000 to 10,000 draws a frame, 25 to 38 fps).
+
+Result, share of 27,731 samples in which each part was busy:
+
+| Part | Busy |
+|---|---|
+| Graphics engine has anything to do (`GUI_ACTIVE`) | 90.4 % |
+| Shader launch, pixel and compute waves (`SPI_BUSY`) | 83.9 % |
+| Texture addressing and texture cache | 57 % |
+| Geometry engine, primitive assembly, rasteriser | 31 to 34 % |
+| Depth block / colour block | 35 % / 13 % |
+| Command processor: parser, queue, micro engine | 90 %, 77 %, 89 % |
+| Command processor waiting on a surface or cache sync | 0.0 % |
+| Address translation (page tables) / copy engines | 11.6 % / 5.1 % |
+
+- The card is launching or running shader waves in 84 % of samples, and is active with no shading or geometry stage busy in only 5.7 %. So "busy" is real shader work, not a command processor waiting with the shader stages idle. That rules out the command processor alone as the limit.
+- Together with 57 % board power and step 11, the reading is: something is running almost all the time, but little of the card at once. The registers say a stage is busy, not how many of the 84 compute units are.
+- The geometry and raster stages are busy about a third of the time; the rest of the shader-busy time has no geometry stage busy, which fits step 11's compute at about half of the frame.
+- Page-table work is visible but small (copy engines 5 %), as the trace analysis estimated.
+- Not answered yet: how much of the time the command processor is held at a barrier waiting for earlier shaders to finish. The script now also samples the stall registers (`CP_STALLED_STAT2` bit `ME_WAITING_ON_PARTIAL_FLUSH`) for that.
+
 ## Later
 
 - Async compute: run the title's compute work on its own GPU queue. Large and risky, so only once the steps above have shown how much GPU time is still idle.
