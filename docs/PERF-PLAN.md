@@ -163,6 +163,28 @@ Main's page moves skip the committed GPU heaps (at least 2.3 GB) and move at mos
 
 Result: step 10 is off for now. The capture settings are out of `run.conf`. Corrected by the deep dive (section 5): RADV did write a capture to `/tmp` (22:20:22 UTC); the card hung about 5 s later during normal frames, and the file was lost with `/tmp` at reboot. The most likely cause is forcing `profile_peak` while the game ran. A retry is possible under the conditions listed there, as the last measurement to try. What the capture was to show can be measured first with the card's own timestamps in the diagnostics build (`VICTORY_RT_STAMPS=1`, `VICTORY_PASS_SAMPLE=1`, `VICTORY_CARD_TILES`).
 
+## Step 11: time the title's work with the card's own timestamps (deep dive M1)
+
+- [x] Me: diagnostics build of `perf` with `VICTORY_RT_STAMPS=1` (every title dispatch timed), `VICTORY_PASS_SAMPLE=1` (one in 32 draws, mesh draws, dispatches and barriers timed, scaled by 32) and `VICTORY_PORT_TIMES=1`.
+- [x] You: one run at the spot (2 min 25 s of play, 9,400 draws a frame; 18 fps, slower than normal because the timestamps add stalls).
+
+Result, medians per frame. Each figure is the time of that work when the card runs it alone, so it is an upper bound on what it costs in a normal frame.
+
+| Work | A frame | Time | Each |
+|---|---|---|---|
+| Title compute dispatches | 2,860 | 18.9 ms | 6.6 microseconds |
+| Title mesh draws | 8,150 | 15.4 ms | 1.9 microseconds |
+| Title ordinary draws | 1,350 | 3.9 ms | 2.9 microseconds |
+| FSR | 1 | 1.25 ms | |
+| Title barriers, their own flush | 990 | 0.76 ms | 0.8 microseconds |
+| Dispatches that read title memory by address | 17 | 0.3 ms | |
+
+- The two ways of timing compute agree: sampled 18.9 ms in 2,860 dispatches, every dispatch timed about 18.8 ms in about 2,980.
+- The sum of the title's work run alone is about 38 ms. A normal frame at the same draw count is about 37 ms. So the normal frame behaves as if the card already runs these pieces one after another, with little overlap. This fits the deep dive's first explanation and does not prove it: a status-register sample (M2) would.
+- Title compute is the largest part, about half. It is a long tail: 24 pipelines seen, the six listed per report cover only about 4 ms (the top one, `e30970f1727063fd`, runs 430 times a frame at 2 microseconds each; a few cost 25 to 35 microseconds each).
+- A barrier's own flush is small: under 1 ms a frame for all of them. So the RADV change to skip the L2 flush at barriers moves down. What a barrier still costs is that work before it and after it cannot overlap, and a cold cache for the draws after it; neither shows in this figure.
+- Reads of title memory by address cost 0.3 ms a frame, which agrees with steps 2 and 6: memory placement is not the cost.
+
 ## Later
 
 - Async compute: run the title's compute work on its own GPU queue. Large and risky, so only once the steps above have shown how much GPU time is still idle.
