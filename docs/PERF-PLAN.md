@@ -115,8 +115,12 @@ Step 5 is parked. The cost of the 172 passes a frame can still be measured witho
 
 Every translated shader reads the title's descriptor records before touching a texture or buffer, and those records live in system RAM. VKtory measured a dependent read from system RAM at about 45 times slower than from VRAM.
 
-- [ ] Me: keep a copy of the records in VRAM, update only the slots that changed before each submission, and point the shaders at it. Behind a switch, off by default.
-- [ ] You: two test runs, switch off and on. Also play a few minutes in a busy area and look for wrong, missing or flickering textures.
+- [x] Me: keep a copy of the records in VRAM, update only the slots that changed before each submission, and point the shaders at it. Behind a switch, off by default: `VICTORY_RECORDS_COPY=1` (branch `perf`).
+  - The copy is ours, on the card, in the title's address space low enough that the shaders reach it the way they reach the records today. It covers the view heap whose slots the title's stores mark (`port_descriptors`), copied whole once, then by the marked runs and the audit runs in every round of the heaps' records, which a submission waits for.
+  - Shaders read the copy's place from one more row of the records' table; a record outside the copied heap is read in title memory as before. With the switch off the shaders and their cache key are as they were.
+  - Checked: all 26,084 programs in `shaders.rpf` translated with the copy on validate exactly as with it off (14,247 vertex and pixel, 2,682 compute, 8,694 of 8,765 mesh; the 71 mesh programs that fail, fail the same way without it), and about 1.3 million record reads went through the copy path.
+  - Risk: a slot the title changes without its stores marking it is read stale from the copy until the audit sweep reaches it (the whole heap about every 150 rounds, a few tenths of a second). Today such a slot would also miss its place in the slot table, so the marks are expected to be complete.
+- [ ] You: a test run with the switch on (the first start translates every shader again). Step 2's pages-on run is the comparison. Also play a few minutes in a busy area and look for wrong, missing or flickering textures.
 - [ ] Me: compare and check that the submit thread did not become the new limit.
 
 Check: fps and VRAM controller load go up with no visual errors. This is the step expected to win the most, 10 to 30 % of GPU frame time by the estimate in the report.
