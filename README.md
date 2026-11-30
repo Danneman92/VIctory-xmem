@@ -335,6 +335,7 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `NOSAM=1` | RADV keeps its command buffers and uploads in system memory (`RADV_PERFTEST=nosam`). Off by default: the picture flickers less without it |
 | `KEEP_FREE=<MiB>` | RAM left to the system when the game's memory cap is set (8192) |
 | `MUTE=1` | No sound |
+| `LSFGVK_PROFILE=<profile>` | [lsfg-vk](https://lsfg-vk.dev) 2.x frame generation with that profile of its `conf.toml` (`LSFG_PROCESS=<entry>` for lsfg-vk 1.0). Off by default |
 
 To compare raw SRV load reuse across branches, use `VICTORY_SHADER_OPT=63`
 for the default passes and `VICTORY_SHADER_OPT=191` to add the experimental
