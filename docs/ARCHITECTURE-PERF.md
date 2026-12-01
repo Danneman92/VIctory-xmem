@@ -345,6 +345,16 @@ What this means for the choice of section 5 step 6 [inference]:
 
 - A, first form. Run Q (`play-20261201-161748`, diagnostics build with `VICTORY_RT_STAMPS=1` only, 126 reports of one second from the user's signal, 25.7 fps) gives the time by queue, per frame: the direct queue 9.6 ms stamped in 1,930 dispatches (6.0 ms of it in 400 behind a waiting barrier); the four compute queues 0.65 to 0.72 ms each, 2.7 ms in all, in about 1,140 dispatches (1.7 ms of it in 180 behind a waiting barrier), in about 3.6 runs each. Every stamped list was seen sent. So giving the title's compute queues a host queue of their own can overlap at most about 2.7 ms a frame with the drawing, less the hand-overs: about 15 runs a frame, each behind the title's fence waits [inference: the stamped intervals are the time each dispatch took in line on one queue; beside the drawing they may take longer].
 - B. The light waiting dispatches are the target: about 3.5 ms a frame against a floor of about 0.2 ms for them [inference, as above]. What makes them slow is the title's own shaders after a wait; first step 5 of option B times them alone. Their time spreads over many pipelines, so a fix that helps has to be one they share (how the translator reaches records and title memory), not one shader.
+
+  First step 5 of B, the reading. The three most frequent light waiting pipelines are the title's GPU culling and binning passes: `3b471c122be79b3e` is `meshlet_culling: CS_BatchCullMeshlets`, `764ca63daec9c616` its paraboloid-shadow form, `6d7fe7745ab9c6d8` `sr_tracing: CS_RaytraceVBuffer_RayBinning…`. The culling passes write the indirect mesh records, which fits a pass that waits, is sized from a record and often has nothing to do. Their code, the title's native code (`victory shader-info --disasm`) against RADV's final code for our translation (`RADV_DEBUG=shaders` on `victory translate --pipelines`; the three matched to their dumps by size and stores), counted in the code and not per run, without `s_nop` and `s_delay_alu`:
+
+  | Pipeline | Instructions | Scalar loads | Vector loads | Waits for memory (`s_waitcnt`) |
+  |---|---|---|---|---|
+  | `3b471c…` | 2,106 → 3,664 | 58 → 137 | 23 → 72 | 75 → 259 |
+  | `764ca6…` | 7,366 → 13,828 | 168 → 241 | 71 → 264 | 227 → 855 |
+  | `6d7fe7…` | 8,859 → 27,331 | 168 → 891 | 406 → 1,042 | 520 → 1,747 |
+
+  The translation waits for memory about 3.5 times as often as the original [inference: the chains it adds to reach descriptor records and title memory, each a load whose address the next one needs]. How much of that runs, and what it costs, the replay of a captured frame measures (run R). The shaders and their text lie outside the repository (game-derived); `indirect::floor::dxil_listing` makes the text of translated shaders that `victory translate --list` dumps with `VICTORY_EMIT_DUMP`.
 - `nosam`. One more run without it, to settle both the frame time and the flicker.
 - G. Drawing the records costs about 1 ms here and showed nothing new at this spot. Where the missing geometry is (the mangrove bank, the sea of the boat intro) is the place to look before it becomes the baseline.
 
