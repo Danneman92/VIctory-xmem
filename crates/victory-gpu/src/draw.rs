@@ -781,8 +781,9 @@ fn index_spent(us: u64) {
 
 /// Since the last frame line, the passes over textures picked by index:
 /// microseconds in all, the longest pass, passes cut short by the time,
-/// passes left out because the frame's time was spent.
-pub(crate) static INDEX_PASS_TIME: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// passes left out because the allowance was spent or the heap had its pass
+/// that frame, passes that ran.
+pub(crate) static INDEX_PASS_TIME: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Since the last frame line, of the same passes: microseconds before their
 /// slots (what is due, the queue's census), the longest of those, the
@@ -4072,6 +4073,7 @@ impl State {
         let took = entered.elapsed().as_micros() as u64;
         INDEX_PASS_TIME[0].fetch_add(took, Ordering::Relaxed);
         INDEX_PASS_TIME[1].fetch_max(took, Ordering::Relaxed);
+        INDEX_PASS_TIME[4].fetch_add(1, Ordering::Relaxed);
         if baking {
             INDEX_PASS_SPLIT[3].fetch_add(took, Ordering::Relaxed);
         }

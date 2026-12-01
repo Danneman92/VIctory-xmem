@@ -7558,7 +7558,7 @@ impl Meter {
                     crate::pool::staged() >> 20
                 );
             }
-            let [pass_us, longest_us, cut, left_out] = [0, 1, 2, 3]
+            let [pass_us, longest_us, cut, left_out, passes] = [0, 1, 2, 3, 4]
                 .map(|i| crate::draw::INDEX_PASS_TIME[i].swap(0, Ordering::Relaxed) as f64);
             let [setup_us, longest_setup_us, longest_slot_us, bake_us] = [0, 1, 2, 3]
                 .map(|i| crate::draw::INDEX_PASS_SPLIT[i].swap(0, Ordering::Relaxed) as f64);
@@ -7585,6 +7585,7 @@ impl Meter {
                 longest_pass_ms = crate::two(longest_us / 1e3),
                 cut_for_time = crate::two(cut / frames),
                 left_out = crate::two(left_out / frames),
+                passes = crate::two(passes / frames),
                 setup_ms = crate::two(setup_us / 1e3 / frames),
                 longest_setup_ms = crate::two(longest_setup_us / 1e3),
                 longest_slot_ms = crate::two(longest_slot_us / 1e3),

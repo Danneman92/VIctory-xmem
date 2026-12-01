@@ -1053,17 +1053,55 @@ impl TextureQueue {
     }
 
     /// The slots due at `frame`, for [`TextureQueue::in_order`].
+    #[cfg(test)]
     fn all_due(&self, frame: u64) -> Due {
+        self.due_and_census(frame, true).0
+    }
+
+    /// The slots due at `frame` (none unless `want`), and the queue's census
+    /// for the frame line, in one walk of the queue: every pass walked it
+    /// twice under its lock, some tens of thousands of slots.
+    fn due_and_census(&self, frame: u64, want: bool) -> (Due, [u64; 5]) {
         let mut due = Due::default();
-        for (&index, w) in self.slots.iter().filter(|(_, w)| w.due <= frame) {
-            due[usize::from(w.looks == 0 && w.mapped == 0)].push((w.written, index, w.write));
+        let mut c = [self.slots.len() as u64, 0, 0, 0, 0];
+        for (&index, w) in &self.slots {
+            if w.mapped > 0 {
+                c[3] += 1;
+            } else if w.looks > 0 {
+                c[2] += 1;
+            }
+            if w.due <= frame {
+                c[1] += 1;
+                c[4] = c[4].max(frame.saturating_sub(w.written));
+                if want {
+                    due[usize::from(w.looks == 0 && w.mapped == 0)]
+                        .push((w.written, index, w.write));
+                }
+            }
         }
-        due
+        (due, c)
     }
 
     /// What [`TextureQueue::due`] says of `due` (with nothing held: some
-    /// ten thousand slots are sorted).
+    /// ten thousand slots). Only the `max` it can hand out are ordered: the
+    /// newest of those looked at before, the newest and the oldest of the
+    /// others; picked out first in linear time, not all of them sorted for
+    /// every pass.
     fn in_order([mut again, mut fresh]: Due, max: usize, frame: u64) -> Vec<(u32, u64)> {
+        if max == 0 {
+            return Vec::new();
+        }
+        if again.len() > max {
+            let cut = again.len() - max;
+            again.select_nth_unstable_by_key(cut, |v| v.2);
+            again.drain(..cut);
+        }
+        if fresh.len() > 2 * max {
+            let n = fresh.len();
+            fresh.select_nth_unstable_by_key(max, |v| v.2);
+            fresh[max..].select_nth_unstable_by_key(n - 2 * max, |v| v.2);
+            fresh.drain(max..n - max);
+        }
         again.sort_unstable_by_key(|v| v.2);
         fresh.sort_unstable_by_key(|v| v.2);
         let count = max.min(again.len() + fresh.len());
@@ -1252,20 +1290,9 @@ impl TextureQueue {
     /// For the frame line: slots in the queue; of them due at `frame`;
     /// waiting for their memory (looked at, never uploaded); uploaded in
     /// part; and the frames the oldest due one has waited since its write.
+    #[cfg(test)]
     fn census(&self, frame: u64) -> [u64; 5] {
-        let mut c = [self.slots.len() as u64, 0, 0, 0, 0];
-        for w in self.slots.values() {
-            if w.mapped > 0 {
-                c[3] += 1;
-            } else if w.looks > 0 {
-                c[2] += 1;
-            }
-            if w.due <= frame {
-                c[1] += 1;
-                c[4] = c[4].max(frame.saturating_sub(w.written));
-            }
-        }
-        c
+        self.due_and_census(frame, false).1
     }
 }
 
@@ -2069,14 +2096,7 @@ impl HostHeap {
                         .then_some((slot, w.write))
                 })
                 .collect();
-            let (due, census) = (
-                if max == 0 {
-                    Due::default()
-                } else {
-                    textures.all_due(frame)
-                },
-                textures.census(frame),
-            );
+            let (due, census) = textures.due_and_census(frame, max > 0);
             (due, census, priority)
         };
         let mut order = TextureQueue::in_order(due, max, frame);
@@ -5738,6 +5758,66 @@ mod tests {
         assert!(off_elements(56, 56, false, 0, false));
         assert!(!off_elements(56, 56, false, 0, true));
         assert!(!off_elements(112, 56, false, 0, false));
+    }
+
+    /// Picking out the slots a pass can take gives the order sorting all of
+    /// them gave, whatever is due and however many are asked for.
+    #[test]
+    fn the_queue_hands_out_what_sorting_everything_did() {
+        fn sorted([mut again, mut fresh]: Due, max: usize, frame: u64) -> Vec<(u32, u64)> {
+            again.sort_unstable_by_key(|v| v.2);
+            fresh.sort_unstable_by_key(|v| v.2);
+            let count = max.min(again.len() + fresh.len());
+            let mut newest = again.is_empty() || frame & 2 == 0;
+            let mut retry = frame & 1 == 0;
+            let mut fresh = fresh.into_iter();
+            let mut order = Vec::with_capacity(count);
+            while order.len() < count {
+                let (_, index, write) = if !again.is_empty() && (retry || fresh.len() == 0) {
+                    again.pop().unwrap()
+                } else {
+                    let next = if newest {
+                        fresh.next_back()
+                    } else {
+                        fresh.next()
+                    };
+                    newest = !newest;
+                    next.unwrap()
+                };
+                order.push((index, write));
+                retry = !retry;
+            }
+            order
+        }
+        // Writes all different, in a scrambled order.
+        let mut x = 12345u64;
+        let mut next = || {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            x >> 33
+        };
+        for (again, fresh) in [(0, 0), (3, 0), (0, 5), (700, 9000), (5000, 40), (2, 3000)] {
+            let mut writes: Vec<u64> = (0..(again + fresh) as u64).collect();
+            for i in (1..writes.len()).rev() {
+                writes.swap(i, next() as usize % (i + 1));
+            }
+            let due: Due = [
+                (0..again).map(|i| (1, i as u32, writes[i])).collect(),
+                (0..fresh)
+                    .map(|i| (1, (again + i) as u32, writes[again + i]))
+                    .collect(),
+            ];
+            for max in [0, 1, 2, 7, 100, 4096, 1 << 16] {
+                for frame in 0..4 {
+                    assert_eq!(
+                        TextureQueue::in_order(due.clone(), max, frame),
+                        sorted(due.clone(), max, frame),
+                        "{again} looked at before, {fresh} not, {max} asked for, frame {frame}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

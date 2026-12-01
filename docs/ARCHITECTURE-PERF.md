@@ -456,4 +456,9 @@ The run with the allowance (`play-20261201-203138`, from 19:35:39 UTC): 24 windo
 
 - The passes took 14 ms a frame over all threads, down from 50; a single slot about 2 ms, at most 34 ms once.
 - 11 of the 14 ms were the look at what is due (phase 0, `texture_slots_wanted`: every due slot and the queue's census, under the queue's lock), in about five passes a frame, of which all but one were cut short at once. The pass time still follows frame time over the seconds (+0.97).
-- Built after it: one pass a frame for each heap (`HostHeap::index_pass_frame`); a second one is left out.
+- Built after it: one pass a frame for each heap (`HostHeap::index_pass_frame`, the newest frame kept with `fetch_max`, as frames are recorded overlapping); a second one is left out.
+
+The run with one pass a frame for each heap (`play-20261201-204956`, from 19:53:11 UTC): 25 windows, 33.2 fps by the windows' mean, 31.5 ms a frame (median 30.8 ms) at 9,242 draws; fit 31.8 / 32.2 / 32.6 ms at 8,000 / 9,000 / 10,000 draws, spread 4.7 ms; one second over 42 ms (50.7), the worst window 28.0 fps.
+
+- Nothing changed in the passes: 14.7 ms a frame, 12.9 of it the look at what is due, 4.7 cut short and 0.8 left out a frame. So the repeats are not one heap's passes in one frame [inference: several heaps, each with a pass and a queue of its own].
+- Built after it: the look walks the queue once for what is due and its census (it walked it twice, under its lock), and only the slots a pass can take are put in order, picked out in linear time (all due slots were sorted for every pass; a test holds the order to the old one). The frame line counts the passes that ran.
