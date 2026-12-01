@@ -330,6 +330,7 @@ All in the diagnostics build unless said otherwise; none of it changes what is d
   - The batched clamp pass in one group with a prefix sum, sized by a direct dispatch (`indirect/batch.rs`). It charges the budget with one compare-and-exchange, as a group of 64 did. At its first use it runs beside the old pass over a table of hard records; a byte that differs puts the session on the old pass. `VICTORY_CLAMP_SCAN=0` brings back the groups of 64. Wide tables (1,024 jobs, 8 sources) are off: `VICTORY_INDIRECT_BATCH_WIDE=1`. On the card (`indirect::floor::floor_clamp`) a pass with its wait costs 5.4 microseconds as groups of 64, 2.3 in one group over 256 jobs and 3.2 over 1,024. At about 168 passes a frame, one group saves about 0.5 ms a frame against groups of 64 [inference: the floor's costs times the control run's count]. The check covers lanes 0 to 63 only: groups of 64 race for the budget, so the old pass's bytes are fixed only for one group.
   - The records copy (`VICTORY_RECORDS_COPY=0` turns it off) and `nosam` off (`NOSAM=1`).
   - Counters on the frame lines: `ExecuteCommandLists` calls and joints a frame, the host's own barriers (full waits, alias buffer transitions, prelude transitions), and why clamp batches end.
+- The passes over textures picked by index (`draw.rs`, `heap_textures`) take at most 3 ms of a frame together, 9 ms while 1,024 slots or more are due (they took up to 250 ms a pass). The `picked_textures` line gives their time a frame, the longest pass and the passes cut short by the time.
 
 ## 9. The runs of 2026-12-01, afternoon
 
@@ -429,3 +430,14 @@ The runs of the set of section 8 (release build, everything on, the test spot an
 - No pipeline was made in play in either run, so making them again cannot explain the difference between the two. The two runs of the same code differ by about 5 ms at 9,000 draws: one run decides nothing.
 - In the first run's slowest windows the card was busy 64 to 89 % of the time, against 99 to 100 % in its fastest: the card waited for work there.
 - The user saw much more texture flicker in the second run. Suspects: the records copy (a slot changed without a mark is read stale until the audit reaches it, `PERF-PLAN.md` step 6), one call per submission (the driver moves textures into their first layout at the start of the call), `nosam` off (the run without it flickered less). By the user's decision it is left for later (see Goals).
+
+Hitches. Every second of the three runs above, set against its frame time (the report lines from the user's signal on): in the slow seconds the card had no work for a large part of the frame, and the passes over textures picked by index looked at and uploaded the most.
+
+| Run | Seconds | Frame, mean / slowest | Card idle a frame, slow seconds (over 42 ms) against fast (under 34 ms) | Looks at uploaded textures a frame, slow against fast |
+|---|---|---|---|---|
+| Control | 24 | 37.1 / 42.6 ms | 2.1 against 0.3 ms | 376 against 201 |
+| Set, first | 22 | 38.6 / 56.1 ms | 11.3 against 0.4 ms | 752 against 267 |
+| Set, second | 23 | 34.8 / 41.9 ms | no slow second | |
+
+- In the first run the card's idle time correlates with frame time at +0.91, the looks at +0.90, the changed textures found at +0.84, the time our threads take to translate the title's lists at +0.67.
+- The pass runs on a thread that records the frame, and nothing measured how long it took [inference: it is part of what the card waited for]. It now has a time per frame and is measured on the frame line; textures that do not fit come a frame or more later.
