@@ -80,9 +80,10 @@ impl Shape {
 
     /// The shape the switches ask for: `VICTORY_CLAMP_SCAN=0` turns the
     /// scan off; `VICTORY_INDIRECT_BATCH_WIDE=1` turns the wide tables on.
-    /// On the card a pass of the scan costs 2.1 microseconds over tables of
-    /// 256 jobs and 3.0 over tables of 1,024 (`indirect::floor::floor_clamp`),
-    /// so wide tables pay only where they save about a third of the passes;
+    /// On the card a pass with its wait costs 5.4 microseconds as groups of
+    /// 64, 2.3 as one group over tables of 256 jobs and 3.2 over tables of
+    /// 1,024 (`indirect::floor::floor_clamp`), so wide tables pay only where
+    /// they save about a quarter of the passes;
     /// the frame line counts the passes ended by a full table or a source not
     /// in it.
     pub(crate) fn now() -> Shape {
@@ -391,10 +392,9 @@ const OLD_BOTTOM: &str = r#"
 }
 "#;
 
-/// One group of `JOBS` up to the clamp of its records. Everything the pass
-/// reads first is asked for at once: the table's count, each thread's job
-/// (inside the table whatever the count) and, by thread 0, the budget and
-/// its notes.
+/// One group of `JOBS` up to the clamp of its records. What the pass reads
+/// first is asked for at once: the table's count and each thread's job
+/// (inside the table whatever the count).
 const SCAN_TOP: &str = r#"
 groupshared uint sums[JOBS];
 groupshared uint start;
@@ -405,11 +405,7 @@ groupshared uint refused;
 void main(uint gi : SV_GroupIndex) {
     uint count = jobs.Load(0);
     uint4 job = jobs.Load4(16 + gi * 16);
-    uint4 head = uint4(0, 0, 0, 0);
-    uint3 notes = uint3(0, 0, 0);
     if (gi == 0) {
-        head = budget.Load4(0);
-        notes = budget.Load3(16);
         largest_asked = 0;
         all_asked = 0;
         flat_meshes = 0;
@@ -434,17 +430,12 @@ void main(uint gi : SV_GroupIndex) {
 /// One group after the clamp of its records: the costs summed in lane
 /// order, as the groups of 64 sum theirs, and the budget charged once.
 ///
-/// The budget and its notes are read and written with plain loads and
-/// stores: no other pass writes them while this one runs. Every pass that
-/// writes a list's budget is followed by a barrier that makes compute writes
-/// visible to compute before the next one: batch passes end in
-/// `waits::CLAMPED`, clamps of one execution and windows in a transition of
-/// their destination, and the budget's renewal is a pass of its own followed
-/// by a wait for compute.
+/// The budget and its notes are changed only by atomics, as a group of 64
+/// changes them: the barrier after a pass (`waits::CLAMPED`) waits for
+/// indirect reads, not for the next pass's reads of the budget, so passes
+/// may run side by side or read the budget word through a cache that still
+/// holds an older one. Atomics are done where every pass sees them.
 const SCAN_BOTTOM: &str = r#"
-    }
-    if (gi == 0) {
-        start = head.x;
     }
     sums[gi] = cost;
     GroupMemoryBarrierWithGroupSync();
@@ -473,12 +464,26 @@ const SCAN_BOTTOM: &str = r#"
         sums[gi] = min(BUDGET + 1u, sums[gi] + other);
         GroupMemoryBarrierWithGroupSync();
     }
-    uint before = start;
     // (With no job, lane 0's cost: 0.)
     uint total = sums[max(n, 1u) - 1];
+    if (gi == 0) {
+        uint before = 0;
+        if (total > 0) {
+            budget.InterlockedOr(0, 0, before);
+            [allow_uav_condition]
+            while (before < BUDGET) {
+                uint prev;
+                budget.InterlockedCompareExchange(0, before, min(BUDGET, before + total), prev);
+                if (prev == before) break;
+                before = prev;
+            }
+        }
+        start = before;
+    }
+    GroupMemoryBarrierWithGroupSync();
     // With REST, the first record that does not fit takes the rest: every
     // record after it with a cost has a larger sum and runs empty too.
-    if (active && cost > 0 && sums[gi] > BUDGET - before) {
+    if (active && cost > 0 && sums[gi] > BUDGET - start) {
         uint was;
         InterlockedAdd(refused, 1, was);
         record[0] = 0;
@@ -494,23 +499,21 @@ const SCAN_BOTTOM: &str = r#"
     }
     GroupMemoryBarrierWithGroupSync();
     if (gi == 0) {
-        if (total > 0 && before < BUDGET) {
-            head.x = min(BUDGET, before + total);
+        uint told;
+        if (refused > 0) {
+            budget.InterlockedAdd(12, refused, told);
         }
         if (all_asked > 0) {
-            head.y = max(head.y, largest_asked);
-            head.z += all_asked;
+            budget.InterlockedMax(4, largest_asked, told);
+            budget.InterlockedAdd(8, all_asked, told);
         }
-        head.w += refused;
         if (biggest >= (1u << 22)) {
-            notes.x = max(notes.x, biggest);
+            budget.InterlockedMax(16, biggest, told);
         }
         if (flat_meshes + empty_dispatches > 0) {
-            notes.y += flat_meshes;
-            notes.z += empty_dispatches;
+            budget.InterlockedAdd(20, flat_meshes, told);
+            budget.InterlockedAdd(24, empty_dispatches, told);
         }
-        budget.Store4(0, head);
-        budget.Store3(16, notes);
     }
 }
 "#;
@@ -770,8 +773,9 @@ const CHECK_WAIT_MS: u32 = 10_000;
 /// The pass of `shape` on `device`, once it has clamped and charged a table
 /// of records made to be hard exactly as the old pass does (to the byte),
 /// on that device: the check covers what the tests on the software adapter
-/// do not run, the driver's compiler. `Err` says how it differed, or what
-/// failed.
+/// do not run, the driver's compiler, for the first [`CHECK_JOBS`] lanes (one
+/// group of the old pass, whose order is fixed; groups of it race for the
+/// budget). `Err` says how it differed, or what failed.
 ///
 /// It runs on a queue of its own and waits for nothing but its own list:
 /// not for what the host has in the air, and it takes no lock of the host.
@@ -892,7 +896,7 @@ pub(super) fn checked_as(device: &ID3D12Device, shape: Shape, new: &str) -> Resu
     };
     if waited != windows::Win32::Foundation::WAIT_OBJECT_0 {
         // The card may still run it: what it uses is never given back.
-        std::mem::forget((queue, allocator, list, fence, read, budgets, dst));
+        std::mem::forget((queue, allocator, list, fence, read, budgets, dst, old, pass));
         return Err(format!("the check did not finish in {CHECK_WAIT_MS} ms"));
     }
     // SAFETY: our own event, waited for.

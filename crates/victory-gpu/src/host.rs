@@ -956,6 +956,37 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
     }
 }
 
+/// For tests: `lists` sent in one call on a direct queue of their own, with
+/// a [`joint`] before each list of `cuts`, and waited for.
+#[cfg(test)]
+pub(crate) fn run_joined(host: &Host, lists: Vec<Option<ID3D12CommandList>>, cuts: &[usize]) {
+    let mut pooled = Vec::new();
+    let joints: Vec<Option<ID3D12CommandList>> = cuts
+        .iter()
+        .map(|_| joint(host, &mut pooled).map(Some))
+        .collect::<Option<Vec<_>>>()
+        .expect("joints are recorded");
+    // SAFETY: a queue and fence of our own; closed lists.
+    unsafe {
+        let queue: ID3D12CommandQueue = host
+            .device
+            .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                ..Default::default()
+            })
+            .unwrap();
+        let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+        queue.ExecuteCommandLists(&joined(lists, cuts, joints));
+        queue.Signal(&fence, 1).unwrap();
+        let began = std::time::Instant::now();
+        while fence.GetCompletedValue() < 1 {
+            assert!(began.elapsed().as_secs() < 10, "the call did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    preludes_sent(pooled, 0, 0);
+}
+
 #[cfg(test)]
 mod tests {
     /// A joint stands before the list each cut names, and nothing moves.
@@ -1014,35 +1045,9 @@ mod tests {
                 })
                 .collect()
         };
-        let mut pooled = Vec::new();
-        let joints: Vec<Option<ID3D12CommandList>> = (0..2)
-            .map(|_| super::joint(host, &mut pooled))
-            .collect::<Option<Vec<_>>>()
-            .expect("joints are recorded")
-            .into_iter()
-            .map(Some)
-            .collect();
         let lists: Vec<Option<ID3D12CommandList>> =
             parts.iter().map(|(_, list)| list.cast().ok()).collect();
-        // SAFETY: a queue and fence of our own; closed lists.
-        unsafe {
-            let queue: ID3D12CommandQueue = host
-                .device
-                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-                    ..Default::default()
-                })
-                .unwrap();
-            let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
-            queue.ExecuteCommandLists(&super::joined(lists, &[1, 2], joints));
-            queue.Signal(&fence, 1).unwrap();
-            let began = std::time::Instant::now();
-            while fence.GetCompletedValue() < 1 {
-                assert!(began.elapsed().as_secs() < 10, "the call did not finish");
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        }
-        super::preludes_sent(pooled, 0, 0);
+        super::run_joined(host, lists, &[1, 2]);
         // SAFETY: as above; the card is done with it.
         let last = unsafe { (buffers[3].1 as *const u32).read_volatile() };
         assert_eq!(last, 0x5eed_1234);
@@ -3843,6 +3848,7 @@ impl Host {
                 }
                 list.Close()?;
                 self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+                EXECUTES[0].fetch_add(1, Ordering::Relaxed);
                 Ok(())
             })()
         };

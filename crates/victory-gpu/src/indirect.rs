@@ -3454,6 +3454,115 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
         }
     }
 
+    /// A record a shader writes in one part of a joined submission is read
+    /// in the next, through the batched clamp, with a joint between them
+    /// (`crate::host::joint`): the dispatch runs the record's 3 groups.
+    #[test]
+    fn records_written_in_one_part_are_read_in_the_next() {
+        const WRITE: &str = r#"
+#define RS "UAV(u0)"
+RWByteAddressBuffer record : register(u0);
+[RootSignature(RS)]
+[numthreads(1, 1, 1)]
+void main() {
+    record.Store3(0, uint3(3, 1, 1));
+}
+"#;
+        const COUNT: &str = r#"
+#define RS "UAV(u0)"
+RWByteAddressBuffer seen : register(u0);
+[RootSignature(RS)]
+[numthreads(1, 1, 1)]
+void main() {
+    uint was;
+    seen.InterlockedAdd(0, 1, was);
+}
+"#;
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let _ = host.log_messages();
+        let device = &host.device;
+        let writer = compile_cs(device, WRITE).expect("the writer must compile");
+        let counter = compile_cs(device, COUNT).expect("the counter must compile");
+        let shape = batch::Shape::now();
+        let pass = make_from(device, &batch::source(shape)).expect("the pass must compile");
+        let buffer = |size| host.shared_buffer(size).expect("a mapped buffer");
+        let (src, src_ptr) = buffer(256);
+        let (budget, budget_ptr) = buffer(256);
+        let (table, table_ptr) = buffer(batch::table_bytes(shape.jobs));
+        let (dst, _) = buffer(64 << 10);
+        let (seen, seen_ptr) = buffer(256);
+        // SAFETY: mapped buffers of these sizes, which nothing reads yet.
+        unsafe {
+            for at in [src_ptr, budget_ptr, seen_ptr] {
+                std::ptr::write_bytes(at, 0, 256);
+            }
+        }
+        let arg = D3D12_INDIRECT_ARGUMENT_DESC {
+            Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+            ..Default::default()
+        };
+        let desc = D3D12_COMMAND_SIGNATURE_DESC {
+            ByteStride: 12,
+            NumArgumentDescs: 1,
+            pArgumentDescs: &arg,
+            NodeMask: 0,
+        };
+        let mut sig: Option<ID3D12CommandSignature> = None;
+        // SAFETY: a valid single-argument command signature description.
+        unsafe {
+            device
+                .CreateCommandSignature(&desc, None::<&ID3D12RootSignature>, &mut sig)
+                .unwrap();
+        }
+        let sig = sig.unwrap();
+        let list = || -> (ID3D12CommandAllocator, ID3D12GraphicsCommandList) {
+            // SAFETY: plain creation.
+            unsafe {
+                let allocator: ID3D12CommandAllocator = device
+                    .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                    .unwrap();
+                let list = device
+                    .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+                    .unwrap();
+                (allocator, list)
+            }
+        };
+        let (first, second) = (list(), list());
+        // SAFETY: open lists of our own and live buffers; the table is
+        // mapped and lives until the lists have run.
+        unsafe {
+            let l = &first.1;
+            l.SetComputeRootSignature(&writer.root);
+            l.SetPipelineState(&writer.pso);
+            l.SetComputeRootUnorderedAccessView(0, src.GetGPUVirtualAddress());
+            l.Dispatch(1, 1, 1);
+            l.Close().unwrap();
+            let l = &second.1;
+            batch::record(
+                &pass,
+                l,
+                (&dst, D3D12_RESOURCE_STATE_COMMON),
+                budget.GetGPUVirtualAddress(),
+                shape,
+                &vec![src.GetGPUVirtualAddress(); shape.sources],
+                table.GetGPUVirtualAddress(),
+            );
+            assert_eq!(table_of(table_ptr, shape).place(1, 0, 2), Ok(0));
+            l.SetComputeRootSignature(&counter.root);
+            l.SetPipelineState(&counter.pso);
+            l.SetComputeRootUnorderedAccessView(0, seen.GetGPUVirtualAddress());
+            l.ExecuteIndirect(&sig, 1, &dst, 0, None, 0);
+            l.Close().unwrap();
+        }
+        crate::host::run_joined(host, vec![first.1.cast().ok(), second.1.cast().ok()], &[1]);
+        // SAFETY: the lists have run; a mapped word.
+        let groups = unsafe { seen_ptr.cast::<u32>().read_volatile() };
+        assert_eq!(groups, 3);
+        assert_eq!(host.log_messages(), None);
+    }
+
     /// What a batch's table says of records added to it: one job per
     /// record, charged for every execution that reads it, and none for what
     /// the pass cannot read.
@@ -4158,10 +4267,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
             }
         }
         let scan = batch::Shape::ALL[3];
-        let wrong = batch::source(scan).replace(
-            "sums[gi] > BUDGET - before",
-            "sums[gi] > BUDGET + 64 - before",
-        );
+        let right = "sums[gi] > BUDGET - start";
+        assert!(batch::source(scan).contains(right));
+        let wrong = batch::source(scan).replace(right, "sums[gi] > BUDGET + 64 - start");
         assert!(batch::checked_as(&warp.device, scan, &wrong).is_err());
     }
 
