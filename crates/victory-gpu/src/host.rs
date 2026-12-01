@@ -7558,6 +7558,8 @@ impl Meter {
                     crate::pool::staged() >> 20
                 );
             }
+            let [pass_us, longest_us, cut] = [0, 1, 2]
+                .map(|i| crate::draw::INDEX_PASS_TIME[i].swap(0, Ordering::Relaxed) as f64);
             tracing::info!(
                 target: "stats",
                 written_under = crate::two(written_under),
@@ -7566,6 +7568,9 @@ impl Meter {
                 looks_changed = crate::two(looks_changed),
                 looks_told = crate::two(looks_told),
                 looks_copy_differs = crate::two(looks_copy_differs),
+                pass_ms = crate::two(pass_us / 1e3 / frames),
+                longest_pass_ms = crate::two(longest_us / 1e3),
+                cut_for_time = crate::two(cut / frames),
                 "picked_textures"
             );
             #[cfg(feature = "diagnostics")]

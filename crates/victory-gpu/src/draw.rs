@@ -740,6 +740,16 @@ pub(crate) static HEAP_TEXTURES_BLANK: [AtomicU64; 2] = [const { AtomicU64::new(
 /// bytes (`crate::texture::held_print`).
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+/// What all the passes over textures picked by index of one frame take
+/// together at most, in milliseconds (three times that while 1,024 slots or
+/// more are due), unless a pass is given a budget of its own (early passes,
+/// bakes).
+const INDEX_PASS_MS: u64 = 3;
+
+/// Since the last frame line, the passes over textures picked by index:
+/// microseconds in all, the longest pass, passes cut short by the time.
+pub(crate) static INDEX_PASS_TIME: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
 /// Uploads of textures already on the card made while it had no room for
 /// new ones, since the start.
 pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
@@ -3273,6 +3283,7 @@ impl State {
         host: &crate::descriptor::host::HostHeap,
     ) {
         use crate::texture::action_memory::phase;
+        let entered = crate::clock::Instant::now();
         let mut measure = crate::texture::action_memory::Pass::start();
         let memory = crate::host::host().and_then(|h| h.video_memory());
         let per_frame = {
@@ -3281,9 +3292,12 @@ impl State {
         };
         static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         static SPENT: AtomicU64 = AtomicU64::new(0);
+        // Microseconds the frame's passes have taken so far.
+        static SPENT_US: AtomicU64 = AtomicU64::new(0);
         let frame = crate::frame::current();
         if FRAME.swap(frame, Ordering::Relaxed) != frame {
             SPENT.store(0, Ordering::Relaxed);
+            SPENT_US.store(0, Ordering::Relaxed);
         }
         // No more of them are made while the card has no room
         // (`resource::room`): by what is alive now, not by what was ever
@@ -3383,19 +3397,26 @@ impl State {
             user_data: 0,
             slot: 0,
         };
-        // Also within a time per pass: the pass runs on a thread that
-        // records the frame, and making and staging 192 MB of textures took
-        // 1.6-2.2 s of each of the world's first twenty frames (run 20).
-        // The rest waits for the next frames, as it does past the bytes.
-        let span = std::time::Duration::from_millis(250);
+        // Also within a time: the pass runs on a thread that records the
+        // frame, and the card waits for what that thread records. Seconds
+        // whose frames were slow were the ones with the most looks and
+        // uploads here, the card idle about 11 ms a frame against 0.4
+        // (`docs/ARCHITECTURE-PERF.md`, section 9), so all the passes of a
+        // frame together take at most [`INDEX_PASS_MS`]; the rest waits for
+        // the next frames, as it does past the bytes. (It was 250 ms a pass:
+        // making and staging 192 MB of textures took 1.6-2.2 s of each of
+        // the world's first twenty frames, run 20.)
         // A backlog (a scene's first minutes: 22,000 slots due, 2-3 minutes of black
         // surfaces at 192 MB a frame) gets three times the bytes and the time until it
         // drains.
-        let (per_frame, span) = if on_time >= 1024 {
-            (per_frame * 3, span * 3)
+        let (per_frame, frame_ms) = if on_time >= 1024 {
+            (per_frame * 3, INDEX_PASS_MS * 3)
         } else {
-            (per_frame, span)
+            (per_frame, INDEX_PASS_MS)
         };
+        let span = std::time::Duration::from_millis(frame_ms).saturating_sub(
+            std::time::Duration::from_micros(SPENT_US.load(Ordering::Relaxed)),
+        );
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far.
         // (Not `most`: that is the longest wait between looks, used below.)
@@ -3422,6 +3443,9 @@ impl State {
         for (index, write) in due {
             if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
                 served = false;
+                if began.elapsed() > span {
+                    INDEX_PASS_TIME[2].fetch_add(1, Ordering::Relaxed);
+                }
                 break;
             }
             // A placed texture whose memory is not mapped (not streamed in
@@ -3975,6 +3999,10 @@ impl State {
         if baking && served {
             BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
         }
+        let took = entered.elapsed().as_micros() as u64;
+        SPENT_US.fetch_add(took, Ordering::Relaxed);
+        INDEX_PASS_TIME[0].fetch_add(took, Ordering::Relaxed);
+        INDEX_PASS_TIME[1].fetch_max(took, Ordering::Relaxed);
     }
 
     /// For the frame listing, after a dropped dispatch's line: its group
