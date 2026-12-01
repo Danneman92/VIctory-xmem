@@ -441,6 +441,7 @@ Hitches. Every second of the three runs above, set against its frame time (the r
 
 - In the first run the card's idle time correlates with frame time at +0.91, the looks at +0.90, the changed textures found at +0.84, the time our threads take to translate the title's lists at +0.67.
 - The pass runs on a thread that records the frame, and nothing measured how long it took [inference: it is part of what the card waited for]. It now has a time per frame and is measured on the frame line; textures that do not fit come a frame or more later.
+- Correction, found after the runs below: the pass's figures "a frame" (pass, setup, bake and phase times, passes cut, left out and run) are five times too high in every run of this section. Their line comes every 5 s and gathers 5 s of passes, but was divided by the frames of the last second only. Read 52 ms a frame as about 10, 14 as about 3, and so on. Fixed in the build after the last run here.
 
 The run with the first bound (`play-20261201-201247`, from 19:14:48 UTC; 24 windows, 29.6 fps, 35.1 ms at 8,975 draws; fit 33.3 / 35.1 / 36.9 ms at 8,000 / 9,000 / 10,000 draws, spread 8.8 ms; the slowest second 71.5 ms):
 
@@ -471,5 +472,22 @@ The run with the cheaper look (`play-20261201-205925`, from 20:03:16 UTC): 26 wi
 The run with the claim (`play-20261201-211407`, from 20:16:57 UTC): 26 windows, 30.1 fps, 34.8 ms a frame (median 32.3 ms) at 9,807 draws; fit 32.8 / 33.9 / 34.9 ms at 8,000 / 9,000 / 10,000 draws, spread 10.1 ms; one 5 s window at 77.8 ms (20:18:47), the worst window 25.4 fps.
 
 - The claim holds: the allowance was as low as −27 ms at a pass's start, and 1.7 passes a frame were left out. Still 4.0 passes ran a frame, 8.2 ms of setup.
-- The queue had 23,700 to 27,000 slots, 22,700 to 25,800 of them due, the oldest written 10,400 frames before. Textures written by the title reached the screen 4.4 s after their write on average (24 ms in the control run, 9.4 s in the run before this one). The passes spent the allowance on the walk and served almost nothing. The user hit two cars while driving in the run before; textures that late may include traffic or the road [inference, not shown by the log].
+- The queue had 23,700 to 27,000 slots, 22,700 to 25,800 of them due, the oldest written 10,400 frames before. The passes spent the allowance on the walk and served little. The user hit two cars while driving in the run before; textures that late may include traffic or the road [inference, not shown by the log].
+- Textures written by the title, from write to screen, over each run's window (from the `texture_late` lines; the line's own mean is since the start of the game):
+
+| Run | Shown in the window | Mean wait |
+|---|---|---|
+| Control (`150936`) | 172,474 | 25 ms |
+| One pass a frame for each heap (`204956`) | 15,687 | 41.4 s |
+| Cheaper look (`205925`) | 39,002 | 7.3 s |
+| Claim (`211407`) | 66,635 | 4.5 s |
+| Kept order (`213214`) | 103,736 | 2.7 s |
+
 - With nearly all slots due, an index by due frame alone saves nothing. Built after it: the order a walk makes (its first 1,024 slots) is handed out again for 250 ms. Each pass puts in front of it, newest write first, the new writes since the walk; slots looked at before whose backoff ran out (most of those that come due each frame) go behind it. Both are found without a walk: slots written or due sooner are noted, and an index of slots by due frame (kept where a slot is put in, taken out or its due frame changed) gives those whose frame came. Slots served or changed since leave it. A bake's walk (65,536 slots) does not replace it.
+
+The run with the kept order (`play-20261201-213214`, from 20:37:41 UTC): 26 windows, 31.4 fps, 32.0 ms a frame (median 32.0 ms) at 10,063 draws; fit 29.9 / 30.9 / 31.9 ms at 8,000 / 9,000 / 10,000 draws, spread 1.8 ms; no second over 42 ms (the slowest 37.2). The best fit and the smallest spread of the day, at the most draws.
+
+- The look at what is due fell to a third (4.4 against 8.2 in the line's units, five times too high; about 0.9 ms a frame). Due slots at the start were 1,463 of 25,337; by the end 25,624 of 26,164 again, the oldest written 15,765 frames before.
+- Title textures came to the screen 2.7 s after their write on average over the window, 104,000 of them (table above); the control showed 172,000 at 25 ms.
+- A single slot still took up to 18 ms (33.7 ms once) inside a pass.
+- Built after it: the pass's figures a frame are divided by the frames of their 5 s.

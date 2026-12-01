@@ -7288,8 +7288,9 @@ struct Meter {
     last_present: windows::core::HRESULT,
     since: crate::clock::Instant,
     frames: u32,
-    #[cfg(feature = "diagnostics")]
-    copy_stats_frames: u64,
+    /// Frames since the last 5 s lines: what their counters, taken every
+    /// 5 s, are per frame of.
+    five_frames: u64,
     drawn: u64,
     logged: crate::clock::Instant,
     /// The caption the window had, once read.
@@ -7303,8 +7304,7 @@ impl Meter {
             last_present: windows::Win32::Foundation::S_OK,
             since: now,
             frames: 0,
-            #[cfg(feature = "diagnostics")]
-            copy_stats_frames: 0,
+            five_frames: 0,
             drawn: crate::draw::drawn(),
             logged: now,
             caption: None,
@@ -7338,10 +7338,7 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         crate::copystat::presented();
         self.frames += 1;
-        #[cfg(feature = "diagnostics")]
-        {
-            self.copy_stats_frames += 1;
-        }
+        self.five_frames += 1;
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -7361,9 +7358,8 @@ impl Meter {
         if five {
             self.logged = crate::clock::Instant::now();
         }
-        #[cfg(feature = "diagnostics")]
-        let copy_stats_frames = if five {
-            std::mem::take(&mut self.copy_stats_frames) as f64
+        let five_frames = if five {
+            std::mem::take(&mut self.five_frames) as f64
         } else {
             0.0
         };
@@ -7567,7 +7563,7 @@ impl Meter {
                 of.each_ref()
                     .map(|c| {
                         let ms = c.swap(0, Ordering::Relaxed) as f64 / 1e3;
-                        format!("{:.2}", if per_frame { ms / frames } else { ms })
+                        format!("{:.2}", if per_frame { ms / five_frames } else { ms })
                     })
                     .join(",")
             };
@@ -7581,21 +7577,21 @@ impl Meter {
                 looks_changed = crate::two(looks_changed),
                 looks_told = crate::two(looks_told),
                 looks_copy_differs = crate::two(looks_copy_differs),
-                pass_ms = crate::two(pass_us / 1e3 / frames),
+                pass_ms = crate::two(pass_us / 1e3 / five_frames),
                 longest_pass_ms = crate::two(longest_us / 1e3),
-                cut_for_time = crate::two(cut / frames),
-                left_out = crate::two(left_out / frames),
-                passes = crate::two(passes / frames),
+                cut_for_time = crate::two(cut / five_frames),
+                left_out = crate::two(left_out / five_frames),
+                passes = crate::two(passes / five_frames),
                 allowance_low_ms = crate::two(
                     crate::draw::INDEX_ALLOWANCE_LOW
                         .swap(i64::MAX, Ordering::Relaxed)
                         .min(i64::MAX / 2) as f64
                         / 1e3
                 ),
-                setup_ms = crate::two(setup_us / 1e3 / frames),
+                setup_ms = crate::two(setup_us / 1e3 / five_frames),
                 longest_setup_ms = crate::two(longest_setup_us / 1e3),
                 longest_slot_ms = crate::two(longest_slot_us / 1e3),
-                bake_ms = crate::two(bake_us / 1e3 / frames),
+                bake_ms = crate::two(bake_us / 1e3 / five_frames),
                 phase_ms = %phase_ms,
                 phase_longest_ms = %phase_longest_ms,
                 "picked_textures"
@@ -7679,8 +7675,8 @@ impl Meter {
             );
             #[cfg(feature = "diagnostics")]
             {
-                traffic::line(copy_stats_frames);
-                crate::copystat::log(copy_stats_frames);
+                traffic::line(five_frames);
+                crate::copystat::log(five_frames);
                 for (why, n) in drops.iter().take(40) {
                     tracing::info!(
                         "dropped {:.1}/frame without a host pipeline: {why}",
