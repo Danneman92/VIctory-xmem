@@ -2074,6 +2074,9 @@ fn dxil_listing() {
     let Some(dir) = std::env::var_os("VICTORY_DXIL_LISTING") else {
         return;
     };
+    // Game-derived output (rule #1).
+    victory_core::ensure_outside_repo(std::path::Path::new(&dir))
+        .expect("VICTORY_DXIL_LISTING must lie outside the repository");
     let dxc = Dxc::load().expect("dxcompiler.dll must load");
     for entry in std::fs::read_dir(&dir).expect("the directory must be readable") {
         let path = entry.expect("a directory entry").path();
