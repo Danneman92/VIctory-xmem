@@ -1226,27 +1226,32 @@ impl TextureQueue {
             .into_iter()
             .flatten()
             .map(|&(_, index)| index);
-        let mut new: Vec<(u64, u32)> = handed
+        // Of the slots looked at before (`looks`, `mapped`: their backoff
+        // ran out) and the others, as `in_order` has them.
+        let mut new: Vec<(bool, u64, u32)> = handed
             .since
             .drain(..)
             .chain(come)
             .filter_map(|index| {
                 let w = slots.get(&index)?;
-                (w.due <= frame).then_some((w.write, index))
+                (w.due <= frame).then_some((w.looks == 0 && w.mapped == 0, w.write, index))
             })
             .collect();
         new.sort_unstable();
         new.dedup();
-        let fresh: std::collections::HashSet<u32> = new.iter().map(|v| v.1).collect();
+        let put_in: std::collections::HashSet<u32> = new.iter().map(|v| v.2).collect();
         handed.order.retain(|&(index, write)| {
-            !fresh.contains(&index)
+            !put_in.contains(&index)
                 && slots
                     .get(&index)
                     .is_some_and(|w| w.write == write && w.due <= frame)
         });
-        handed
-            .order
-            .splice(0..0, new.iter().rev().map(|&(write, index)| (index, write)));
+        // New writes in front, newest first; slots looked at before, whose
+        // backoffs come due every frame, behind the walk's order.
+        let fresh = new.partition_point(|v| !v.0);
+        let to = |&(_, write, index): &(bool, u64, u32)| (index, write);
+        handed.order.splice(0..0, new[fresh..].iter().rev().map(to));
+        handed.order.extend(new[..fresh].iter().rev().map(to));
         handed.order.truncate(HANDED_MOST);
         handed.frame = frame;
         (!handed.order.is_empty()).then(|| handed.order[..handed.order.len().min(max)].to_vec())
@@ -5831,6 +5836,30 @@ mod tests {
         assert_ne!(bytes(heap.cpu(index)), slot, "another view since");
         // SAFETY: a plain query.
         assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
+    }
+
+    /// A kept order handed out again: a new write leads, the walk's slots
+    /// follow, and a slot whose backoff ran out (looked at before) comes
+    /// after them, not ahead of the new write.
+    #[test]
+    fn a_kept_order_puts_new_writes_first_and_backoffs_behind() {
+        let mut q = TextureQueue::default();
+        q.written(1, 1, 1, false); // write 1
+        q.written(2, 1, 1, false); // write 2
+        q.later(2, 2, 1, 4); // nothing there: due again at frame 2
+        let now = crate::host::now_ms();
+        q.handed = Handed {
+            order: vec![(1, 1)],
+            at_ms: now,
+            frame: 1,
+            max: 8,
+            ..Handed::default()
+        };
+        q.written(3, 2, 2, false); // write 3
+        assert_eq!(q.hand_again(2, 8, now), Some(vec![(3, 3), (1, 1), (2, 2)]));
+        // Served: out of what is handed out next.
+        q.done(3, 3);
+        assert_eq!(q.hand_again(2, 8, now), Some(vec![(1, 1), (2, 2)]));
     }
 
     /// A raw view moved on by some dwords says so in its descriptor, on a
