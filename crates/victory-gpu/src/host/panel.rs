@@ -64,6 +64,15 @@ const MENU_HEAD: u32 = 28;
 const MENU_ROW: u32 = 15;
 const MENU_FOOT: u32 = 62;
 
+/// The character width in pixels that fits the menu in the window: about
+/// 62% of its height and 72% of its width, never under the panel's own size.
+fn menu_advance(width: u32, height: u32, rows: usize) -> i32 {
+    let (wide, tall) = menu_size(rows);
+    let by_height = height as f64 * 0.62 * 6.0 / f64::from(tall);
+    let by_width = width as f64 * 0.72 * 6.0 / f64::from(wide);
+    (by_height.min(by_width).round() as i32).clamp(base_advance(height), ADVANCE_MAX)
+}
+
 /// The menu's size in units for `rows` settings.
 fn menu_size(rows: usize) -> (u32, u32) {
     (MENU_WIDE, MENU_HEAD + MENU_ROW * rows.min(MENU_ROWS) as u32 + MENU_FOOT)
@@ -1959,7 +1968,16 @@ impl Panel {
         #[cfg(feature = "diagnostics")]
         let _ours = crate::replay::record::unrecorded();
 
-        let advance = advance_for(height);
+        let advance = if in_menu {
+            let rows = MENU
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map_or(1, |m| m.settings.len());
+            menu_advance(width, height, rows)
+        } else {
+            advance_for(height)
+        };
         let key = (format, mode, advance);
         if self.failed == Some(key) {
             return;
@@ -1996,8 +2014,18 @@ impl Panel {
                 margin.min(slack)
             }
         };
-        let x = place(draw_w, width, corner & CORNER_RIGHT != 0);
-        let y = place(draw_h, height, corner & CORNER_BOTTOM != 0);
+        let (x, y) = if in_menu {
+            // Centred in the window.
+            (
+                (width.saturating_sub(draw_w) / 2) as i32,
+                (height.saturating_sub(draw_h) / 2) as i32,
+            )
+        } else {
+            (
+                place(draw_w, width, corner & CORNER_RIGHT != 0),
+                place(draw_h, height, corner & CORNER_BOTTOM != 0),
+            )
+        };
 
         let cmd = &list.list;
         // SAFETY: open command list, live backbuffer in COPY_DEST, live HUD resources.

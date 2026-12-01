@@ -5,6 +5,21 @@ case "$mode" in
   shaders|warm|play) ;;
   *) echo "usage: run.sh shaders|warm|play [VAR=value...]"; exit 1;;
 esac
+if [ ! -d "${GAME:-}" ] && [ ! -f "$root/run.conf" ] && [ -t 0 ]; then
+  # First run: ask where the game dump is and keep the answer in run.conf.
+  echo "No run.conf yet. Where is your game folder (the one with game_scarlett_master.exe)?"
+  while read -r -e -p "Game folder: " answer; do
+    answer=${answer/#\~/$HOME}
+    answer=${answer%/}
+    if [ -f "$answer/game_scarlett_master.exe" ]; then
+      GAME=$(cd "$answer" && pwd)
+      echo "GAME=$GAME" > "$root/run.conf"
+      echo "Saved to $root/run.conf"
+      break
+    fi
+    echo "No game_scarlett_master.exe in '$answer'. Try again (Ctrl+C to quit)."
+  done || exit 1
+fi
 if [ ! -d "${GAME:-}" ]; then echo "no game: write GAME=/path/to/your/dump in $root/run.conf"; exit 1; fi
 if [ -z "${EXE:-}" ]; then
   if [ -f "$root/target/x86_64-pc-windows-msvc/release/victory.exe" ]; then
