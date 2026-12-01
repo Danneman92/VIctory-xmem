@@ -353,7 +353,11 @@ impl MenuKeys {
         }
         let mut guard = MENU.lock().unwrap_or_else(|e| e.into_inner());
         let open = guard.is_some();
-        if pressed & 1 != 0 || (open && pressed & 2 != 0) {
+        let toggled = pressed & 1 != 0 || (open && pressed & 2 != 0);
+        if toggled {
+            menu::set_open(!open);
+        }
+        if toggled {
             *guard = if open {
                 None
             } else {

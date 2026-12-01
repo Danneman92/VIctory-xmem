@@ -126,6 +126,17 @@ pub fn read_attention(path: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the menu is open: the title gets no keyboard or mouse input then.
+pub fn is_open() -> bool {
+    OPEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_open(open: bool) {
+    OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether the menu is enabled (`VICTORY_MENU=1`; off by default).
 pub fn enabled() -> bool {
     std::env::var("VICTORY_MENU").is_ok_and(|v| v.trim() == "1")
