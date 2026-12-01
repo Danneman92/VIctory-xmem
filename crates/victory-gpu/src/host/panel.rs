@@ -9,6 +9,12 @@
 //!   (one pixel of character width: about 7-12 %, the same on both axes).
 //! - `F3` held + `0`: back to the default scale (`VICTORY_PANEL_SCALE`, else 1).
 //!
+//! With `VICTORY_MENU=1` (off by default) `F1` opens a settings menu over the
+//! panel's place: Up/Down select, Left/Right change, Delete clears, `F1` or
+//! Esc closes. It edits the README's `run.conf` settings, saved at once to
+//! `VICTORY_MENU_FILE` (`run.sh` sources it after `run.conf`); they apply at
+//! the next start. The game still receives the keys while the menu is open.
+//!
 //! Renders real anti-aliased monospace TrueType text (`DejaVu Sans Mono` via GDI
 //! into a 32-bit memory DIB) and alpha-blends it into a corner of the swapchain
 //! backbuffer with an analytical SDF rounded rectangle, hairline border, and
@@ -31,12 +37,13 @@ use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_ADD, VK_DOWN, VK_F3, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
+    GetAsyncKeyState, VK_ADD, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
     VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::{Host, HostList, transition};
+use victory_core::menu::{self, SETTINGS};
 
 const EVERY: Duration = Duration::from_millis(250);
 const GRAPH_BARS: usize = 110;
@@ -47,6 +54,9 @@ const UPLOADS: usize = 4;
 const MODE_HIDDEN: u8 = 0;
 const MODE_FULL: u8 = 1;
 const MODE_COMPACT: u8 = 2;
+/// The settings menu (`VICTORY_MENU=1`, `F1`): drawn instead of the panel.
+const MODE_MENU: u8 = 3;
+const MENU_SIZE: (u32, u32) = (660, 440);
 
 /// Layout size in units. One unit is a sixth of a regular-font character's
 /// width on both axes, so the panel always scales evenly.
@@ -242,6 +252,73 @@ fn apply(chord: Chord) {
         Chord::Grow => step(1),
         Chord::Shrink => step(-1),
         Chord::Reset => SCALE_STEPS.store(0, Ordering::Relaxed),
+    }
+}
+
+/// The settings menu while it is open.
+static MENU: std::sync::Mutex<Option<menu::Menu>> = std::sync::Mutex::new(None);
+/// Set when what the menu shows changed.
+static MENU_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn menu_open() -> bool {
+    MENU.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+fn menu_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("VICTORY_MENU_FILE").map(Into::into)
+}
+
+/// Keys of the menu, edge-detected: F1, Esc, Up, Down, Left, Right, Delete.
+#[derive(Default)]
+struct MenuKeys {
+    held: u8,
+}
+
+impl MenuKeys {
+    fn poll(&mut self) {
+        if !menu::enabled() || !foreground_is_ours() {
+            self.held = 0;
+            return;
+        }
+        const KEYS: [u16; 7] = [VK_F1, VK_ESCAPE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_DELETE];
+        let mut held = 0u8;
+        for (i, &vk) in KEYS.iter().enumerate() {
+            if key_down(vk) {
+                held |= 1 << i;
+            }
+        }
+        let pressed = held & !self.held;
+        self.held = held;
+        if pressed == 0 {
+            return;
+        }
+        let mut guard = MENU.lock().unwrap_or_else(|e| e.into_inner());
+        let open = guard.is_some();
+        if pressed & 1 != 0 || (open && pressed & 2 != 0) {
+            *guard = if open {
+                None
+            } else {
+                Some(menu::Menu::load(&menu_file().unwrap_or_default()))
+            };
+        } else if let Some(m) = guard.as_mut() {
+            let mut edited = true;
+            match pressed >> 2 {
+                p if p & 1 != 0 => m.up(),
+                p if p & 2 != 0 => m.down(),
+                p if p & 4 != 0 => m.change(-1),
+                p if p & 8 != 0 => m.change(1),
+                p if p & 16 != 0 => m.reset(),
+                _ => edited = false,
+            }
+            if edited && pressed & 0b1100 == 0 {
+                if let Some(path) = menu_file() {
+                    if let Err(e) = m.save(&path) {
+                        tracing::warn!(error = %e, "menu: settings not saved");
+                    }
+                }
+            }
+        }
+        MENU_CHANGED.store(true, Ordering::Relaxed);
     }
 }
 
@@ -1374,6 +1451,50 @@ impl GdiSurface {
         );
     }
 
+    /// The settings menu: a row for each setting, the selected one marked.
+    fn paint_menu(&self, m: &menu::Menu, saved: bool) {
+        self.fill_px(
+            RECT {
+                left: 0,
+                top: 0,
+                right: self.w as i32,
+                bottom: self.h as i32,
+            },
+            COL_BG,
+        );
+        self.text(self.font_head, 9, 6, 400, "Settings", COL_TEXT);
+        let mut y = 28;
+        for (i, setting) in SETTINGS.iter().enumerate() {
+            let chosen = i == m.selected;
+            let (val, col) = match m.value(i) {
+                Some(v) => (v, if chosen { COL_CYAN } else { COL_GREEN }),
+                None => ("not set", COL_DIM),
+            };
+            if chosen {
+                self.fill_rect(3, y - 1, MENU_SIZE.0 as i32 - 3, y + 14, COL_TRACK);
+                self.text(self.font_bold, 6, y, 10, ">", COL_CYAN);
+            }
+            let label = if chosen { COL_TEXT } else { COL_DIM };
+            self.text(self.font_reg, 18, y, 290, setting.name, label);
+            self.text(self.font_reg, 320, y, 330, val, col);
+            y += 15;
+        }
+        let note = if saved {
+            "Up/Down select  Left/Right change  Del clear  F1 close"
+        } else {
+            "VICTORY_MENU_FILE is not set: changes are not saved"
+        };
+        self.text(self.font_reg, 9, y + 6, 640, note, COL_DIM);
+        self.text(
+            self.font_reg,
+            9,
+            y + 21,
+            640,
+            "Saved at once; applies at the next start.",
+            COL_AMBER,
+        );
+    }
+
     fn copy_to_upload(&self, dst: *mut u8, pitch: usize) {
         let row_bytes = (self.w as usize) * 4;
         // SAFETY: `self.bits` is a top-down `w * h * 4` BGRA DIB and `dst` is `pitch * h`.
@@ -1433,10 +1554,10 @@ unsafe impl Send for GpuHud {}
 
 impl GpuHud {
     fn new(host: &Host, format: DXGI_FORMAT, mode: u8, advance: i32) -> Option<Self> {
-        let (wide, tall) = if mode == MODE_COMPACT {
-            COMPACT_SIZE
-        } else {
-            FULL_SIZE
+        let (wide, tall) = match mode {
+            MODE_COMPACT => COMPACT_SIZE,
+            MODE_MENU => MENU_SIZE,
+            _ => FULL_SIZE,
         };
         let gdi = GdiSurface::new(wide, tall, advance)?;
         let (w, h) = (gdi.w, gdi.h);
@@ -1556,8 +1677,15 @@ impl GpuHud {
         }
     }
 
-    fn update(&mut self, snapshot: &Snapshot) {
-        self.gdi.paint(snapshot, self.mode);
+    fn update(&mut self, snapshot: Option<&Snapshot>) {
+        if self.mode == MODE_MENU {
+            let guard = MENU.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(m) = guard.as_ref() {
+                self.gdi.paint_menu(m, menu_file().is_some());
+            }
+        } else if let Some(snapshot) = snapshot {
+            self.gdi.paint(snapshot, self.mode);
+        }
         self.turn = (self.turn + 1) % UPLOADS;
         self.gdi
             .copy_to_upload(self.uploads[self.turn].1, self.pitch as usize);
@@ -1586,6 +1714,7 @@ pub(super) struct Panel {
     /// The (format, mode, scale) a HUD failed to build for; not retried.
     failed: Option<(DXGI_FORMAT, u8, i32)>,
     keys: Hotkeys,
+    menu_keys: MenuKeys,
 }
 
 impl Panel {
@@ -1610,11 +1739,17 @@ impl Panel {
             retired: Vec::new(),
             failed: None,
             keys: Hotkeys::default(),
+            menu_keys: MenuKeys::default(),
         }
     }
 
     pub(super) fn frame(&mut self, line: bool) {
         self.keys.poll();
+        self.menu_keys.poll();
+        if menu_open() {
+            self.frames = 0;
+            return;
+        }
         let mode = mode_cell().load(Ordering::Relaxed);
         if mode == MODE_HIDDEN {
             self.frames = 0;
@@ -1775,13 +1910,19 @@ impl Panel {
         }
         self.retired
             .retain(|(_, presents)| *presents <= RETIRE_AFTER);
-        let mode = mode_cell().load(Ordering::Relaxed);
+        let in_menu = menu_open();
+        let mode = if in_menu {
+            MODE_MENU
+        } else {
+            mode_cell().load(Ordering::Relaxed)
+        };
         if mode == MODE_HIDDEN {
             return;
         }
-        let Some(snapshot) = &self.snapshot else {
+        let snapshot = self.snapshot.as_ref();
+        if snapshot.is_none() && !in_menu {
             return;
-        };
+        }
         let began = Instant::now();
         #[cfg(feature = "diagnostics")]
         let _ours = crate::replay::record::unrecorded();
@@ -1804,7 +1945,8 @@ impl Panel {
             self.changed = true;
         }
         let Some(gpu) = &mut self.gpu else { return };
-        if std::mem::take(&mut self.changed) || !gpu.initialized {
+        let menu_changed = MENU_CHANGED.swap(false, Ordering::Relaxed);
+        if std::mem::take(&mut self.changed) || menu_changed || !gpu.initialized {
             gpu.update(snapshot);
         }
 

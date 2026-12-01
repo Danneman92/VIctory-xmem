@@ -43,6 +43,13 @@ if [ -f "$root/run.conf" ]; then
   source "$root/run.conf"
   set +a
 fi
+export VICTORY_MENU_FILE=$(win "$root/local/menu.conf")
+if [ -f "$root/local/menu.conf" ]; then
+  # The in-game menu's settings (VICTORY_MENU=1, F1): plain NAME=value lines only.
+  while IFS= read -r line; do
+    [[ $line =~ ^[A-Za-z0-9_]+=[A-Za-z0-9._-]+$ ]] && export "$line"
+  done < "$root/local/menu.conf"
+fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
 # RADV keeps its command buffers and push-data uploads in system memory
 # (nosam) only with NOSAM=1: without it small draws and dispatches cost less
