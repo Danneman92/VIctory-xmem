@@ -3375,6 +3375,63 @@ fn trim_placed_later(length: usize) {
     }
 }
 
+/// Host copies made by [`make_aside`] since the last frame line: how many,
+/// their microseconds in all, the longest, and asks left out with the
+/// queue full.
+#[cfg(windows)]
+pub(crate) static MADE_ASIDE: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Textures waiting for [`make_aside`]'s thread at most.
+#[cfg(windows)]
+const ASIDE_MOST: usize = 64;
+
+/// Makes the host copy of title texture `this` on a thread of its own,
+/// once (asked again while it waits, nothing more). The texture pass made
+/// it on the thread that records a frame, in the pass's phase 3, whose
+/// longest single calls took 20 to 28 ms several times a minute (run
+/// `play-20261201-215941`) [inference: the making of the host copy]. Left
+/// out while [`ASIDE_MOST`] wait: asked again by the next pass.
+#[cfg(windows)]
+pub(crate) fn make_aside(this: This) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::mpsc::{SyncSender, sync_channel};
+    static WAITING: std::sync::Mutex<std::collections::BTreeSet<usize>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    static MAKER: std::sync::OnceLock<Option<SyncSender<Placed>>> = std::sync::OnceLock::new();
+    let Some(sender) = MAKER.get_or_init(|| {
+        let (sender, receiver) = sync_channel::<Placed>(ASIDE_MOST);
+        std::thread::Builder::new()
+            .name("host texture maker".into())
+            .spawn(move || {
+                while let Ok(texture) = receiver.recv() {
+                    let began = crate::clock::Instant::now();
+                    let _ = hosted(texture.this(), true);
+                    let took = began.elapsed().as_micros() as u64;
+                    MADE_ASIDE[0].fetch_add(1, Relaxed);
+                    MADE_ASIDE[1].fetch_add(took, Relaxed);
+                    MADE_ASIDE[2].fetch_max(took, Relaxed);
+                    WAITING
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&(texture.this() as usize));
+                }
+            })
+            .ok()?;
+        Some(sender)
+    }) else {
+        return;
+    };
+    let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+    if !waiting.insert(this as usize) {
+        return;
+    }
+    if sender.try_send(Placed::retain(this)).is_err() {
+        waiting.remove(&(this as usize));
+        MADE_ASIDE[3].fetch_add(1, Relaxed);
+    }
+}
+
 /// Width, height and format of texture `this` (`None` for a buffer), for
 /// `crate::texback`'s kinds.
 #[cfg(windows)]

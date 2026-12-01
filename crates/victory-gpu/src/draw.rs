@@ -3840,6 +3840,17 @@ impl State {
                     continue;
                 }
             };
+            // A texture the title fills with no host copy yet: made on a
+            // thread of its own (`crate::resource::make_aside`), and the slot
+            // looked at again from the next frame. A bake needs it now.
+            if !baking
+                && crate::resource::title_fills(resource)
+                && crate::resource::host_waits(resource)
+            {
+                crate::resource::make_aside(resource);
+                host.texture_slot_wait(index, write, frame + 1);
+                continue;
+            }
             let texture = phase(&mut measure, 3, || crate::resource::host_resource(resource));
             let title_fills = texture.is_some_and(crate::texture::title_written);
             if !title_fills {

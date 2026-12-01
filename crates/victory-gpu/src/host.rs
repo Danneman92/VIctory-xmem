@@ -7569,6 +7569,11 @@ impl Meter {
             };
             let phase_ms = phases(&crate::texture::action_memory::PHASE_US, true);
             let phase_longest_ms = phases(&crate::texture::action_memory::PHASE_LONGEST_US, false);
+            // Host copies made on their own thread
+            // (`crate::resource::make_aside`), over the 5 s.
+            let made_aside = crate::resource::MADE_ASIDE
+                .each_ref()
+                .map(|c| c.swap(0, Ordering::Relaxed));
             tracing::info!(
                 target: "stats",
                 written_under = crate::two(written_under),
@@ -7594,6 +7599,10 @@ impl Meter {
                 bake_ms = crate::two(bake_us / 1e3 / five_frames),
                 phase_ms = %phase_ms,
                 phase_longest_ms = %phase_longest_ms,
+                made_aside = made_aside[0],
+                made_aside_ms = crate::two(made_aside[1] as f64 / 1e3),
+                longest_made_aside_ms = crate::two(made_aside[2] as f64 / 1e3),
+                aside_full = made_aside[3],
                 "picked_textures"
             );
             #[cfg(feature = "diagnostics")]
