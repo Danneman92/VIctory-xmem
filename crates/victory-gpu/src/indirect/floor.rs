@@ -2063,6 +2063,147 @@ fn floor_mesh() {
     }
 }
 
+/// What a batched clamp pass costs in series, per shape
+/// (`docs/RESEARCH-FRAME-RATE-HOST.md` section 3.2): lists of [`CLAMP_PASSES`]
+/// rounds of [a dispatch that writes, the precise wait after compute, a
+/// batch pass of [`CLAMP_JOBS`] jobs ending in `waits::CLAMPED`, an indirect
+/// dispatch of one clamped record]. The first row has no pass (its dispatch
+/// reads a record where it is): what the others take more than it, per
+/// round, is the pass and its wait. Run once more with
+/// `RADV_PERFTEST=nosam`.
+#[test]
+#[ignore = "a measurement on the card: run it by name with --ignored --nocapture"]
+fn floor_clamp() {
+    use super::batch::{self, Shape};
+    /// Passes a frame in play (`clamp batches per frame`).
+    const CLAMP_PASSES: u32 = 168;
+    const CLAMP_JOBS: u32 = 64;
+    let Some(card) = Card::new() else {
+        eprintln!("no hardware adapter or no DXC; skipped");
+        return;
+    };
+    header(&card, "clamp pass floor");
+    if !card.precise {
+        println!("enhanced barriers not supported: nothing measured");
+        return;
+    }
+    let v0 = card.compute(V0, false);
+    // SAFETY: a live buffer.
+    let src = unsafe { card.big[0].GetGPUVirtualAddress() };
+    let plan = plain(std::slice::from_ref(&v0), src);
+    let upload = D3D12_HEAP_TYPE_UPLOAD;
+    // Dispatch records of one group, [`STEP`] apart: what the jobs read.
+    let records = buffer(&card.device, u64::from(CLAMP_JOBS) * STEP, upload, false);
+    let table_step = batch::table_bytes(batch::WIDE_JOBS).next_multiple_of(256);
+    let passes_bytes = table_step * u64::from(CLAMP_PASSES);
+    let tables = buffer(&card.device, passes_bytes, upload, false);
+    let rows = 1 + Shape::ALL.len() as u64;
+    // A budget of its own for each row: none runs out.
+    let budget = buffer(&card.device, 256 * rows, D3D12_HEAP_TYPE_DEFAULT, true);
+    let dst_step = u64::from(batch::WIDE_JOBS * batch::SLOT);
+    let dst = buffer(
+        &card.device,
+        dst_step * u64::from(CLAMP_PASSES),
+        D3D12_HEAP_TYPE_DEFAULT,
+        true,
+    );
+    let (mut records_ptr, mut tables_ptr) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: upload buffers, mapped while they live; nothing reads them yet.
+    let (records_gpu, tables_gpu, budget_gpu) = unsafe {
+        records.Map(0, None, Some(&mut records_ptr)).unwrap();
+        tables.Map(0, None, Some(&mut tables_ptr)).unwrap();
+        for j in 0..CLAMP_JOBS as usize {
+            let r = records_ptr.cast::<u8>().add(j * STEP as usize);
+            let r = r.cast::<[u32; 3]>();
+            r.write_unaligned([1, 1, 1]);
+        }
+        (
+            records.GetGPUVirtualAddress(),
+            tables.GetGPUVirtualAddress(),
+            budget.GetGPUVirtualAddress(),
+        )
+    };
+    let tables_ptr = tables_ptr.cast::<u8>();
+    let _awake = Awake::start(&card.device);
+    println!("-- clocks held by: warm-up + keep-awake load beside");
+    let mut base = None;
+    for (row, shape) in [None].into_iter().chain(Shape::ALL.map(Some)).enumerate() {
+        let pass = shape.map(|s| {
+            let c = super::make_from(&card.device, &batch::source(s)).expect("the batched clamp");
+            // The tables of the passes of a list, the same in every list.
+            for i in 0..u64::from(CLAMP_PASSES) {
+                let ids: Vec<u64> = (1..=s.sources as u64).collect();
+                // SAFETY: inside the mapping; the card reads none of it now.
+                let mut table = unsafe {
+                    batch::Table::new(
+                        tables_ptr.add((table_step * i) as usize),
+                        (dst_step * i) as u32,
+                        &ids,
+                        s,
+                    )
+                };
+                for j in 0..CLAMP_JOBS {
+                    let id = 1 + u64::from(j) % s.sources as u64;
+                    table.place(id, u64::from(j) * STEP, 2).unwrap();
+                }
+            }
+            (s, c)
+        });
+        let budget_at = budget_gpu + 256 * row as u64;
+        let run = card.run(&mut |l, _| {
+            // SAFETY: an open list; live buffers and pipelines.
+            unsafe {
+                for i in 0..CLAMP_PASSES {
+                    l.SetComputeRootSignature(&v0.root);
+                    l.SetPipelineState(&v0.pso);
+                    card.bind(l, &v0.params, &plan, i, true);
+                    l.Dispatch(1, 1, 1);
+                    let (buffer, at) = match &pass {
+                        Some((s, c)) => {
+                            let table = table_step * u64::from(i);
+                            batch::record_sized(
+                                c,
+                                l,
+                                &dst,
+                                super::Around::Named(l, crate::waits::COMPUTE),
+                                budget_at,
+                                *s,
+                                &vec![records_gpu; s.sources],
+                                tables_gpu + table,
+                                (!s.scan).then_some((&card.dispatch_sig, &tables, table)),
+                            );
+                            l.SetComputeRootSignature(&v0.root);
+                            l.SetPipelineState(&v0.pso);
+                            card.bind(l, &v0.params, &plan, i, true);
+                            (&dst, dst_step * u64::from(i))
+                        }
+                        None => {
+                            crate::waits::record(l, &crate::waits::after(crate::waits::COMPUTE));
+                            (&card.args, u64::from(i) * STEP)
+                        }
+                    };
+                    l.ExecuteIndirect(&card.dispatch_sig, 1, buffer, at, None, 0);
+                }
+            }
+        });
+        let name = match shape {
+            Some(s) => format!("batch pass: {s}"),
+            None => "no pass".to_owned(),
+        };
+        let mut w = run.whole_ms.clone();
+        w.sort_by(f64::total_cmp);
+        let median = (w[w.len() / 2 - 1] + w[w.len() / 2]) / 2.0;
+        line(&name, CLAMP_PASSES, &run, None);
+        match base {
+            None => base = Some(median),
+            Some(b) => println!(
+                "    the pass and its wait: {:.2} us a pass (median)",
+                (median - b) * 1e3 / f64::from(CLAMP_PASSES)
+            ),
+        }
+    }
+}
+
 /// The text of every `.dxil` in the Windows directory `VICTORY_DXIL_LISTING`
 /// (as `victory translate --list` writes them with `VICTORY_EMIT_DUMP`), as a
 /// `.ll` beside it: to read a translated shader next to the title's original

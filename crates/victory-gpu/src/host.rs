@@ -1193,9 +1193,9 @@ mod tests {
     }
 }
 
-/// The batches of clamped records in one scratch buffer
-/// ([`HostList::batch_place`]).
-const BATCHES: u32 = 32;
+/// The places of clamped records in one scratch buffer (256 KiB): 32
+/// batches of 256 jobs or 8 of 1,024 ([`HostList::batch_place`]).
+const BATCH_SLOTS: u32 = 8192;
 
 /// Pooled indirect-batch UAV buffer in `D3D12_RESOURCE_STATE_COMMON`, shared
 /// across all `HostList`s so idle lists never retain duplicate VRAM buffers.
@@ -1281,7 +1281,7 @@ pub(crate) struct HostList {
     /// grown to the largest indirect execution recorded on the list.
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
     /// Scratch buffers of the batched clamps (`crate::indirect::batch`), and
-    /// how many batches of this recording have a place in them.
+    /// how many places of records of this recording are taken in them.
     batch_args: Mutex<(Vec<ID3D12Resource>, u32)>,
     /// Refreshes of host copies that a thread of ours is still finding, and
     /// where among the list's steps they belong ([`aside`]).
@@ -5874,20 +5874,26 @@ impl HostList {
         Some(buffer)
     }
 
-    /// Where the next batch of clamped records goes: a device-local buffer
-    /// the list keeps from recording to recording, the batch's place in it
-    /// and the state the buffer is in. Every batch of a recording has a place
-    /// of its own: the executions before it may still read theirs.
-    pub(crate) fn batch_place(&self) -> Option<(ID3D12Resource, u32, D3D12_RESOURCE_STATES)> {
-        use crate::indirect::batch::{JOBS, SLOT};
+    /// Where the next batch of clamped records goes, `jobs` places of them:
+    /// a device-local buffer the list keeps from recording to recording,
+    /// the batch's place in it and the state the buffer is in. Every batch
+    /// of a recording has a place of its own: the executions before it may
+    /// still read theirs. `jobs` divides [`BATCH_SLOTS`] (a list's batches
+    /// are all of one shape), so no batch is cut by the end of a buffer.
+    pub(crate) fn batch_place(
+        &self,
+        jobs: u32,
+    ) -> Option<(ID3D12Resource, u32, D3D12_RESOURCE_STATES)> {
+        use crate::indirect::batch::SLOT;
+        debug_assert!(BATCH_SLOTS.is_multiple_of(jobs));
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-        let (buffer, i) = ((args.1 / BATCHES) as usize, args.1 % BATCHES);
+        let (buffer, i) = ((args.1 / BATCH_SLOTS) as usize, args.1 % BATCH_SLOTS);
         if buffer == args.0.len() {
-            let size = u64::from(BATCHES * JOBS * SLOT);
+            let size = u64::from(BATCH_SLOTS * SLOT);
             let made = take_batch_buffer(size)?;
             args.0.push(made);
         }
-        args.1 += 1;
+        args.1 += jobs;
         // (Its first batch finds it as the recording before left it:
         // `batches_common`.)
         let state = if i == 0 {
@@ -5895,14 +5901,14 @@ impl HostList {
         } else {
             D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
         };
-        Some((args.0[buffer].clone(), i * JOBS * SLOT, state))
+        Some((args.0[buffer].clone(), i * SLOT, state))
     }
 
     /// Before the list closes: the scratch buffers of the batched clamps go
     /// back to the common state, where the next recording expects them.
     fn batches_common(&self) {
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-        let used = std::mem::take(&mut args.1).div_ceil(BATCHES) as usize;
+        let used = std::mem::take(&mut args.1).div_ceil(BATCH_SLOTS) as usize;
         if crate::waits::precise() {
             return;
         }

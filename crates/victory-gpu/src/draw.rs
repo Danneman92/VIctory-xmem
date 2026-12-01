@@ -365,7 +365,7 @@ fn argument_copies(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, I
         .collect();
     *copies = std::iter::once(first)
         .chain(&live)
-        .take(crate::indirect::batch::SOURCES)
+        .take(crate::indirect::batch_shape().sources)
         .map(std::sync::Arc::downgrade)
         .collect();
     live.iter()
@@ -5225,12 +5225,15 @@ impl State {
     /// A buffer was copied to: what was clamped of it ahead is clamped anew.
     pub(crate) fn copied(&mut self) {
         self.window = None;
-        self.batch = None;
+        if self.batch.take().is_some() {
+            crate::indirect::batch::count(crate::indirect::batch::BY_COPY);
+        }
     }
 
     pub(crate) fn synced(&mut self, stages: u8) {
         if self.batch.as_ref().is_some_and(|b| b.wrote & stages != 0) {
             self.batch = None;
+            crate::indirect::batch::count(crate::indirect::batch::BY_SYNC);
         }
     }
 
@@ -5247,7 +5250,7 @@ impl State {
             if ends {
                 self.batch = None;
             }
-            batch::BATCHES[if ends { 1 } else { 2 }].fetch_add(1, Ordering::Relaxed);
+            batch::count(if ends { batch::BY_GROUP } else { batch::KEPT });
         }
     }
 
@@ -5262,30 +5265,34 @@ impl State {
         arguments: u64,
         kind: u32,
     ) -> Option<(ID3D12Resource, u64, u32, bool)> {
+        use crate::indirect::batch;
         const BATCH_USE: usize = usize::MAX - 0x78;
         // Another host list, or this one after its reset ([`windows`]).
-        if list.first_use(BATCH_USE) {
-            self.batch = None;
+        if list.first_use(BATCH_USE) && self.batch.take().is_some() {
+            batch::count(batch::BY_LIST);
         }
         let (id, offset) = (args.source(), args.offset(arguments));
-        if let Some(b) = &mut self.batch
-            && let Some(at) = b.table.place(id, offset, kind)
-        {
-            return Some((b.scratch.clone(), at, crate::indirect::batch::SLOT, false));
+        if let Some(b) = &mut self.batch {
+            match b.table.place(id, offset, kind) {
+                Ok(at) => return Some((b.scratch.clone(), at, batch::SLOT, false)),
+                Err(batch::Refused::Full) => batch::count(batch::BY_FULL),
+                Err(batch::Refused::Source) => batch::count(batch::BY_SOURCE),
+                Err(batch::Refused::Record) => {}
+            }
         }
         self.batch = None;
         let (mut table, scratch) =
             crate::indirect::open_batch(list, (id, &args.buffer), &argument_copies(args))?;
         self.host_pipeline = 0;
         self.host_roots[1] = 0;
-        let at = table.place(id, offset, kind)?;
+        let at = table.place(id, offset, kind).ok()?;
         self.batch = Some(Batch {
             table,
             scratch: scratch.clone(),
             wrote: 0,
         });
-        crate::indirect::batch::BATCHES[0].fetch_add(1, Ordering::Relaxed);
-        Some((scratch, at, crate::indirect::batch::SLOT, true))
+        batch::count(batch::OPENED);
+        Some((scratch, at, batch::SLOT, true))
     }
 
     /// Records one indirect execution now ([`State::execute_indirect`]'s,
