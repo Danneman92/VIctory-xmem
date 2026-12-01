@@ -530,3 +530,11 @@ The run with moves in chunks (`play-20261201-225351`, from 21:56:44 UTC): 25 win
 - While driving, 13,500 pages moved up in two minutes (4.0 s of moving), and a chunk of 16 held the lock up to 38 ms, with first touches waiting as long: some moves of one run take far longer than 200 µs a page.
 - Slot locks (`HostHeap::mirror`): waits of 20-28 ms in 6 of 24 windows still.
 - Built after it: a first touch of lazy title memory by our own copies (`crate::safecopy`) makes that page alone; the title's code goes on making up to 16 pages ahead (`watch::touched`) [inference: the fingerprint's three pieces each made 16 pages]. The frame line gives the longest first touch (title's, ours), the longest fallback of a copy that read on piece by piece, and the longest single move of a run of pages (`longest_first_touch_ms`, `longest_copy_fallback_ms`, `longest_page_move_ms`).
+
+The run with our copies' first touches alone (`play-20261201-230507`, from 22:07:15 UTC): 25 windows, 29.6 fps, 34.1 ms a frame (median 32.9 ms) at 9,530 draws; fit 32.5 / 33.5 / 34.6 ms at 8,000 / 9,000 / 10,000 draws, spread 3.4 ms; the slowest second 43.5 ms. Title textures 1.3 s late on average (141,859 in the window).
+
+- Our copies made no lazy page in a fault at all (0 ms in every window): the change above did nothing, and the inference behind it was wrong. A copy that read on piece by piece took at most 3 ms (35 once).
+- The fingerprint's read still took 17-41 ms in most windows, with no fault and no fallback: the read itself, or its thread put aside [not known which].
+- The title's own first touches of lazy memory took 30 to 52 ms in 23 of 24 windows: a thread of the title waiting in our fault handler while it makes the page and up to 15 after it.
+- While driving, single moves of a run of pages took up to 42 ms (`um::place`), the lock held as long, and first touches waited up to 43 ms for it.
+- Built after it: a first touch makes its own page in the fault; the pages after it are made on a thread of their own (`watch::make_ahead`). A page the title reaches before that thread does it makes itself. The frame line's `longest_first_touch_ms` gives the fault's wait and the making ahead.

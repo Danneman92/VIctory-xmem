@@ -1584,49 +1584,77 @@ fn open_touched(at: usize, make: bool) -> (usize, std::time::Duration, bool) {
     }
 }
 
-/// Since the last frame line, the longest first touch of lazy title memory
-/// ([`touched`]), in microseconds: of the title's code, of our copies
-/// (`crate::safecopy`).
+/// Since the last frame line, in microseconds: the longest first touch of
+/// lazy title memory ([`touched`], the faulting thread's wait), and the
+/// longest making of the pages after one ([`make_ahead`]).
 pub(crate) static TOUCH_LONGEST_US: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// Makes the lazy page of title memory at `at`, after a fault there of the
+/// code at `rip`: whether it was made.
+fn touch(at: usize, rip: usize) -> bool {
+    let (opened, _, made) = open_touched(at, true);
+    if opened != 0 {
+        crate::inplace::texture_write(at / BLOCK * BLOCK, BLOCK, "cpu fault");
+        crate::port_descriptors::faulted(at, rip);
+    }
+    made
+}
+
 fn touched(at: usize, rip: usize) -> bool {
     let began = crate::clock::Instant::now();
-    let touch = |at: usize| {
-        let (opened, _, made) = open_touched(at, true);
-        if opened != 0 {
-            crate::inplace::texture_write(at / BLOCK * BLOCK, BLOCK, "cpu fault");
-            crate::port_descriptors::faulted(at, rip);
-        }
-        made
-    };
-    if !touch(at) {
+    if !touch(at, rip) {
         return false;
     }
     crate::um::lazy::touched(rip);
-    // The title's code reads on from a page it touches, and the pages after
-    // it are made with it. Our copies read what they read: a fingerprint
-    // reads 48 KiB at most, in three pieces, and its first touches made up
-    // to 16 pages each, 13 to 34 ms for the read (run
-    // `play-20261201-225351`) [inference: the pages made ahead].
-    let ours = crate::safecopy::failing_exit(rip).is_some();
-    if !ours {
-        let page = at / BLOCK * BLOCK;
-        let run = crate::um::lazy::contiguous(page, 16 * BLOCK);
-        let mut ahead = 0;
-        for next in (page + BLOCK..page + run).step_by(BLOCK) {
-            if crate::um::lazy::pending(next) && !crate::um::residency::watched(next) && touch(next)
-            {
-                ahead += 1;
-            }
-        }
-        crate::um::lazy::touched_ahead(ahead);
-    }
-    TOUCH_LONGEST_US[usize::from(ours)].fetch_max(
+    make_ahead(at / BLOCK * BLOCK, rip);
+    TOUCH_LONGEST_US[0].fetch_max(
         began.elapsed().as_micros() as u64,
         std::sync::atomic::Ordering::Relaxed,
     );
     true
+}
+
+/// The pages after `page`, where the title's code at `rip` first touched
+/// lazy memory, made on a thread of their own: it reads on from there.
+/// Made in the fault, up to 15 of them, the faulting thread waited 30 to 52
+/// ms in nearly every 5 s (run `play-20261201-230507`) [inference: the
+/// pages made ahead, not the first]. A page the title reaches first it
+/// makes itself, as any first touch. Left out when 256 such asks wait.
+fn make_ahead(page: usize, rip: usize) {
+    use std::sync::mpsc::{SyncSender, sync_channel};
+    static AHEAD: std::sync::OnceLock<Option<SyncSender<(usize, usize)>>> =
+        std::sync::OnceLock::new();
+    let Some(sender) = AHEAD.get_or_init(|| {
+        let (sender, receiver) = sync_channel::<(usize, usize)>(256);
+        std::thread::Builder::new()
+            .name("lazy title memory ahead".into())
+            .spawn(move || {
+                while let Ok((page, rip)) = receiver.recv() {
+                    let began = crate::clock::Instant::now();
+                    let run = crate::um::lazy::contiguous(page, 16 * BLOCK);
+                    let mut ahead = 0;
+                    for next in (page + BLOCK..page + run).step_by(BLOCK) {
+                        if crate::um::lazy::pending(next)
+                            && !crate::um::residency::watched(next)
+                            && touch(next, rip)
+                        {
+                            ahead += 1;
+                        }
+                    }
+                    crate::um::lazy::touched_ahead(ahead);
+                    TOUCH_LONGEST_US[1].fetch_max(
+                        began.elapsed().as_micros() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
+            })
+            .ok()?;
+        Some(sender)
+    }) else {
+        return;
+    };
+    let _ = sender.try_send((page, rip));
 }
 
 pub(crate) fn retire(at: usize) -> bool {
