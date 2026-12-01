@@ -3386,6 +3386,39 @@ pub(crate) static MADE_ASIDE: [std::sync::atomic::AtomicU64; 4] =
 #[cfg(windows)]
 const ASIDE_MOST: usize = 64;
 
+/// The textures handed to [`make_aside`]'s thread and not made yet.
+#[cfg(windows)]
+static ASIDE: std::sync::Mutex<std::collections::BTreeSet<usize>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether title texture `this` has no host copy yet, without waiting for
+/// one being made: handed to [`make_aside`], or its copy's lock held (its
+/// making holds it throughout, 20 ms and more) count as none. ([`host_waits`]
+/// waits for that lock: the texture pass, back at a slot a frame after it
+/// handed its texture aside, waited out the making it handed away.)
+#[cfg(windows)]
+pub(crate) fn host_copy_pending(this: This) -> bool {
+    if this.is_null() {
+        return false;
+    }
+    if ASIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&(this as usize))
+    {
+        return true;
+    }
+    let r = resource(this);
+    if r.desc.dimension == BUFFER || r.host.refused.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    match r.host.made.try_lock() {
+        Ok(made) => made.is_none(),
+        Err(std::sync::TryLockError::WouldBlock) => true,
+        Err(std::sync::TryLockError::Poisoned(made)) => made.into_inner().is_none(),
+    }
+}
+
 /// Makes the host copy of title texture `this` on a thread of its own,
 /// once (asked again while it waits, nothing more). The texture pass made
 /// it on the thread that records a frame, in the pass's phase 3, whose
@@ -3396,8 +3429,6 @@ const ASIDE_MOST: usize = 64;
 pub(crate) fn make_aside(this: This) {
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::mpsc::{SyncSender, sync_channel};
-    static WAITING: std::sync::Mutex<std::collections::BTreeSet<usize>> =
-        std::sync::Mutex::new(std::collections::BTreeSet::new());
     static MAKER: std::sync::OnceLock<Option<SyncSender<Placed>>> = std::sync::OnceLock::new();
     let Some(sender) = MAKER.get_or_init(|| {
         let (sender, receiver) = sync_channel::<Placed>(ASIDE_MOST);
@@ -3411,7 +3442,7 @@ pub(crate) fn make_aside(this: This) {
                     MADE_ASIDE[0].fetch_add(1, Relaxed);
                     MADE_ASIDE[1].fetch_add(took, Relaxed);
                     MADE_ASIDE[2].fetch_max(took, Relaxed);
-                    WAITING
+                    ASIDE
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&(texture.this() as usize));
@@ -3422,7 +3453,7 @@ pub(crate) fn make_aside(this: This) {
     }) else {
         return;
     };
-    let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut waiting = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
     if !waiting.insert(this as usize) {
         return;
     }

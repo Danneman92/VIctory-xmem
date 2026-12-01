@@ -3845,7 +3845,7 @@ impl State {
             // looked at again from the next frame. A bake needs it now.
             if !baking
                 && crate::resource::title_fills(resource)
-                && crate::resource::host_waits(resource)
+                && crate::resource::host_copy_pending(resource)
             {
                 crate::resource::make_aside(resource);
                 host.texture_slot_wait(index, write, frame + 1);
