@@ -297,7 +297,7 @@ Reading:
 - Did the rebuilt Mesa driver or its remade pipelines cost 2 to 3 ms, or was it the area? The control run is 1.3 ms slower than the runs before the rebuild at 7,500 to 8,500 draws, within the spread of single runs.
 - Why does the `dropped` figure stand at 320 to 340 draws a frame in every run of section 9, against 145 to 215 before?
 - Why does a title dispatch behind a waiting barrier take 13 microseconds, against 0.42 for the floor's (section 9)?
-- How much card time do the title's compute queues take? The queues line now says (section 8); the next diagnostics run with `VICTORY_RT_STAMPS=1` reads it.
+- How much card time do the title's compute queues take? Answered (section 9, run Q): about 2.7 ms a frame of 12.3.
 - Why did upstream turn frame generation off? The history does not say (commit `2773fdf`); only its author can.
 - Where does the step in the cost of push data under `nosam` sit, between root signatures of 10 and 16 words, and how many of the title's translated pipelines are past it?
 - How much of the 12 ms above the floor do the title's own shaders take, timed alone in the harness (option B, first step 5)?
@@ -343,7 +343,7 @@ What the diagnostics run says, per frame, averaged over its 178 reports of one s
 
 What this means for the choice of section 5 step 6 [inference]:
 
-- A, first form. The title's own compute queues carry about 980 dispatches a frame, which the host runs in line with the drawing. Giving them a host compute queue, with the title's fence waits as hand-overs, overlaps their time with the drawing. How much time that is the runs do not say: their time is not counted apart (section 7). The stretches of 64 or more that end at a list's end, of which they are a part, take 3.6 ms.
+- A, first form. Run Q (`play-20261201-161748`, diagnostics build with `VICTORY_RT_STAMPS=1` only, 126 reports of one second from the user's signal, 25.7 fps) gives the time by queue, per frame: the direct queue 9.6 ms stamped in 1,930 dispatches (6.0 ms of it in 400 behind a waiting barrier); the four compute queues 0.65 to 0.72 ms each, 2.7 ms in all, in about 1,140 dispatches (1.7 ms of it in 180 behind a waiting barrier), in about 3.6 runs each. Every stamped list was seen sent. So giving the title's compute queues a host queue of their own can overlap at most about 2.7 ms a frame with the drawing, less the hand-overs: about 15 runs a frame, each behind the title's fence waits [inference: the stamped intervals are the time each dispatch took in line on one queue; beside the drawing they may take longer].
 - B. The light waiting dispatches are the target: about 3.5 ms a frame against a floor of about 0.2 ms for them [inference, as above]. What makes them slow is the title's own shaders after a wait; first step 5 of option B times them alone. Their time spreads over many pipelines, so a fix that helps has to be one they share (how the translator reaches records and title memory), not one shader.
 - `nosam`. One more run without it, to settle both the frame time and the flicker.
 - G. Drawing the records costs about 1 ms here and showed nothing new at this spot. Where the missing geometry is (the mangrove bank, the sea of the boat intro) is the place to look before it becomes the baseline.
