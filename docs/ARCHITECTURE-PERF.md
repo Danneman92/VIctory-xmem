@@ -492,3 +492,11 @@ The run with the kept order (`play-20261201-213214`, from 20:37:41 UTC): 26 wind
 - A single slot still took up to 18 ms (33.7 ms once) inside a pass.
 - Built after it: the pass's figures a frame are divided by the frames of their 5 s.
 - Also built after it, chosen by the user: the allowance is 5 ms for every 33 (it was 3), for title textures to come sooner.
+
+The run with the allowance at 5 ms (`play-20261201-215941`, from 21:02:20 UTC): 28 windows, 30.0 fps, 33.5 ms a frame (median 33.6 ms) at 9,992 draws; fit 31.3 / 32.4 / 33.5 ms at 8,000 / 9,000 / 10,000 draws, spread 2.0 ms; no second over 42 ms (the slowest 40.9).
+
+- Title textures: 166,907 came to the screen in the window, 1.3 s after their write on average (104,000 at 2.7 s with 3 ms; the control 172,000 at 25 ms).
+- The fit is 1.5 ms over the run at 3 ms (32.4 against 30.9 ms at 9,000 draws), with the same spread [inference: between runs the fit has moved by about 1 ms without a change, so part of it may be the route].
+- The passes took 5.1 ms a frame (true units), 1.1 of it setup, about one pass a frame, 0.1 left out. The pass time a frame still follows frame time (+0.88) by construction: the allowance is by the clock, so the time a frame is the allowance's rate times the frame time.
+- A single slot took up to 19 ms (46.6 ms once); the longest calls are in making the host texture and its view (phase 3, 20-28 ms).
+- The processor read 57 MB/s of title memory on the card during play, as in the run before.
