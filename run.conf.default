@@ -14,6 +14,12 @@
 # choices: full|compact|fps|off
 VICTORY_PANEL=full
 
+# How much the game logs (stderr and the run log). info: as now; warn: warnings
+# and errors only; error: errors only; off: nothing. Quieter means less work
+# formatting and writing text.
+# choices: info|warn|error|off
+VICTORY_LOG=info
+
 # Console profile.
 # choices: series-x|series-s
 CONSOLE=series-x
