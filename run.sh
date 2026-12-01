@@ -32,7 +32,6 @@ if [ -f "$root/deps/fsr4/amd_fidelityfx_upscaler_dx12.dll" ]; then
 fi
 export DISABLE_LSFGVK=1
 unset MLFG_UPGRADE FSR_FG_WATERMARK || true
-export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"
 if [ "${MUTE:-0}" = 1 ]; then source "$root/tools/mute.sh"; mute; fi
 # Re-apply user overrides from run.conf (so VICTORY_* settings in run.conf stick),
 # then apply explicit CLI VAR=value arguments on top.
@@ -42,6 +41,9 @@ if [ -f "$root/run.conf" ]; then
   set +a
 fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+# RADV keeps its command buffers and push-data uploads in system memory
+# (nosam) unless NOSAM=0 (docs/ARCHITECTURE-PERF.md, section 6).
+if [ "${NOSAM:-1}" = 1 ]; then export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"; fi
 if [ "${VICTORY_NATIVE_COMPUTE:-}" = 1 ] && [ -z "${VICTORY_NATIVE_COMPUTE_ONLY:-}" ]; then
   export VICTORY_NATIVE_COMPUTE_ONLY=$(win "$root/config/native-compute.txt")
 fi
@@ -58,7 +60,7 @@ if [ ! -f /proc/self/fd/1 ]; then
   ln -sfn "$log" "$state/run/last.log"
   exec > >(tee "$log") 2>&1
 fi
-echo "Runtime: ${PROTON_DIR:-$WINE_BIN} | Binary: $exe"
+echo "Runtime: ${PROTON_DIR:-$WINE_BIN} | Binary: $exe | RADV_PERFTEST=${RADV_PERFTEST:-}"
 cd "$root"
 case "$mode" in
   shaders) args=(shaders "$(win "$GAME/shaders.rpf")");;
