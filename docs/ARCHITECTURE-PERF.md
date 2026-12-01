@@ -110,7 +110,7 @@ VKtory does this. It owns barriers, render passes and indirect draws directly. B
 
 Frame rate follows draws per frame. A setting that lowers how much the title draws or computes is the cheapest gain there is.
 
-One such setting exists outside the title's menu: the console profile. `run.sh` starts the title as Series X; `CONSOLE=series-s` starts it as Series S (README). What that does to draws and frame rate on this card has not been measured. It is one run, read by the `draws` figure of the frame line, after the control run. Builds are compared on the Series X profile, so a gain from Series S makes play better and does not count in that comparison.
+One such setting exists outside the title's menu: the console profile. `run.sh` starts the title as Series X; `CONSOLE=series-s` starts it as Series S (README). In this build it cannot be measured (section 9): with FSR on the loader refuses it (`FSR requires Series X mode`); with `VICTORY_FSR=0` the title stops at an assert of its own right after the device is made; with `VICTORY_OUTPUT=native` as well it shows the loading screen and then a black picture in play.
 
 Still to check: whether the title's own menu has a setting of this kind (a performance mode, a detail distance).
 
@@ -162,10 +162,10 @@ Open between the pieces. None of these is built or measured here; the estimates 
 
 1. Done: the diagnostics run of step 16 and the floor test are in section 6.
 2. Done (section 8): the instrument (`rtstamps` resolves once per list, counts empty dispatches and keeps a small histogram per pipeline) and the floor test stamped both ways; then option B's variants (first steps 3 and 4), with the card's clocks held up, and with and without `nosam`. Results in section 6. The lead held: the title's small dispatches cost far more than any stand-in, and the next step of B is the title's own shaders (first step 5).
-3. One control run of the normal build with every test switch off. The two runs since the Mesa rebuild were 2 to 3 ms slower at 8,000 draws than the two before it; until that is explained, no new number can be compared with an old one. The runtime changed too: `env.sh` now picks the newest GE-Proton, 11-16 (section 8), so this run is also the first on it. The frame line now carries the count of mesh records with y or z at 0, which changes nothing that is drawn.
-4. Three single runs against that control, in any order: without `nosam`, which the floor test now favours (section 6); with `CONSOLE=series-s` (option D); with the clamp's changed rule (`VICTORY_MESH_ONE_DIMENSIONAL=1`, option G), which then is the new baseline of the fuller frame.
-5. The next diagnostics run, with `VICTORY_RT_STAMPS=1`: the resolve once per list, the pipeline list uncut and without the host's own scopes, option A's counters, all built (section 8). The gap of section 6 is worked out again from it.
-6. Then choose. B as far as the variants carry. A in its first form if the title's own compute queue carries real work, in its second if compute time sits in long stretches whose results are not read at once. The open items of section 4, which now count against a target of a few ms. Otherwise F. E can be tried at any point; it costs one run.
+3. Done (section 9): the control run, the first on GE-Proton 11-16.
+4. Done (section 9): without `nosam`, and with `VICTORY_MESH_ONE_DIMENSIONAL=1`. Series S could not run.
+5. Done (section 9): the diagnostics run with the new instrument.
+6. Then choose. B as far as the variants carry. A in its first form if the title's own compute queue carries real work, in its second if compute time sits in long stretches whose results are not read at once. The open items of section 4, which now count against a target of a few ms. Otherwise F. E can be tried at any point; it costs one run. Section 9 ends with what the runs say about this choice.
 
 ## 6. Numbers from the diagnostics run of 2026-12-01
 
@@ -288,13 +288,16 @@ Reading:
 ## 7. Open questions
 
 - With the resolve once per list: is the shortest dispatch of each pipeline close to its mean? If yes, the cost is the shader's own. If not, is it because its dispatches differ in size (the thread groups column), or does the same work take longer some of the time? Only the second would change option B. Pipelines dispatched from a record have no group count and stay undecided.
-- How many dispatches are empty?
+- How many dispatches are empty? Answered in part (section 9): no direct one; the clamps count about 1,200 indirect dispatch records of no group a frame, a count that also holds unfilled slots of windows.
 - How many thread groups does a typical dispatch ask for? A handful means each dispatch is one or two waves and its time is latency, not throughput.
-- How much of the title's compute arrives on its own compute queue?
-- Do the 961 executions the joining kept alone and the 2,860 dispatches come in stretches, and how much of the compute time is in the long ones?
-- What does `nosam` cost in the game?
-- How many mesh records does the clamp zero a frame, and what does the frame cost with them drawn?
-- Did the rebuilt Mesa driver or its remade pipelines cost 2 to 3 ms, or was it the area?
+- How much of the title's compute arrives on its own compute queues? Answered (section 9): four of them, about 980 dispatches a frame, a third of all. Their time is not counted apart.
+- Do the 961 executions the joining kept alone and the 2,860 dispatches come in stretches, and how much of the compute time is in the long ones? Answered (section 9): 30 % of the stamped compute time is in stretches of 64 dispatches or more, all of them ending at the list's end.
+- What does `nosam` cost in the game? One run without it (section 9) is no faster beyond the noise, and flickers much less. A second run settles both.
+- How many mesh records does the clamp zero a frame, and what does the frame cost with them drawn? About 30 a frame at the test spot; drawn, the frame was about 1 ms longer in one run (section 9).
+- Did the rebuilt Mesa driver or its remade pipelines cost 2 to 3 ms, or was it the area? The control run is 1.3 ms slower than the runs before the rebuild at 7,500 to 8,500 draws, within the spread of single runs.
+- Why does the `dropped` figure stand at 320 to 340 draws a frame in every run of section 9, against 145 to 215 before?
+- Why does a title dispatch behind a waiting barrier take 13 microseconds, against 0.42 for the floor's (section 9)?
+- How much card time do the title's compute queues take? A counter of stamped time by queue would say.
 - Why did upstream turn frame generation off? The history does not say (commit `2773fdf`); only its author can.
 - Where does the step in the cost of push data under `nosam` sit, between root signatures of 10 and 16 words, and how many of the title's translated pipelines are past it?
 - How much of the 12 ms above the floor do the title's own shaders take, timed alone in the harness (option B, first step 5)?
@@ -308,3 +311,39 @@ All in the diagnostics build unless said otherwise; none of it changes what is d
 - Option G (every build). Both clamps count mesh records of x groups with y or z at 0 and dispatch records of no group: the clamp of one execution each record it bounds (a window clamped ahead of its executions once, its unfilled slots too), a batch once for each execution that reads the record. The frame line of indirect mesh dispatches gives both a frame. `VICTORY_MESH_ONE_DIMENSIONAL=1` runs such mesh records as (x, 1, 1); off by default, so the frame is drawn as before.
 - The floor test with option B's variants: `indirect::floor` above. Run it by name: `PKG=victory-gpu ./build.sh test --lib --no-run` in the build box, then the test executable under wine with `indirect::floor --ignored --nocapture --test-threads=1`, once more with `RADV_PERFTEST=nosam`. It needs `deps/dxc` (`VICTORY_DXCOMPILER` names another directory).
 - The runtime. `env.sh` picks the newest GE-Proton by version, not the first by name: GE-Proton11-16 since this day. [Its release notes](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-16) list a fix for a pointer offset that 11-15 brought under Xwayland while the pointer is held in the window; whether this title met it was not checked. This project uses its own vkd3d-proton, Mesa and DXGI, so 11-16's newer DXVK and vkd3d-proton do not apply. `./setup.sh fsr4` takes the FSR 4 bridge from the Proton in use. After a change of runtime, `./setup.sh prefix fsr4` puts this project's libraries and the new bridge into the prefix again. Tests under wine need the native libraries as `run.sh` asks for them: `WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b"`.
+- `run.sh`: `NOSAM=0` leaves `nosam` out of `RADV_PERFTEST`; the log's first line names what `RADV_PERFTEST` was.
+
+## 9. The runs of 2026-12-01, afternoon
+
+GE-Proton 11-16, the normal build unless said otherwise, FSR quality at 2560x1440, no frame cap, ray tracing off, the test spot and route of `PERF-PLAN.md` (stand, walk about 60 s, drive about 60 s). Read with `local/perf/analyze.py` from the user's signal to the end of driving. One run each.
+
+| Run | Log | Windows | fps | Frame | Draws | Frame time at 8,000 / 9,000 / 10,000 draws (fit) | Spread around the fit |
+|---|---|---|---|---|---|---|---|
+| 1. Control (`nosam`) | `play-20261201-150936` | 24 | 27.1 | 37.1 ms | 9,569 | 34.9 / 36.3 / 37.7 ms | 2.2 ms |
+| 2. Without `nosam` | `play-20261201-151736` | 25 | 29.4 | 35.5 ms | 8,952 | 36.6 / 36.4 / 36.1 ms | 4.5 ms |
+| 4. Mesh records run as (x, 1, 1) | `play-20261201-152903` | 24 | 26.5 | 38.3 ms | 9,542 | 34.9 / 37.1 / 39.3 ms | 4.4 ms |
+| 5. Diagnostics build, `VICTORY_RT_STAMPS=1`, `VICTORY_PASS_SAMPLE=1` | `play-20261201-153532` | 35 | 24.4 | 41.5 ms | 10,001 | | |
+
+The fit is frame time against draws over a run's windows of more than 5,000 draws. Run 2's mean fps holds one window at 3,000 to 4,000 draws (66 fps).
+
+- Control. At 7,500 to 8,500 draws 35.1 ms a frame (8 windows), against 33.8 before the Mesa rebuild and 35.4 and 36.6 in steps 14 and 15. The clamps counted about 31 mesh records a frame with y or z at 0 (median 9, up to 123), and about 1,200 indirect dispatch records of no group. No record was refused for want of budget.
+- Without `nosam`. At equal draws no faster beyond the noise: 0.1 ms slower at 9,000 draws, crossing the control's line, with twice its spread; the card was waited for 2.2 ms a frame less (`gpu_wait_ms` 11.3 against 13.5). The user saw much less flicker than in the control. [Inference: a flicker that changes with where RADV keeps its command buffers and push data is a race between draws whose timing that setting moves.]
+- Series S. Not measurable (section 3 D).
+- Mesh records run as (x, 1, 1). About 1 ms a frame longer at equal draws (0.8 at 9,000, 1.6 at 10,000), with twice the control's spread, so not firm. The counts of such records matched the control's (29 a frame), so the same place was seen. The user saw flicker just after loading and none noticeable later, and noticed no new geometry at this spot.
+- Diagnostics. 24.4 fps, where the same build with the old stamps ran at about 19: the stamps now cost about 4 ms a frame, not about 16 [inference: from the control's 37.1 ms].
+
+What the diagnostics run says, per frame, averaged over its 178 reports of one second in play:
+
+- The title's compute, by its own stamps: 11.8 ms in 2,840 dispatches. The step 16 run, stamped the old way, gave 18.4 ms in 2,650: the old stamps added about 6.6 ms. Mesh draws (sampled) 13.3 ms in 8,550, ordinary draws 3.5 ms in 1,420: the same as in step 16, so the old stamps lengthened only the dispatches.
+- Behind a waiting barrier: 560 dispatches, 7.4 ms, 13 microseconds each. The other 2,280 take 4.4 ms, about 1.9 each with the large ones among them. On the floor a dispatch behind a barrier costs 0.42 (section 6). So most of the gap of section 6 sits in about 560 dispatches a frame that wait.
+- Most dispatches cost almost nothing on their own: over the session, 77 % of the title's dispatches took under one microsecond, and among the small pipelines with five or more dispatches a frame the shortest is near zero for nearly all (median shortest against mean 0.00). The spread between shortest and mean asked about in section 7 is real, and it follows the waits.
+- No direct dispatch asked for no group. The 1,200 empty records of the clamps are all indirect.
+- The title's queues: its direct queue sent about 1,860 dispatches and 9,960 draws in 209 lists; four compute queues sent about 240 to 250 dispatches each, in about three lists each and no draws. A third of the title's dispatches were meant to run beside its drawing. That is option A's first form, and it has work to carry.
+- Compute-only stretches, by length, as a share of the 11.8 ms: 1 dispatch 2 %, 2 to 3 4 %, 4 to 7 18 %, 8 to 15 10 %, 16 to 31 11 %, 32 to 63 24 %, 64 to 127 6 %, 128 and more 24 %. All stretches of 64 or more (8.7 a frame, about 2,050 dispatches, 3.6 ms) end at the end of their list. The compute queues' 12 lists a frame, with their 980 dispatches and no draws, are among the stretches that end there; the rest come from the direct queue. By the proxy, the next draw depends on stretches taking 2.6 ms of the 11.8, 1.9 of it in stretches of 32 to 63.
+
+What this means for the choice of section 5 step 6 [inference]:
+
+- A, first form. The title's own compute queues carry about 980 dispatches a frame, which the host runs in line with the drawing. Giving them a host compute queue, with the title's fence waits as hand-overs, overlaps their time with the drawing. How much time that is the runs do not say: their time is not counted apart (section 7). The stretches of 64 or more that end at a list's end, of which they are a part, take 3.6 ms.
+- B. The 560 waiting dispatches at 13 microseconds each are the target: 7.4 ms against a floor of about 0.25 ms for them. What makes them slow is the title's own shaders after a wait; first step 5 of option B times them alone.
+- `nosam`. One more run without it, to settle both the frame time and the flicker.
+- G. Drawing the records costs about 1 ms here and showed nothing new at this spot. Where the missing geometry is (the mangrove bank, the sea of the boat intro) is the place to look before it becomes the baseline.
