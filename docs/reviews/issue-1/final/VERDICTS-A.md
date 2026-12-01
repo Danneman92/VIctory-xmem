@@ -1,0 +1,34 @@
+# Final verdicts of reviewer A
+
+| # | Verdict | Confidence | In one line |
+|---|---|---|---|
+| 19a | TRUE | medium | The floor test runs short bursts with nothing keeping the clocks up, no clock was recorded, and the repository's own keep-awake thread documents that such gaps slow what follows. |
+| 34 | TRUE | medium | RADV uploads push data only for a shader that reads constants it cannot take inline (up to 32 dwords inline); the variant as written does not require that, so it can miss the path line 68 names. |
+| 58b | TRUE | high | The lines came in one upstream commit with the message "some offline mining", no body, no comment, and nothing else in the repository or upstream's issues mentions them. |
+
+## 19a
+
+- Verdict: TRUE
+- Confidence: medium
+- Tried to disprove by: looking for a warm-up or a keep-awake in the test or its harness; looking for a clock reading taken during the test; checking whether idle clocks on this card really are low; checking whether the effect could be too small to matter for what the draft plans.
+- Evidence: `crates/victory-gpu/src/indirect.rs`, `batch_costs`: for each of four configurations, six times: record 2,355 dispatches on the CPU, then `Instant::now(); gpu.submit_and_wait();`. No warm-up, no other work on the card; `grep awake crates/victory-gpu/src/indirect.rs` finds nothing, and `awake::start` is called only from `replay/play.rs:3136`. The session's own record of the test run shows it was started only when no `victory.exe` was running. `crates/victory-gpu/src/host/awake.rs:1-7`: "The driver takes that for a light load and lowers the clocks, and what comes next starts slow: a captured frame whose lists take 30 ms sent in one go takes 38-40 ms with waits of 1.2-2.4 ms between its submissions". `local/perf/samples-20261201-000027.csv`: sclk 10 to 42 MHz with the card idle, 2,735 MHz in play. ReVIctory `docs/card-time.md:16-18` (read through the GitHub API): "Without it the card's clocks fall between the replay's runs and submissions: the same frame took 49-51 ms … instead of 33.9 ms". No clock sample covers the floor test: the last sample file in `local/perf/` ends at 23:06 UTC on 30 November and the test ran at 01:41 UTC on 1 December. The draft's section 6 (lines 137 to 153) names the CPU timing as a reason for "upper bounds" and says nothing about clocks; option B's variants (line 75) have no such control.
+- Wrong or unsupported parts: the size of the effect on the three figures is not measured, and best of six may hide part of it. "So the real gap is larger than measured" follows only in direction. The stronger reason to control the clocks is not the present floor but the planned variants: bursts of 0.5 ms and of 28 ms do not reach the same clock, so variants of different length are not comparable with each other.
+- If addressed, the draft should: say that the floor figures were taken on an otherwise idle card with no control of its clocks, and run every floor variant with the card kept awake (`host/awake.rs`) or after a warm-up.
+
+## 34
+
+- Verdict: TRUE
+- Confidence: medium
+- Tried to disprove by: reading whether "as `State::bind` does" already forces the upload; reading RADV's exact condition for it; checking whether the floor test's shader and root signature could take the path as they are.
+- Evidence: `deps/mesa/src/amd/vulkan/radv_cmd_buffer.c:7066`: `if (push_constants->need_upload) radv_upload_push_constants(…)`; `need_upload` is set per pipeline from `radv_shader_need_push_constants_upload(shader)` (`radv_cmd_buffer.c:14467`), which is `radv_get_user_sgpr_info(shader, AC_UD_PUSH_CONSTANTS)->sgpr_idx != -1` (`radv_shader.h:857-861`): true only for a shader that loads push constants through the pointer. Constants a shader reads at fixed places are passed inline instead, up to `AC_MAX_INLINE_PUSH_CONSTS` = 32 dwords (`src/amd/common/ac_shader_args.h:20`; `radv_cmd_buffer.c:6998-7013`). The floor test's worker has the root signature `"UAV(u0)"` and reads no constants (`indirect.rs:770-779`). So a variant that sets a block of root constants in front of a shader that ignores them, or reads a few of them, uploads nothing and adds no load to the shader. Draft line 68 names exactly this path as a suspected cost ("a copy of the push data into an upload buffer whose address the shader then has to load"); line 75 says only "root constants and tables set before every dispatch as `State::bind` does", under "one change at a time".
+- Wrong or unsupported parts: Kimi's split into four binding kinds is finer than a first round needs. Gemini's "64 root constants + 6 root views" is one possible size, not a measured one; `draw.rs` line numbers were not rechecked. That the draft's author would have built the variant this way anyway is likely, since line 68 is his; the document does not say it, and the 32-dword inline rule is not obvious.
+- If addressed, the draft should: add to the binding variant that its shader must read its constants, more of them than the driver passes inline (over 32 dwords), so that the upload and the shader's load of it really happen.
+
+## 58b
+
+- Verdict: TRUE
+- Confidence: high
+- Tried to disprove by: searching the whole history for the variable; reading the commit that added it, its message and its other files; searching the repository's documents, the other projects' checkouts and upstream's issues and pull requests for any mention.
+- Evidence: `git log --all -S LSFGVK`: two commits, `2773fdf` (lobomfz, 2026-11-29, subject "some offline mining", empty body) and `94b5985` (this fork's own commit that added the draft). `git show 2773fdf -- run.sh`: `+export DISABLE_LSFGVK=1` and `+unset MLFG_UPGRADE FSR_FG_WATERMARK || true`, added without a comment, in the same hunk as `nosam`. `git show 3d99785:run.sh | grep LSFG`: nothing, so the lines are not in the first commit. `git show 2773fdf -- README.md`: no mention of frame generation. `grep -rni "LSFG\|frame generation\|FSR_FG\|MLFG"` over the repository's `.md`, `.sh`, `.toml` and `.conf` files (outside `deps`, `target`, `local/research` and the review folder): only `run.sh:33-34`. `local/research/`: no match. `gh search issues` and `gh search prs` on `lobomfz/VIctory-xmem` for "LSFG" or "frame generation": no result.
+- Wrong or unsupported parts: GLM's and Gemini's "in the initial commit" (`3d99785`): the lines came two days later, in `2773fdf`. GLM's "four commits touching `run.sh`": there are five. What the history does show, and the reviews missed: the switch arrived together with `nosam`, in one unexplained commit by upstream's author.
+- If addressed, the draft should: replace "to check first: why it was turned off (the history of `run.sh`)" by the fact that the lines came with upstream commit `2773fdf` on 2026-11-29 with no reason recorded, so the reason can only be asked of its author or found by the one test run; and reword the open question the same way.
