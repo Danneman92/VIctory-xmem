@@ -25,6 +25,40 @@ pub(crate) const SOURCES: usize = 4;
 /// as often still fits 32 bits.
 pub(crate) const TIMES: u32 = 31;
 
+/// Whether a title barrier group ends the open batch only when it names
+/// indirect arguments final (`VICTORY_BATCH_FINAL=1`, off by default), not
+/// at every group that waits for a stage a storing shader ran in. The
+/// title names, per buffer, the moment its records become final (a barrier
+/// to the indirect-argument access); a batch opened after the last such
+/// moment clamps records that do not change before their executions, if
+/// the title keeps the D3D12 rule.
+///
+/// shortcut: a title that wrote records without that barrier would have an
+/// execution read a stale record. It is still a clamped one.
+pub(crate) fn final_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BATCH_FINAL").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame line: batches opened (a clamp pass each), ended by
+/// a title barrier group, and kept across one that named no arguments
+/// final ([`final_only`]).
+pub(crate) static BATCHES: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// The frame line of the batches: per frame of the last `frames`.
+pub(crate) fn line(frames: f64) {
+    let [opened, ended, kept] = [0, 1, 2]
+        .map(|i| BATCHES[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+    if opened > 0.0 {
+        tracing::info!(
+            "clamp batches per frame: {opened:.0} opened (a pass each), {ended:.0} ended by a barrier group of the \
+             title, {kept:.0} kept across one that named no arguments final (VICTORY_BATCH_FINAL=1: now {})",
+            if final_only() { "on" } else { "off" }
+        );
+    }
+}
+
 pub(crate) const SOURCE: &str = r#"
 #define RS "SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), UAV(u0), UAV(u1)"
 ByteAddressBuffer src0 : register(t0);

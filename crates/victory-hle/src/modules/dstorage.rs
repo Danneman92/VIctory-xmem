@@ -42,7 +42,26 @@ const FACTORY: Guid = Guid::new(
     0x4884,
     [0xa0, 0xa3, 0xf7, 0x86, 0x2e, 0xa2, 0x43, 0xae],
 );
+/// The most reading threads unless `VICTORY_DSTORAGE_WORKERS` says another
+/// number ([`workers`]).
 const WORKERS: usize = 8;
+
+/// The reading threads: `VICTORY_DSTORAGE_WORKERS=<n>` (1 to 64), else one
+/// per logical processor, [`WORKERS`] at most. Each read is synchronous on
+/// its thread, so the threads are the queue depth the drive sees: more of
+/// them can shorten late textures while streaming, at no gain in frame
+/// rate.
+fn workers() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        std::env::var("VICTORY_DSTORAGE_WORKERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|n| (1..=64).contains(n))
+            .unwrap_or(logical.min(WORKERS))
+    })
+}
 const E_NOINTERFACE: HRESULT = 0x8000_4002_u32 as i32;
 const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_HANDLE_EOF)`: the source ends early.
@@ -287,7 +306,10 @@ struct Files {
 
 impl Files {
     fn new(first: std::fs::File) -> Files {
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        // A file handle of its own for every thread that reads.
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .max(workers());
         Files {
             first,
             others: (0..workers).map(|_| OnceLock::new()).collect(),
@@ -508,8 +530,7 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
-        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let workers = logical.min(WORKERS);
+        let workers = workers();
         let priority = -1;
         let started = (0..workers)
             .filter(|i| {

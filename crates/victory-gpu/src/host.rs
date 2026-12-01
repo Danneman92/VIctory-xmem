@@ -1199,6 +1199,13 @@ pub(crate) struct HostList {
     /// depends on ([`HostList::changed_something`]); no two lists have the
     /// same.
     epoch: std::sync::atomic::AtomicU64,
+    /// The title calls that may record into the list, so far
+    /// ([`HostList::title_call`]).
+    title_calls: std::sync::atomic::AtomicU64,
+    /// The list's last indirect executions as the joining sees them
+    /// ([`crate::indirect::merge`]); what is held back of them is the
+    /// recorder's ([`rec::Rec::hold`]).
+    indirect_run: Mutex<Option<crate::indirect::merge::Run>>,
     /// Counts the list in [`ALIVE`] while it lives.
     _alive: Counted,
     /// The texts of the markers `note_op` set, in order (for device-removed
@@ -3534,6 +3541,8 @@ impl Host {
                 coming: Mutex::default(),
                 arena_uses: Default::default(),
                 epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+                title_calls: std::sync::atomic::AtomicU64::new(0),
+                indirect_run: Mutex::default(),
                 _alive: Counted::new(),
                 #[cfg(feature = "diagnostics")]
                 notes,
@@ -4603,6 +4612,9 @@ impl HostList {
     /// for).
     pub(crate) fn reset(&self) {
         self.arena_uses.store(false, Ordering::Release);
+        // What a list that was not closed still holds back goes with it.
+        self.list.forget();
+        *self.indirect_run() = None;
         #[cfg(feature = "diagnostics")]
         if crate::gpuvm::on() {
             self.gpuvm.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -4678,6 +4690,26 @@ impl HostList {
     /// See [`HostList::changed_something`].
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// A title call that may record into the list or change what draws see
+    /// (all but indirect executions and calls that only change what the
+    /// next draw or dispatch binds, `crate::list`): an indirect execution
+    /// after it joins none before it ([`crate::indirect::merge`]).
+    pub(crate) fn title_call(&self) {
+        self.title_calls.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The title calls counted so far ([`HostList::title_call`]).
+    pub(crate) fn title_calls(&self) -> u64 {
+        self.title_calls.load(Ordering::Relaxed)
+    }
+
+    /// The list's run of indirect executions ([`crate::indirect::merge`]).
+    pub(crate) fn indirect_run(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<crate::indirect::merge::Run>> {
+        self.indirect_run.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Moves a title texture's host copy to `wanted` (a host state) in this
@@ -7120,6 +7152,8 @@ impl Meter {
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
             rec::line(frames);
+            crate::indirect::merge::line(frames);
+            crate::indirect::batch::line(frames);
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
             crate::shadow::back_line(frames);

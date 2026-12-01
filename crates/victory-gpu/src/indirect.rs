@@ -40,6 +40,7 @@ use windows::core::s;
 use crate::host::{HostList, host, transition};
 
 pub(crate) mod batch;
+pub(crate) mod merge;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Around<'a> {
@@ -3702,6 +3703,93 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
             let hits = unsafe { (hits_ptr as *const u32).read_volatile() };
             assert_eq!(hits, expected, "every execution runs what it asked for");
         }
+    }
+
+    /// Executions held back and joined ([`merge`]): a run held by the
+    /// list's recorder is recorded before the next thing recorded into the
+    /// list, and by the list's close at the latest, as one execution of its
+    /// records a batch's slots apart with a signature of that stride; each
+    /// record runs once. The first run's work lands where the list pointed
+    /// when it was held, not where the call after it points. With the debug
+    /// layer on, nothing recorded is invalid.
+    #[test]
+    fn host_list_records_held_runs() {
+        let Some(host) = super::host() else {
+            return;
+        };
+        let _ = host.log_messages();
+        let Ok(list) = host.new_list() else {
+            return;
+        };
+        let worker = compile_cs(&host.device, WORKER_CS).expect("worker shader must compile");
+        let one = one_argument(&host.device, 2, 12);
+        let joined = one_argument(&host.device, 2, batch::SLOT);
+        let Some((source, ptr)) = host.shared_buffer(1024) else {
+            return;
+        };
+        // Dispatch records 32 bytes apart, of 1 to 8 groups.
+        for i in 0..8u32 {
+            for (w, word) in [i + 1, 1, 1].into_iter().enumerate() {
+                // SAFETY: inside the mapping.
+                unsafe {
+                    ptr.cast::<u32>()
+                        .add(i as usize * 8 + w)
+                        .write_volatile(word)
+                };
+            }
+        }
+        let mut hits = Vec::new();
+        for _ in 0..2 {
+            let Some((buffer, at)) = host.shared_buffer(256) else {
+                return;
+            };
+            // SAFETY: a live buffer; the mapping holds 256 bytes and nothing runs.
+            let gpu = unsafe {
+                std::ptr::write_bytes(at, 0, 256);
+                buffer.GetGPUVirtualAddress()
+            };
+            hits.push((buffer, at, gpu));
+        }
+        let (mut table, scratch) = open_batch(&list, (1, &source), &[(1, source.clone())]).unwrap();
+        // SAFETY: an open list; the worker's root signature and pipeline;
+        // buffers the test holds until the list has run.
+        unsafe {
+            list.list.SetComputeRootSignature(&worker.root);
+            list.list.SetPipelineState(&worker.pso);
+            list.list.SetComputeRootUnorderedAccessView(0, hits[0].2);
+        }
+        // Records 0 to 2 held as one run, then 3 and 4.
+        for records in [0..3u64, 3..5] {
+            for r in records.clone() {
+                let at = table.place(1, r * 32, 2).unwrap();
+                if r == records.start {
+                    list.list.hold(merge::Held {
+                        signature: one.clone(),
+                        buffer: scratch.clone(),
+                        at,
+                        records: 1,
+                    });
+                } else {
+                    assert!(list.list.join(joined.clone()), "the run is held");
+                }
+            }
+            if records.start == 0 {
+                // The next thing recorded: the run held back goes first, so
+                // its work still lands in the first buffer.
+                // SAFETY: as above.
+                unsafe { list.list.SetComputeRootUnorderedAccessView(0, hits[1].2) };
+                assert!(!list.list.join(joined.clone()), "nothing is held after a use of the list");
+            }
+        }
+        list.close();
+        assert!(!list.list.join(joined.clone()), "the close recorded what was held");
+        assert_eq!(host.log_messages(), None, "the debug layer found an error");
+        host.execute(&[&list]);
+        list.reset();
+        // SAFETY: the list has run; mapped buffers.
+        let [first, second] = [0, 1].map(|i| unsafe { (hits[i].1 as *const u32).read_volatile() });
+        assert_eq!(first, 1 + 2 + 3, "every record of the first run runs once, before the call after it");
+        assert_eq!(second, 4 + 5, "every record of the second run runs once");
     }
 
     /// What clamps of a frame cost on the card one by one and in batches

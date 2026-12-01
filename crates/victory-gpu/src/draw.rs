@@ -100,7 +100,7 @@ impl TableGroup {
 }
 
 /// A root argument as the title set it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 enum Root {
     #[default]
     None,
@@ -112,7 +112,7 @@ enum Root {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct VertexView {
     address: u64,
     size: u32,
@@ -120,7 +120,7 @@ pub(crate) struct VertexView {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct IndexView {
     address: u64,
     size: u32,
@@ -454,6 +454,8 @@ pub(crate) struct State {
     settled: (u64, usize, u32),
     vertex_stamp: u32,
     index_stamp: u32,
+    /// See [`State::rebound`].
+    rebinds: [u64; 2],
     vertex_set: Option<(u32, u32)>,
     index_set: Option<u32>,
 }
@@ -811,13 +813,20 @@ macro_rules! once {
     }};
 }
 
-fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
+/// Whether that changed what the slot held.
+fn set(roots: &mut Vec<Root>, slot: u32, root: Root) -> bool {
     let slot = slot as usize;
     if roots.len() <= slot {
         roots.resize(slot + 1, Root::None);
     }
+    let changed = roots[slot] != root;
     roots[slot] = root;
+    changed
 }
+
+/// [`State::rebound`]'s counts: of root constants, of the rest.
+const CONSTANTS: usize = 0;
+const OTHERS: usize = 1;
 
 /// The pass over the buffer views of `heap` that shaders pick by index
 /// ([`State::heap_buffers`]): their host slots are made, and the host copies
@@ -1043,7 +1052,18 @@ impl State {
     }
 
     pub(crate) fn set_pipeline(&mut self, pipeline: This) {
+        self.rebound(OTHERS, self.pipeline != pipeline as usize);
         self.pipeline = pipeline as usize;
+    }
+
+    /// The title changed (`changed`) what the next draw or dispatch binds:
+    /// root constants ([`CONSTANTS`]) or the rest ([`OTHERS`]: pipeline,
+    /// heaps, tables, root views, vertex and index buffers). Setting what
+    /// is set changes nothing. An indirect execution joins the one before
+    /// it only if neither count moved between them
+    /// ([`crate::indirect::merge`]).
+    fn rebound(&mut self, what: usize, changed: bool) {
+        self.rebinds[what] += u64::from(changed);
     }
 
     /// A host compute library bound its own pipeline, root signature and heaps.
@@ -1054,13 +1074,14 @@ impl State {
     }
 
     pub(crate) fn set_heaps(&mut self, heaps: &[This]) {
-        self.heaps = [0; 2];
+        let was = std::mem::take(&mut self.heaps);
         for &h in heaps {
             if !h.is_null() {
                 let samplers = crate::descriptor::heap(h).samplers();
                 self.heaps[usize::from(samplers)] = h as usize;
             }
         }
+        self.rebound(OTHERS, was != self.heaps);
     }
 
     fn roots(&mut self, compute: bool) -> &mut Vec<Root> {
@@ -1073,53 +1094,67 @@ impl State {
 
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
         crate::um::cpu_ask(handle, 32, "recorded descriptor table");
-        set(self.roots(compute), slot, Root::Table(handle));
+        let changed = set(self.roots(compute), slot, Root::Table(handle));
+        self.rebound(OTHERS, changed);
     }
 
     pub(crate) fn set_view(&mut self, compute: bool, slot: u32, address: u64) {
         crate::um::cpu_ask(address, 1, "recorded root CBV/SRV/UAV");
-        set(self.roots(compute), slot, Root::View(address));
+        let changed = set(self.roots(compute), slot, Root::View(address));
+        self.rebound(OTHERS, changed);
     }
 
     pub(crate) fn set_constants(&mut self, compute: bool, slot: u32, values: &[u32], offset: u32) {
         let roots = self.roots(compute);
         let s = slot as usize;
+        let mut changed = false;
         if !matches!(roots.get(s), Some(Root::Constants(_))) {
-            set(roots, slot, Root::Constants(Vec::new()));
+            changed = set(roots, slot, Root::Constants(Vec::new()));
         }
         if let Root::Constants(c) = &mut roots[s] {
             let end = offset as usize + values.len();
             if c.len() < end {
                 c.resize(end, 0);
+                changed = true;
             }
+            changed |= c[offset as usize..end] != *values;
             c[offset as usize..end].copy_from_slice(values);
         }
+        self.rebound(CONSTANTS, changed);
     }
 
     pub(crate) fn set_vertex_buffers(&mut self, start: u32, views: &[VertexView]) {
         self.vertex_stamp = self.vertex_stamp.wrapping_add(1);
+        let mut changed = false;
         for (i, v) in views.iter().enumerate() {
             if let Some(slot) = self.vertex.get_mut(start as usize + i) {
+                changed |= *slot != *v;
                 *slot = *v;
             }
         }
+        self.rebound(OTHERS, changed);
     }
 
     pub(crate) fn clear_vertex_buffers(&mut self, start: u32, count: u32) {
         self.vertex_stamp = self.vertex_stamp.wrapping_add(1);
+        let mut changed = false;
         for slot in self
             .vertex
             .iter_mut()
             .skip(start as usize)
             .take(count as usize)
         {
+            changed |= *slot != VertexView::default();
             *slot = VertexView::default();
         }
+        self.rebound(OTHERS, changed);
     }
 
     pub(crate) fn set_index_buffer(&mut self, view: Option<&IndexView>) {
         self.index_stamp = self.index_stamp.wrapping_add(1);
-        self.index = view.copied().unwrap_or_default();
+        let index = view.copied().unwrap_or_default();
+        self.rebound(OTHERS, self.index != index);
+        self.index = index;
     }
 
     /// Render targets and depth, set on the host list at once, unless it has
@@ -5192,16 +5227,34 @@ impl State {
         }
     }
 
+    /// A title barrier group waits for `stages`; `finals` if it names
+    /// indirect arguments final ([`crate::waits::Asked::finals`]). The open
+    /// batch ends if shaders that can store ran in those stages since its
+    /// pass (its records may be others from here on); with
+    /// `VICTORY_BATCH_FINAL=1` only at a group that names arguments final
+    /// ([`crate::indirect::batch::final_only`]).
+    pub(crate) fn group_synced(&mut self, stages: u8, finals: bool) {
+        use crate::indirect::batch;
+        if self.batch.as_ref().is_some_and(|b| b.wrote & stages != 0) {
+            let ends = finals || !batch::final_only();
+            if ends {
+                self.batch = None;
+            }
+            batch::BATCHES[if ends { 1 } else { 2 }].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Where the clamped record of `kind` at `arguments` of the copy `args`
-    /// is, from the open batch or a new one ([`batches`]). `None` if it
-    /// cannot be clamped in one.
+    /// is, from the open batch or a new one ([`batches`]), with the bytes
+    /// from one record to the next there and whether a pass was recorded
+    /// for it (a batch opened). `None` if it cannot be clamped in one.
     fn batched(
         &mut self,
         list: &HostList,
         args: &std::sync::Arc<crate::shadow::Shadow>,
         arguments: u64,
         kind: u32,
-    ) -> Option<(ID3D12Resource, u64)> {
+    ) -> Option<(ID3D12Resource, u64, u32, bool)> {
         const BATCH_USE: usize = usize::MAX - 0x78;
         // Another host list, or this one after its reset ([`windows`]).
         if list.first_use(BATCH_USE) {
@@ -5211,7 +5264,7 @@ impl State {
         if let Some(b) = &mut self.batch
             && let Some(at) = b.table.place(id, offset, kind)
         {
-            return Some((b.scratch.clone(), at));
+            return Some((b.scratch.clone(), at, crate::indirect::batch::SLOT, false));
         }
         self.batch = None;
         let (mut table, scratch) =
@@ -5224,7 +5277,78 @@ impl State {
             scratch: scratch.clone(),
             wrote: 0,
         });
-        Some((scratch, at))
+        crate::indirect::batch::BATCHES[0].fetch_add(1, Ordering::Relaxed);
+        Some((scratch, at, crate::indirect::batch::SLOT, true))
+    }
+
+    /// Records one indirect execution now ([`State::execute_indirect`]'s,
+    /// when it is not held back to be joined), with the diagnostics around
+    /// it: `max` records of `signature` at `at` of `bounded`, with the
+    /// count at `counter` if there is one.
+    fn execute_now(
+        &mut self,
+        list: &HostList,
+        p: &HostPipeline,
+        (kind, stride, max): (u32, u32, u32),
+        (arguments, count): (u64, Option<u64>),
+        (signature, bounded, at): (&ID3D12CommandSignature, &ID3D12Resource, u64),
+        counter: Option<(&ID3D12Resource, u64)>,
+    ) {
+        #[cfg(feature = "diagnostics")]
+        const DISPATCH: u32 = 2;
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = (p, kind, stride, arguments, count);
+        #[cfg(feature = "diagnostics")]
+        self.follow(list, kind == DISPATCH, "before");
+        #[cfg(feature = "diagnostics")]
+        let stamp = if kind == DISPATCH {
+            crate::host::rtstamps::before(&list.list)
+        } else {
+            None
+        };
+        #[cfg(feature = "diagnostics")]
+        let _sample = crate::host::rtstamps::sample(
+            || &list.list,
+            if kind == DISPATCH {
+                "game: compute"
+            } else if kind == 10 {
+                "game: mesh"
+            } else {
+                "game: draw"
+            },
+        );
+        #[cfg(feature = "diagnostics")]
+        self.tiled(
+            list,
+            p,
+            kind == DISPATCH,
+            kind == 1,
+            Some((kind, stride, max, arguments, count)),
+        );
+        // SAFETY: an open list with everything set; the scratch buffer and
+        // host copies are kept alive by the list, and the signature is cached.
+        unsafe {
+            list.list.ExecuteIndirect(
+                signature,
+                max,
+                bounded,
+                at,
+                counter.map(|c| c.0),
+                counter.map_or(0, |c| c.1),
+            )
+        };
+        #[cfg(feature = "diagnostics")]
+        drop(_sample);
+        #[cfg(feature = "diagnostics")]
+        if stamp.is_some() {
+            crate::host::rtstamps::after(
+                &list.list,
+                stamp,
+                self.stamp_kind(p),
+                p.pso.as_raw() as usize,
+                &p.name,
+            );
+        }
     }
 
     /// Indirect execution of a one-argument signature of `kind` (PC
@@ -5372,8 +5496,11 @@ impl State {
                 (offset - w.base) % u64::from(w.step) == 0
                     && (offset - w.base) / u64::from(w.step) < u64::from(w.records)
             })
-            .map(|w| (w.scratch.clone(), offset - w.base));
-        let (bounded, at) = match batch.or(hit) {
+            .map(|w| (w.scratch.clone(), offset - w.base, w.step, false));
+        // The scratch buffer of the clamped record, where it is there, the
+        // bytes from one record to the next there, and whether a clamp pass
+        // was recorded for this execution.
+        let (bounded, at, step, clamped) = match batch.or(hit) {
             Some(hit) => hit,
             None => {
                 // A record a short step after the last window's last one
@@ -5451,81 +5578,100 @@ impl State {
                     records,
                     scratch: bounded.clone(),
                 });
-                (bounded, 0)
+                (bounded, 0, step, true)
             }
         };
-        let ran = match kind {
-            DRAW | INDEXED => self.prepare(list, kind == INDEXED),
-            MESH => self.prepare_for(list, false, true),
-            DISPATCH => {
-                self.bind(list, p, true) && (!self.planes_due(list) || self.bind(list, p, true))
-            }
-            _ => false,
+        // Joined to the run before it, or weighed for the frame line
+        // (`crate::indirect::merge`).
+        use crate::indirect::merge;
+        let call = merge::Call {
+            calls: list.title_calls(),
+            rebinds: self.rebinds,
+            kind,
+            pipeline: p.pso.as_raw() as usize,
+            single: max == 1 && count.is_none(),
+            // Kept alone: what our own passes follow at once (a dispatch's
+            // stand-ins and plane writes, a draw's light probe), and
+            // structure builders.
+            alone: kind == DISPATCH
+                || crate::pipeline::is_builder(self.pipeline as This)
+                || p.stages.iter().any(|s| s.shader.probe.is_some()),
+            clamped,
+            epoch: list.epoch(),
+            buffer: bounded.as_raw() as usize,
+            at,
+            step,
         };
-        if !ran {
-            why("prepare failed");
-            return false;
+        let joining = merge::on();
+        let (verdict, joined) = {
+            let mut run = list.indirect_run();
+            let verdict = merge::verdict(run.as_ref(), &call);
+            // One record more for the execution held back, recorded with a
+            // signature of the run's step; this one's binding would be the
+            // same as the run's.
+            let joined = verdict == merge::Verdict::Joins
+                && joining
+                && host_signature(kind, step).is_some_and(|s| list.list.join(s));
+            match run.as_mut() {
+                Some(r) if joined => r.join(&call, call.epoch),
+                // A binding that fails halfway leaves the list as no run's.
+                Some(r) => r.settled = false,
+                None => {}
+            }
+            (verdict, joined)
+        };
+        merge::count(verdict, joined);
+        if !joined {
+            // What is held back runs before this binding.
+            list.list.settle();
+            let ran = match kind {
+                DRAW | INDEXED => self.prepare(list, kind == INDEXED),
+                MESH => self.prepare_for(list, false, true),
+                DISPATCH => {
+                    self.bind(list, p, true)
+                        && (!self.planes_due(list) || self.bind(list, p, true))
+                }
+                _ => false,
+            };
+            if !ran {
+                why("prepare failed");
+                return false;
+            }
+            #[cfg(feature = "diagnostics")]
+            list.note_op(|| {
+                self.op_text(
+                    format!("indirect kind {kind} max {max} at {arguments:#x}"),
+                    kind == DISPATCH,
+                )
+            });
+            let epoch = list.epoch();
+            if joining && call.single && !call.alone {
+                // Held back for the next ones to join.
+                *list.indirect_run() = Some(merge::Run::of(&call, epoch));
+                list.list.hold(merge::Held {
+                    signature: signature.clone(),
+                    buffer: bounded.clone(),
+                    at,
+                    records: 1,
+                });
+            } else {
+                self.execute_now(
+                    list,
+                    p,
+                    (kind, stride, max),
+                    (arguments, count),
+                    (&signature, &bounded, at),
+                    counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                );
+                let mut run = list.indirect_run();
+                match run.as_mut() {
+                    Some(r) if verdict == merge::Verdict::Joins => r.join(&call, epoch),
+                    _ => *run = Some(merge::Run::of(&call, epoch)),
+                }
+            }
         }
-        #[cfg(feature = "diagnostics")]
-        list.note_op(|| {
-            self.op_text(
-                format!("indirect kind {kind} max {max} at {arguments:#x}"),
-                kind == DISPATCH,
-            )
-        });
         #[cfg(feature = "diagnostics")]
         list.ran_indirect(p.pso.as_raw() as usize, &p.name, kind, max, &self.user);
-        #[cfg(feature = "diagnostics")]
-        self.follow(list, kind == DISPATCH, "before");
-        // SAFETY: an open list with everything set; the scratch buffer and
-        // host copies are kept alive by the list, and the signature is cached.
-        #[cfg(feature = "diagnostics")]
-        let stamp = if kind == DISPATCH {
-            crate::host::rtstamps::before(&list.list)
-        } else {
-            None
-        };
-        #[cfg(feature = "diagnostics")]
-        let _sample = crate::host::rtstamps::sample(
-            || &list.list,
-            if kind == DISPATCH {
-                "game: compute"
-            } else if kind == MESH {
-                "game: mesh"
-            } else {
-                "game: draw"
-            },
-        );
-        #[cfg(feature = "diagnostics")]
-        self.tiled(
-            list,
-            p,
-            kind == DISPATCH,
-            kind == INDEXED,
-            Some((kind, stride, max, arguments, count)),
-        );
-        unsafe {
-            list.list.ExecuteIndirect(
-                &signature,
-                max,
-                &bounded,
-                at,
-                counter.as_ref().map(|(s, _)| &s.buffer),
-                counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
-            )
-        };
-        #[cfg(feature = "diagnostics")]
-        drop(_sample);
-        #[cfg(feature = "diagnostics")]
-        if stamp.is_some() {
-            crate::host::rtstamps::after(
-                &list.list,
-                stamp,
-                self.stamp_kind(p),
-                p.pso.as_raw() as usize,
-                &p.name,
-            );
-        }
         if kind == DISPATCH {
             self.buffers_written();
             #[cfg(feature = "diagnostics")]

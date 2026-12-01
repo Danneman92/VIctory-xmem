@@ -277,6 +277,23 @@ Check: fps up at the same draw counts with no visual errors. If it works, a diag
 
 Risk: if a render backend path writes a misaligned image without marking it, shaders read stale texels (wrong colours, depth or shadows). No hang is expected: nothing about ordering or indirect arguments changes.
 
+## Step 15: fewer and larger pieces, three switches in one run
+
+Why: steps 11 to 14 say a frame is about 12,000 small pieces of work that the card runs one after another, and that neither the waits between them nor the cache behind them can simply be taken away. What is left on the host side is recording fewer pieces. This step turns on three changes at once and reads their own counters; if the run is faster or shows faults, they are split afterwards.
+
+- [x] Me: `VICTORY_INDIRECT_MERGE=1`. An indirect draw of one record that follows another with the same pipeline and bindings, with no other title call between, is recorded with it as one execution of more records. The rules and counters are from trustno1-coder's VIctory-NVIDIA by way of the fxceless fork (`indirect/merge.rs`). What holds the first draw back is ours: the list's recorder (`host/rec.rs`) records it before anything else is recorded into the list, so no later call can overtake it. Compute dispatches are never held back.
+- [x] Me: `VICTORY_BATCH_FINAL=1` (deep dive, indirect option 2). A clamp batch ends only at a title barrier that names indirect arguments final, not at every barrier after a storing shader. Fewer clamp passes, each with its own wait.
+- [x] Me: `VICTORY_DSTORAGE_WORKERS=16` (issue 3703 notes). More reading threads for streaming. Aimed at late textures, not at frame rate.
+- [x] Me: the frame lines `indirect executions per frame` and `clamp batches per frame` are printed in the normal build too, with the switches on or off.
+- [ ] You: one run with all three on, same area, with the status sampler.
+- [ ] Me: read how many draws joined and why the others did not, how many batches were kept, and frame time by draws.
+
+Checked and left out, with the numbers that decided it: narrower waits around our own buffer copies (6 placed copies and under 1 texture-alias copy a frame in the last diagnostics run, not the 30 to 84 the deep dive assumed), a higher limit of lists in the air (0.0 waits on that limit a frame), and the reused buffer between copies from dakisback's commit (same 6 copies a frame).
+
+What is expected: honestly unknown, and possibly nothing from the joining. Two mesh draws with exactly the same bindings would draw the same thing twice, so most of the 8,150 mesh draws a frame probably differ in a root constant and cannot join. The counter line says so either way ("after it changed root constants only"), and that number decides whether the larger version (constants carried per record) is worth building.
+
+Risk: none of the three changes how records are clamped, so no hang is expected. Joining draws that did differ would show as wrong or missing objects. Keeping a batch across a write the title did not announce would show as objects that flicker or lag a frame. More reading threads could change the order in which textures appear.
+
 ## Later
 
 - Async compute: run the title's compute work on its own GPU queue. Large and risky, so only once the steps above have shown how much GPU time is still idle.

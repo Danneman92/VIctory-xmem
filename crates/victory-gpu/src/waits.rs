@@ -5,6 +5,8 @@ pub(crate) const COMPUTE: u8 = 1;
 pub(crate) const DRAWS: u8 = 2;
 pub(crate) const SHADERS: u8 = COMPUTE | DRAWS;
 const UNNAMED: u8 = 4;
+/// A barrier of the group names indirect arguments final ([`finals`]).
+const FINAL: u8 = 8;
 
 const GLOBAL: u32 = 0;
 const TEXTURE: u32 = 1;
@@ -60,6 +62,9 @@ impl Asked {
                 #[cfg(all(windows, feature = "diagnostics"))]
                 seen(group.kind, scope);
                 asked |= waited(group.kind, scope);
+                if group.kind != TEXTURE && finals(scope) {
+                    asked |= FINAL;
+                }
             }
         }
         Asked(asked)
@@ -70,7 +75,15 @@ impl Asked {
     }
 
     pub(crate) fn from_word(word: u64) -> Asked {
-        Asked(word as u8 & (SHADERS | UNNAMED))
+        Asked(word as u8 & (SHADERS | UNNAMED | FINAL))
+    }
+
+    /// Whether the group names indirect arguments final: a barrier of a
+    /// buffer, or of everything, to the indirect-argument access or the
+    /// indirect execution's stage, or one that does not say
+    /// (`crate::indirect::batch::final_only`).
+    pub(crate) fn finals(self) -> bool {
+        self.0 & (FINAL | UNNAMED) != 0
     }
 
     pub(crate) fn stages(self) -> u8 {
@@ -80,6 +93,20 @@ impl Asked {
     pub(crate) fn named(self) -> bool {
         self.0 & UNNAMED == 0
     }
+}
+
+/// Whether what comes after `scope`'s barrier may read indirect arguments:
+/// the indirect-argument access (0x200), the indirect execution's stage
+/// (0x800), or every stage (0x1) with the common access (0), which allows
+/// that read.
+fn finals(scope: Scope) -> bool {
+    const NO_ACCESS: u32 = 0x8000_0000;
+    const ARGUMENT: u32 = 0x200;
+    const EXECUTE: u32 = 0x800;
+    const ALL: u32 = 0x1;
+    (scope.access_after != NO_ACCESS && scope.access_after & ARGUMENT != 0)
+        || scope.sync_after & EXECUTE != 0
+        || (scope.sync_after & ALL != 0 && scope.access_after == 0)
 }
 
 fn waited(kind: u32, scope: Scope) -> u8 {
