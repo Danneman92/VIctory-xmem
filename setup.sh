@@ -187,7 +187,8 @@ step_victory() {
 }
 
 step_fsr4() {
-  local bridge=${PROTON:+$PROTON/files/lib/wine/x86_64-windows/amdxc64.dll}
+  local bridge=
+  if [ -f "${PROTON_DIR:-}/files/lib/wine/x86_64-windows/amdxc64.dll" ]; then bridge=$PROTON_DIR/files/lib/wine/x86_64-windows/amdxc64.dll; fi
   local proton
   for proton in "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" "$HOME"/.local/share/Steam/steamapps/common/Proton*; do
     if [ -n "$bridge" ]; then break; fi

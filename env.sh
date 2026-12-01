@@ -17,9 +17,11 @@ if [ -n "${PROTON:-}" ]; then
   PROTON_DIR="$PROTON"
   if [ "${USE_SYSTEM_WINE:-0}" = 1 ]; then export WINEPREFIX=$state/prefix-proton; fi
 elif [ "${USE_SYSTEM_WINE:-0}" != 1 ]; then
+  # GE-Proton builds newest first: a plain glob puts GE-Proton11-15 before 11-16.
+  mapfile -t ge < <(printf '%s\n' "$HOME/.local/share/Steam/compatibilitytools.d"/GE-Proton* | sort -rV)
   for cand in \
     /usr/share/steam/compatibilitytools.d/proton-cachyos-slr \
-    "$HOME/.local/share/Steam/compatibilitytools.d"/GE-Proton* \
+    "${ge[@]}" \
     "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" \
     "$HOME/.local/share/Steam/steamapps/common"/Proton*; do
     if [ -x "$cand/files/bin/wine" ]; then
