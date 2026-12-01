@@ -1435,10 +1435,15 @@ pub(crate) fn staged_memory(resource: This) -> Option<(u64, u64)> {
 /// then streamed or decompressed into later). Such a texture is shown
 /// black for as long as its host copy keeps those zeros.
 pub(crate) fn fingerprint_blank(at: u64, len: u64) -> (u64, bool) {
-    {
-        let _ = crate::inplace::texture_stamp(at as usize, at.saturating_add(len) as usize);
-        crate::inplace::follow_texture(at as usize, at.saturating_add(len) as usize, false);
-    }
+    use crate::texture::action_memory::PRINT_PARTS_LONGEST_US as PARTS;
+    use std::sync::atomic::Ordering::Relaxed;
+    let began = crate::clock::Instant::now();
+    let _ = crate::inplace::texture_stamp(at as usize, at.saturating_add(len) as usize);
+    let stamped = crate::clock::Instant::now();
+    crate::inplace::follow_texture(at as usize, at.saturating_add(len) as usize, false);
+    let followed = crate::clock::Instant::now();
+    PARTS[0].fetch_max((stamped - began).as_micros() as u64, Relaxed);
+    PARTS[1].fetch_max((followed - stamped).as_micros() as u64, Relaxed);
     const WINDOW: usize = 16 << 10;
     thread_local! {
         static READ: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1468,6 +1473,7 @@ pub(crate) fn fingerprint_blank(at: u64, len: u64) -> (u64, bool) {
             take(len - WINDOW, WINDOW);
         }
     });
+    PARTS[2].fetch_max(followed.elapsed().as_micros() as u64, Relaxed);
     let first = (print as u64 ^ (print >> 64) as u64).to_le_bytes();
     (u64::from_le_bytes(first) | 1, blank)
 }

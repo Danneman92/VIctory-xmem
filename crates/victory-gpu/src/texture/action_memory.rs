@@ -128,11 +128,12 @@ pub(crate) static PHASE_LONGEST_US: [std::sync::atomic::AtomicU64; PHASES] =
 /// Since the last frame line, the longest wait, in microseconds, to take
 /// the locks the view phases (3, 9, 10) take: the map of placed textures
 /// (`crate::resource::texture_at`), a host slot's (`HostHeap::mirror`), a
-/// host copy's (`crate::resource::host_resource`). Their longest calls took
-/// 10 to 25 ms where making a host copy takes some 14 µs (run
-/// `play-20261201-221810`): these say whether the rest is waiting.
-pub(crate) static LOCK_WAIT_LONGEST_US: [std::sync::atomic::AtomicU64; 3] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+/// host copy's (`crate::resource::host_resource`); and the table of title
+/// textures (`crate::resource::textures`, which the sweep holds while it
+/// walks). Their longest calls took 10 to 25 ms where making a host copy
+/// takes some 14 µs (run `play-20261201-221810`).
+pub(crate) static LOCK_WAIT_LONGEST_US: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// Takes `lock` and notes the wait as [`LOCK_WAIT_LONGEST_US`]`[which]`.
 pub(crate) fn lock_timed<T>(
@@ -151,6 +152,15 @@ pub(crate) fn lock_timed<T>(
 /// calls took 13 to 40 ms (run `play-20261201-221810`).
 pub(crate) static FINGERPRINT_LONGEST: std::sync::Mutex<(u64, u64, bool)> =
     std::sync::Mutex::new((0, 0, false));
+
+/// Since the last frame line, the longest of each part of a fingerprint
+/// (`crate::texture::fingerprint_blank`), in microseconds: the texture's
+/// stamp (`crate::inplace::texture_stamp`), following its writes
+/// (`crate::inplace::follow_texture`), reading its bytes. Its longest calls
+/// took 25 to 34 ms for 0.4 MB and less (run `play-20261201-223027`), where
+/// at most 48 KiB are read.
+pub(crate) static PRINT_PARTS_LONGEST_US: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// [`crate::texture::fingerprint_blank`] as phase 1, the longest noted
 /// with its size ([`FINGERPRINT_LONGEST`]).

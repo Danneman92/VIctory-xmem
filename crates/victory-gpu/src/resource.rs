@@ -1429,9 +1429,26 @@ pub(crate) static KINDS: [std::sync::atomic::AtomicU64; 7] =
 static TEXTURES: std::sync::Mutex<std::collections::BTreeSet<usize>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
+/// Textures made since the table ([`TEXTURES`]) was last taken: they go
+/// into it then. The sweep holds the table for as long as it walks (26 ms
+/// at the longest, run `play-20261201-223027`), and a texture made
+/// meanwhile waited for it, in `texture_at` with the lock of the placed
+/// textures held, which every pass and draw that looks one up takes (waits
+/// of 18 to 21 ms for it in the same run) [inference: that chain].
+#[cfg(windows)]
+static TEXTURES_NEW: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// The table of textures ([`TEXTURES`]), with those made since put in.
 #[cfg(windows)]
 fn textures() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<usize>> {
-    TEXTURES.lock().unwrap_or_else(|e| e.into_inner())
+    let mut all = crate::texture::action_memory::lock_timed(&TEXTURES, 3);
+    all.extend(
+        TEXTURES_NEW
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..),
+    );
+    all
 }
 
 #[cfg(windows)]
@@ -3037,7 +3054,10 @@ fn hand_out_resource(
     #[cfg(windows)]
     if desc.dimension != BUFFER {
         let at = std::ptr::from_ref::<Resource>(&resource) as usize;
-        textures().insert(at);
+        TEXTURES_NEW
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(at);
         if !matches!(resource.backing, Backing::Viewed(_)) {
             crate::texback::replaced(resource.data() as usize);
         }

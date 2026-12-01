@@ -7573,6 +7573,10 @@ impl Meter {
             // The longest waits for the locks of the view phases, and the
             // longest fingerprint (`crate::texture::action_memory`).
             let lock_wait_ms = phases(&crate::texture::action_memory::LOCK_WAIT_LONGEST_US, false);
+            let print_parts_ms = phases(
+                &crate::texture::action_memory::PRINT_PARTS_LONGEST_US,
+                false,
+            );
             let (print_us, print_bytes, print_card) = std::mem::take(
                 &mut *crate::texture::action_memory::FINGERPRINT_LONGEST
                     .lock()
@@ -7607,6 +7611,7 @@ impl Meter {
                 longest_print_ms = crate::two(print_us as f64 / 1e3),
                 longest_print_mb = crate::two(print_bytes as f64 / 1e6),
                 longest_print_on_card = print_card,
+                longest_print_parts_ms = %print_parts_ms,
                 "picked_textures"
             );
             #[cfg(feature = "diagnostics")]
