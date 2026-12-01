@@ -402,3 +402,17 @@ The flicker of run 5. The user saw much more lighting and shadow flicker in run 
 - Run 5 also drove the sunny main road; the checks stayed by the house, where shadows are dense.
 - [Inference: the two switches together put a timestamp between nearly every two of the title's commands; that moves when its draws and dispatches run against each other, and a race between a write and a read of lighting or shadow data shows more often. The normal build has no such timestamps, but the race itself is in it; it is a lead for option F.]
 - The dispatch numbers do not move with the draw sampling. Per frame, over the reports with more than 1,500 dispatches: check C (per-dispatch stamps only, at the house) 12.1 ms in 3,070 dispatches, 590 behind a wait at 13.2 microseconds each, the rest 1.74; check E (both, at the house) 12.0 ms in 3,060, 590 at 13.0, the rest 1.75; run 5 (both, the route) 11.6 ms in 2,800, 560 at 13.2, the rest 1.88. What the draw sampling moves enough to raise the flicker does not show in the dispatches' own times. How much the per-dispatch stamps themselves move them, against no stamps at all, no run can say.
+
+The runs of the set of section 8 (release build, everything on, the test spot and route; the fit as above):
+
+| Run | Log | Windows | fps | Frame | Draws | Fit at 8,000 / 9,000 / 10,000 draws | Spread | Card busy (log), lines under 90 % |
+|---|---|---|---|---|---|---|---|---|
+| Control | `play-20261201-150936` | 24 | 27.1 | 37.1 ms | 9,569 | 34.9 / 36.3 / 37.7 ms | 2.2 ms | 96.5 %, 9 of 121 |
+| Set, first | `play-20261201-193034` | 23 | 26.6 | 38.4 ms | 8,515 | 38.6 / 38.2 / 37.7 ms | 6.5 ms | 94.4 %, 19 of 111 |
+| Set, pipelines made again | `play-20261201-195036` | 24 | 28.8 | 34.9 ms | 10,880 | 32.5 / 33.3 / 34.1 ms | 2.1 ms | 95.9 %, 10 of 119 |
+
+- Every item was on in both: about 18 to 20 `ExecuteCommandLists` calls a frame with 22 to 52 joints, the clamp pass in one group (its check passed), `RADV_PERFTEST` empty, the records copy.
+- The title sent 68 to 71 submissions a frame in the first run and about 49 in the second, against 38 to 48 in every run before. Why is not known.
+- No pipeline was made in play in either run, so making them again cannot explain the difference between the two. The two runs of the same code differ by about 5 ms at 9,000 draws: one run decides nothing.
+- In the first run's slowest windows the card was busy 64 to 89 % of the time, against 99 to 100 % in its fastest: the card waited for work there.
+- The user saw much more texture flicker in the second run. Suspects, in order: the records copy (a slot changed without a mark is read stale until the audit reaches it, `PERF-PLAN.md` step 6), one call per submission (the driver moves textures into their first layout at the start of the call), `nosam` off (the run without it flickered less). Short checks at the spot with one switch off each are next.
