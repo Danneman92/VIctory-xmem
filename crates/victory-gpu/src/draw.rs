@@ -748,7 +748,9 @@ pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 4] = [const { AtomicU64::
 /// finds it spent waits for a later frame. (A time per frame did not hold:
 /// passes on other threads began before any had spent, and a thread already
 /// on the next frame set it back to nothing.)
-const INDEX_PASS_MS: u64 = 3;
+/// (3 left the title's textures 2.7 s late on average, run
+/// `play-20261201-213214`, once the passes no longer walked the queue.)
+const INDEX_PASS_MS: u64 = 5;
 
 /// The most of [`INDEX_PASS_MS`] that is saved up, in milliseconds.
 const INDEX_PASS_MOST_MS: u64 = 9;
