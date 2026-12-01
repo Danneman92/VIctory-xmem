@@ -1,5 +1,5 @@
 diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
-index 6abb751..ac960b0 100644
+index 6abb751..7946e85 100644
 --- a/src/amd/vulkan/radv_cmd_buffer.c
 +++ b/src/amd/vulkan/radv_cmd_buffer.c
 @@ -7919,13 +7919,62 @@ radv_stage_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 src_s
@@ -106,19 +106,24 @@ index 6abb751..ac960b0 100644
     if (image) {
        if (!(image->vk.usage & VK_IMAGE_USAGE_2_STORAGE_BIT_KHR)) {
           flush_CB = false;
-@@ -8104,7 +8175,10 @@ radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
+@@ -8104,7 +8175,15 @@ radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
  
     /* All the L2 invalidations below are not the CB/DB. So if there are no incoherent images
      * in the L2 cache in CB/DB mode then they are already usable from all the other L2 clients. */
 -   image_is_coherent |= can_skip_buffer_l2_flushes(device) && !cmd_buffer->state.rb_noncoherent_dirty;
 +   image_is_coherent |= (can_skip_buffer_l2_flushes(device) || (!image && radv_l2_tracks_rb_only(device))) &&
 +                        !cmd_buffer->state.rb_noncoherent_dirty;
-+   if (!image && radv_l2_tracks_rb_only(device))
++   /* Only the reads below that invalidate the L2 of an image that is not coherent. */
++   if (!image && radv_l2_tracks_rb_only(device) &&
++       (dst_flags & (VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT |
++                     VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
++                     VK_ACCESS_2_SHADER_BINDING_TABLE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR |
++                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT)))
 +      radv_l2_kept_count(cmd_buffer->state.rb_noncoherent_dirty ? 2 : 1);
  
     if (dst_flags & (VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT)) {
        /* SMEM loads are used to read compute dispatch size in shaders */
-@@ -8961,6 +9035,9 @@ radv_EndCommandBuffer(VkCommandBuffer commandBuffer)
+@@ -8961,6 +9040,9 @@ radv_EndCommandBuffer(VkCommandBuffer commandBuffer)
           cmd_buffer->state.flush_bits |= radv_src_access_flush(cmd_buffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                                                 VK_ACCESS_2_TRANSFER_WRITE_BIT, 0, NULL, NULL);
  
@@ -128,7 +133,7 @@ index 6abb751..ac960b0 100644
        /* Since NGG streamout uses GDS, we need to make GDS idle when
         * we leave the IB, otherwise another process might overwrite
         * it while our shaders are busy.
-@@ -16536,6 +16613,9 @@ radv_emit_cache_flush(struct radv_cmd_buffer *cmd_buffer, bool pws_defer_allowed
+@@ -16536,6 +16618,9 @@ radv_emit_cache_flush(struct radv_cmd_buffer *cmd_buffer, bool pws_defer_allowed
     if (cmd_buffer->state.flush_bits & AC_BARRIER_INV_L2)
        cmd_buffer->state.rb_noncoherent_dirty = false;
  
