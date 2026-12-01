@@ -55,6 +55,9 @@ pub(crate) struct Stamped {
     /// A waiting barrier of the title's came before it (since the last
     /// dispatch or draw of its list).
     pub(crate) waited: bool,
+    /// The title queue that sent its list (its address); `None` if the list
+    /// was not seen sent.
+    pub(crate) queue: Option<usize>,
 }
 
 /// What the stamps of one pipeline's dispatches add up to.
@@ -131,6 +134,8 @@ impl Per {
 pub(crate) struct Tally {
     /// The title's dispatches by pipeline (its state object's address).
     pub(crate) pipelines: HashMap<usize, Per>,
+    /// The same dispatches by the title queue that sent their list.
+    pub(crate) queues: HashMap<Option<usize>, Per>,
     /// The host's scopes by label: dispatches or passes (weighted, for the
     /// sampled ones), and ticks (weighted).
     pub(crate) scopes: HashMap<&'static str, (u64, u64)>,
@@ -140,6 +145,10 @@ pub(crate) struct Tally {
 
 impl Tally {
     pub(crate) fn dispatch(&mut self, d: Stamped, ticks_per_us: f64) {
+        self.queues
+            .entry(d.queue)
+            .or_insert_with(|| Per::new(Kind::Other))
+            .add(&d, ticks_per_us);
         self.pipelines
             .entry(d.pso)
             .or_insert_with(|| Per::new(d.kind))
@@ -178,6 +187,12 @@ impl Tally {
                 .or_insert_with(|| Per::new(per.kind))
                 .merge(per);
         }
+        for (&queue, per) in &self.queues {
+            into.queues
+                .entry(queue)
+                .or_insert_with(|| Per::new(Kind::Other))
+                .merge(per);
+        }
         for (&label, &(n, t)) in &self.scopes {
             let s = into.scopes.entry(label).or_default();
             s.0 += n;
@@ -198,7 +213,42 @@ mod tests {
             ticks,
             groups,
             waited,
+            queue: None,
         }
+    }
+
+    /// The stamped time is kept by the title queue that sent the list too,
+    /// across pipelines; a list not seen sent counts apart; the session adds
+    /// the reports up.
+    #[test]
+    fn dispatches_add_up_by_the_queue_that_sent_them() {
+        let mut session = Tally::default();
+        for _ in 0..2 {
+            let mut t = Tally::default();
+            for (pso, queue, ticks, waited) in [
+                (7, Some(1), 4, true),
+                (8, Some(1), 6, false),
+                (7, Some(2), 3, false),
+                (7, None, 5, false),
+            ] {
+                let d = Stamped {
+                    queue,
+                    ..stamped(pso, ticks, None, waited)
+                };
+                t.dispatch(d, 1.0);
+            }
+            let one = &t.queues[&Some(1)];
+            assert_eq!(
+                (one.dispatches, one.ticks, one.waited, one.waited_ticks),
+                (2, 10, 1, 4)
+            );
+            assert_eq!(t.queues[&Some(2)].ticks, 3);
+            assert_eq!(t.queues[&None].ticks, 5);
+            assert_eq!(t.pipelines[&7].dispatches, 3);
+            t.merge_into(&mut session);
+        }
+        assert_eq!(session.queues[&Some(1)].ticks, 20);
+        assert_eq!(session.queues[&None].dispatches, 2);
     }
 
     #[test]

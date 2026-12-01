@@ -34,7 +34,7 @@ use windows::core::Interface;
 use super::Host;
 use stretch::{LENGTHS, Step, Stretches};
 pub(crate) use tally::Kind;
-use tally::{BUCKETS, Stamped, Tally};
+use tally::{BUCKETS, Per, Stamped, Tally};
 
 /// Pairs of stamps in the ring: a list's are read or given up 30 frames
 /// after it was recorded; a frame takes some 3,000 to 6,000 pairs and what
@@ -101,7 +101,21 @@ struct Open {
 /// A list closed and not read yet.
 struct Closed {
     frame: u64,
+    /// Its number among closed lists, for [`Sums::sent`].
+    id: u64,
+    /// It holds stamped dispatches: it is read once it was sent (or given
+    /// up on), so that their time goes to its queue.
+    routed: bool,
     evs: Vec<Ev>,
+}
+
+/// A closed host list not yet sent: what it carries, and the number of its
+/// [`Closed`] if that waits to learn its queue.
+#[derive(Clone, Copy, Default)]
+struct Unsent {
+    dispatches: u64,
+    draws: u64,
+    closed: Option<u64>,
 }
 
 type Lists = Mutex<Option<HashMap<usize, Open>>>;
@@ -117,9 +131,13 @@ struct Sums {
     session_frames: f64,
     lines: u64,
     stretches: Stretches,
-    /// The dispatches and draws of closed host lists not yet submitted, by
-    /// list.
-    unsent: HashMap<usize, (u64, u64)>,
+    /// Closed host lists not yet sent, by list.
+    unsent: HashMap<usize, Unsent>,
+    /// The number the next closed list gets ([`Closed::id`]).
+    next_id: u64,
+    /// The title queue each sent list went to, by [`Closed::id`], until
+    /// the list is read.
+    sent: HashMap<u64, usize>,
     /// The list type of each title queue that submitted, by its address.
     kinds: HashMap<usize, u32>,
     /// By title queue (its address).
@@ -400,12 +418,24 @@ pub(crate) fn close(list: &ID3D12GraphicsCommandList) {
     }
     let mut sums = sums();
     let sums = sums.get_or_insert_with(Default::default);
+    let id = sums.next_id;
+    sums.next_id += 1;
+    let routed = o.evs.iter().any(|ev| matches!(ev, Ev::Dispatch { .. }));
     if o.dispatches + o.draws > 0 {
-        sums.unsent.insert(key, (o.dispatches, o.draws));
+        sums.unsent.insert(
+            key,
+            Unsent {
+                dispatches: o.dispatches,
+                draws: o.draws,
+                closed: routed.then_some(id),
+            },
+        );
     }
     if !o.evs.is_empty() {
         sums.closed.push(Closed {
             frame: crate::frame::current(),
+            id,
+            routed,
             evs: o.evs,
         });
         if sums.closed.len() % 64 == 0 {
@@ -439,10 +469,13 @@ pub(crate) fn queued(queue: usize, runs: u64, lists: impl IntoIterator<Item = us
         ..Default::default()
     };
     for key in lists {
-        let (dispatches, draws) = sums.unsent.remove(&key).unwrap_or_default();
+        let u = sums.unsent.remove(&key).unwrap_or_default();
         sent.lists += 1;
-        sent.dispatches += dispatches;
-        sent.draws += draws;
+        sent.dispatches += u.dispatches;
+        sent.draws += u.draws;
+        if let Some(id) = u.closed {
+            sums.sent.insert(id, queue);
+        }
     }
     let q = sums.queues.entry(queue).or_default();
     q.runs += sent.runs;
@@ -481,6 +514,11 @@ fn read(ring: &Ring, sums: &mut Sums, now: u64) {
             sums.closed.push(c);
             continue;
         }
+        let queue = sums.sent.remove(&c.id);
+        if c.routed && queue.is_none() && c.frame + 30 > now {
+            sums.closed.push(c);
+            continue;
+        }
         sums.report.lost += unwritten;
         steps.clear();
         for ev in c.evs {
@@ -500,6 +538,7 @@ fn read(ring: &Ring, sums: &mut Sums, now: u64) {
                                 ticks,
                                 groups,
                                 waited,
+                                queue,
                             },
                             ticks_per_us,
                         );
@@ -600,7 +639,13 @@ pub(crate) fn line(frames: f64) {
         );
     }
     stretches_line(&std::mem::take(&mut sums.stretches), frames, &ms);
-    queues_line(&std::mem::take(&mut sums.queues), &sums.kinds, frames);
+    queues_line(
+        &std::mem::take(&mut sums.queues),
+        &sums.kinds,
+        &report.queues,
+        frames,
+        &ms,
+    );
 
     if sums.lines % SESSION_EVERY != 0 {
         return;
@@ -674,14 +719,31 @@ fn stretches_line(s: &Stretches, frames: f64, ms: &dyn Fn(u64) -> f64) {
     );
 }
 
-fn queues_line(queues: &HashMap<usize, Queued>, kinds: &HashMap<usize, u32>, frames: f64) {
-    if queues.is_empty() {
+fn queues_line(
+    queues: &HashMap<usize, Queued>,
+    kinds: &HashMap<usize, u32>,
+    stamped: &HashMap<Option<usize>, Per>,
+    frames: f64,
+    ms: &dyn Fn(u64) -> f64,
+) {
+    if queues.is_empty() && stamped.is_empty() {
         return;
     }
     let kind = |queue: &usize| kinds.get(queue).copied().unwrap_or(u32::MAX);
+    let time = |per: Option<&Per>| {
+        per.map_or("no stamped dispatch".to_owned(), |p| {
+            format!(
+                "{:.2} ms stamped in {:.0} dispatches, {:.2} ms of it in {:.0} behind a waiting barrier",
+                ms(p.ticks),
+                p.dispatches as f64 / frames,
+                ms(p.waited_ticks),
+                p.waited as f64 / frames
+            )
+        })
+    };
     let mut all: Vec<(&usize, &Queued)> = queues.iter().collect();
     all.sort_unstable_by_key(|(queue, _)| (kind(queue), **queue));
-    let rows: Vec<String> = all
+    let mut rows: Vec<String> = all
         .iter()
         .map(|(queue, q)| {
             // D3D12_COMMAND_LIST_TYPE.
@@ -692,16 +754,20 @@ fn queues_line(queues: &HashMap<usize, Queued>, kinds: &HashMap<usize, u32>, fra
                 _ => "other",
             };
             format!(
-                "{name} queue {queue:#x}: {:.1} runs, {:.1} lists, {:.0} dispatches, {:.0} draws",
+                "{name} queue {queue:#x}: {:.1} runs, {:.1} lists, {:.0} dispatches, {:.0} draws; {}",
                 q.runs as f64 / frames,
                 q.lists as f64 / frames,
                 q.dispatches as f64 / frames,
-                q.draws as f64 / frames
+                q.draws as f64 / frames,
+                time(stamped.get(&Some(**queue)))
             )
         })
         .collect();
+    if let Some(lost) = stamped.get(&None) {
+        rows.push(format!("lists not seen sent: {}", time(Some(lost))));
+    }
     tracing::info!(
-        "renderer port RT: the title's queues per frame, host lists as sent: {}",
+        "renderer port RT: the title's queues per frame, host lists as sent, and the stamped time of their dispatches as read (some frames later): {}",
         rows.join("; ")
     );
 }
