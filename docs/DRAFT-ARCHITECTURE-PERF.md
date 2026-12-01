@@ -118,7 +118,7 @@ To fill in: every stamped pipeline with dispatches a frame, time, microseconds e
 
 ## 7. Open questions
 
-- Is the shortest dispatch of each pipeline close to its mean? If yes, the cost is in the shader. If the shortest is near 2 microseconds for all of them, the cost is in waiting for something, and option B changes.
+- Is the shortest dispatch of each pipeline close to its mean? If yes, the cost is the shader's own. If not, is it because its dispatches differ in size (the thread groups column), or does the same work take longer some of the time? Only the second would change option B. Pipelines dispatched from a record have no group count and stay undecided.
 - How many thread groups does a typical dispatch ask for? A handful means each dispatch is one or two waves and its time is latency, not throughput.
 - Do the 961 executions the joining kept alone and the 2,860 dispatches come in stretches?
 - Did the rebuilt Mesa driver or its remade pipelines cost 2 to 3 ms, or was it the area?

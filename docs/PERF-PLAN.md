@@ -324,7 +324,7 @@ Why: fifteen steps ruled out everything around the frame's pieces. What is left 
 - [ ] You: one run of the diagnostics build (`run.conf` is set), about two minutes of play in the usual area. It runs slower than normal, about 18 fps. No sampler needed.
 - [ ] Me: read the list into `docs/DRAFT-ARCHITECTURE-PERF.md` section 6.
 
-What it decides: if a pipeline's shortest dispatch is close to its mean, the time is the shader's own and the translator is where to look. If the shortest is a couple of microseconds for all of them and the mean several times that, the time is waiting, and making shaders cheaper will not help.
+How to read it: each stamped interval starts after the work before it has drained, so it times one dispatch alone. A pipeline whose shortest dispatch is close to its mean costs what its shader costs, and the translator is where to look. A shortest far below the mean has two possible causes that the list must tell apart: dispatches of different sizes (compare with the thread groups column), or the same work taking longer some of the time. Only a pipeline with a steady group count and a wide spread points at something other than the shader. Pipelines whose groups the card reads from a record show no group count; for those the spread decides nothing.
 
 The options after that, with what each would take, are in `docs/DRAFT-ARCHITECTURE-PERF.md`.
 
