@@ -13,7 +13,13 @@ if [ ! -d "${GAME:-}" ] && [ ! -f "$root/run.conf" ] && [ -t 0 ]; then
     answer=${answer%/}
     if [ -f "$answer/game_scarlett_master.exe" ]; then
       GAME=$(cd "$answer" && pwd)
-      echo "GAME=$GAME" > "$root/run.conf"
+      # Based on run.conf.default: its settings come commented out, so nothing
+      # changes until a line is uncommented.
+      {
+        echo "GAME=$GAME"
+        echo
+        sed -E 's/^([A-Za-z0-9_]+=)/#\1/' "$root/run.conf.default" 2>/dev/null
+      } > "$root/run.conf"
       echo "Saved to $root/run.conf"
       break
     fi
