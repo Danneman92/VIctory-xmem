@@ -7612,6 +7612,14 @@ impl Meter {
                 longest_print_mb = crate::two(print_bytes as f64 / 1e6),
                 longest_print_on_card = print_card,
                 longest_print_parts_ms = %print_parts_ms,
+                longest_moves_held_ms = crate::two(
+                    crate::um::residency::MOVING_HELD_LONGEST_US.swap(0, Ordering::Relaxed) as f64
+                        / 1e3
+                ),
+                longest_touch_wait_ms = crate::two(
+                    crate::um::lazy::MOVING_WAIT_LONGEST_US.swap(0, Ordering::Relaxed) as f64
+                        / 1e3
+                ),
                 "picked_textures"
             );
             #[cfg(feature = "diagnostics")]

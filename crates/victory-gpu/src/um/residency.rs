@@ -590,8 +590,31 @@ fn tick(ticks: u64) {
             planned(seen, left, true, UP_SEEN, &mut budget);
         }
     }
-    for (runs, card, _) in &plan {
-        for &(id, first, n) in runs {
+    // Moved a chunk at a time, the lock that holds off the title's first
+    // touches (`lazy::materialize`) held for one chunk: held for a whole
+    // wave, a touch waited out every page of it (some 200 µs a page, a
+    // hundred pages and more a wave: 3.4 s moving for 16,400 pages in run
+    // `play-20261201-224340`, and reads of 48 KiB of title memory that
+    // took 20 to 34 ms there) [inference: those reads waited for a wave].
+    let items: Vec<(usize, usize, usize, bool, usize)> = plan
+        .into_iter()
+        .flat_map(|(runs, card, what)| {
+            runs.into_iter()
+                .map(move |(id, first, n)| (id, first, n, card, what))
+        })
+        .collect();
+    let mut moved = 0u64;
+    let mut from = 0;
+    while from < items.len() {
+        let mut to = from;
+        let mut pages = 0;
+        while to < items.len() && (to == from || pages + items[to].2 <= HELD_PAGES) {
+            pages += items[to].2;
+            to += 1;
+        }
+        let chunk = &items[from..to];
+        from = to;
+        for &(id, first, n, card, _) in chunk {
             let Some(paged) = by_id(id) else {
                 continue;
             };
@@ -612,11 +635,9 @@ fn tick(ticks: u64) {
                 }
             }
         }
-    }
-    let mut moved = 0u64;
-    let moving = lazy::moving();
-    for (runs, card, what) in plan {
-        for (id, first, n) in runs {
+        let moving = lazy::moving();
+        let held = crate::clock::Instant::now();
+        for &(id, first, n, card, what) in chunk {
             let Some(paged) = by_id(id) else {
                 continue;
             };
@@ -635,6 +656,8 @@ fn tick(ticks: u64) {
                 }
             }
         }
+        MOVING_HELD_LONGEST_US.fetch_max(held.elapsed().as_micros() as u64, Ordering::Relaxed);
+        drop(moving);
     }
     for (id, index) in struck {
         if let Some(paged) = by_id(id) {
@@ -644,8 +667,16 @@ fn tick(ticks: u64) {
     if moved != 0 {
         kick();
     }
-    drop(moving);
 }
+
+/// The most pages moved with the lock that holds off the title's first
+/// touches held ([`lazy::moving`]): about 200 µs a page, some 3 ms.
+const HELD_PAGES: usize = 16;
+
+/// Since the last frame line, the longest the lock that holds off the
+/// title's first touches was held for a chunk of moves, in microseconds.
+pub(crate) static MOVING_HELD_LONGEST_US: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 fn touched_by_processor(paged: &Paged, index: usize) -> bool {
     paged

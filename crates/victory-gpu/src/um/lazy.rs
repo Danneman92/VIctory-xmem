@@ -657,6 +657,10 @@ pub(super) fn moving() -> std::sync::RwLockWriteGuard<'static, ()> {
     MOVING.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Since the last frame line, the longest a first touch of title memory
+/// waited for page moves to end ([`moving`]), in microseconds.
+pub(crate) static MOVING_WAIT_LONGEST_US: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn materialize(at: usize) -> bool {
     if at >= SPACE.1 || !ACTIVE.load(Ordering::Relaxed) {
         return false;
@@ -678,7 +682,9 @@ pub(crate) fn materialize(at: usize) -> bool {
             break (entry, kept);
         }
         unlock(page, entry);
+        let waited = crate::clock::Instant::now();
         still = Some(MOVING.read().unwrap_or_else(|e| e.into_inner()));
+        MOVING_WAIT_LONGEST_US.fetch_max(waited.elapsed().as_micros() as u64, Ordering::Relaxed);
     };
     let made = if kept {
         let mut old = 0;
