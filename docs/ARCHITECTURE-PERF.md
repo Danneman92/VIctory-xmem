@@ -451,3 +451,9 @@ The run with the second bound (`play-20261201-202128`, from 19:23:48 UTC; the bo
 
 - The passes still took 50 ms a frame over all threads, 10.5 ms of it before their slots. No pass was left out: passes on other threads began before any had spent, and the bound per frame went back to nothing whenever a thread began the next frame. Hence the allowance above.
 - A single slot took 30 ms on average at its longest in a second, and up to 51 ms. Which phase of it is not known yet; the frame line now gives each phase's time.
+
+The run with the allowance (`play-20261201-203138`, from 19:35:39 UTC): 24 windows, 31.7 fps, 31.9 ms at 9,105 draws (median 30.7 ms); fit 30.0 / 31.7 / 33.3 ms at 8,000 / 9,000 / 10,000 draws, spread 3.0 ms; one second over 42 ms (43.3), the worst window 28.7 fps. The best run of the day, past the target of 33.3 ms at 9,000 to 10,000 draws.
+
+- The passes took 14 ms a frame over all threads, down from 50; a single slot about 2 ms, at most 34 ms once.
+- 11 of the 14 ms were the look at what is due (phase 0, `texture_slots_wanted`: every due slot and the queue's census, under the queue's lock), in about five passes a frame, of which all but one were cut short at once. The pass time still follows frame time over the seconds (+0.97).
+- Built after it: one pass a frame for each heap (`HostHeap::index_pass_frame`); a second one is left out.

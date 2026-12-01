@@ -3342,6 +3342,14 @@ impl State {
             INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
             return;
         }
+        // One pass a frame for a heap: another looks at all that is due
+        // again (about 2 ms under the queue's lock) to be cut short at once.
+        if PASS_BUDGET.get().is_none()
+            && host.index_pass_frame.swap(frame, Ordering::Relaxed) == frame
+        {
+            INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         // No more of them are made while the card has no room
         // (`resource::room`): by what is alive now, not by what was ever
         // staged (4 GB in all, after which later textures stayed empty for
