@@ -68,6 +68,20 @@ struct Pending {
     pso: usize,
     frame: u64,
     weight: u64,
+    /// The thread groups asked for, 0 if the card reads them from a record.
+    groups: u64,
+}
+
+/// What the stamps of one pipeline's dispatches add up to.
+struct Per {
+    kind: Kind,
+    dispatches: u64,
+    ticks: u64,
+    /// The shortest single dispatch, in ticks.
+    least: u64,
+    /// Dispatches whose groups are known, and those groups.
+    counted: u64,
+    groups: u64,
 }
 
 #[derive(Default)]
@@ -76,8 +90,8 @@ struct Sums {
     names: HashMap<usize, String>,
     /// By kind: dispatches, ticks.
     kinds: HashMap<Kind, (u64, u64)>,
-    /// By pipeline: its kind, dispatches, ticks.
-    pipelines: HashMap<usize, (Kind, u64, u64)>,
+    /// By pipeline.
+    pipelines: HashMap<usize, Per>,
     /// Pairs never written (their list did not run).
     lost: u64,
 }
@@ -161,6 +175,7 @@ impl Drop for Scope<'_> {
                 label.as_ptr() as usize,
                 label,
                 weight,
+                0,
             );
         }
     }
@@ -203,14 +218,17 @@ pub(crate) fn sample<'a>(
 }
 
 /// The second stamp of the dispatch just recorded, and its pair read back.
+/// `groups`: the thread groups it asked for, 0 if the card reads them from a
+/// record.
 pub(crate) fn after(
     list: &ID3D12GraphicsCommandList,
     pair: Option<usize>,
     kind: Kind,
     pso: usize,
     name: &str,
+    groups: u64,
 ) {
-    after_weighted(list, pair, kind, pso, name, 1);
+    after_weighted(list, pair, kind, pso, name, 1, groups);
 }
 
 fn after_weighted(
@@ -220,6 +238,7 @@ fn after_weighted(
     pso: usize,
     name: &str,
     weight: u64,
+    groups: u64,
 ) {
     let (Some(pair), Some(ring)) = (pair, RING.get().and_then(Option::as_ref)) else {
         return;
@@ -245,6 +264,7 @@ fn after_weighted(
     sums.pending.push(Pending {
         pair,
         weight,
+        groups,
         kind,
         pso,
         frame: crate::frame::current(),
@@ -284,8 +304,23 @@ fn read(ring: &Ring, sums: &mut Sums, now: u64) {
         let took = end.saturating_sub(start).saturating_mul(p.weight);
         let k = sums.kinds.entry(p.kind).or_default();
         *k = (k.0 + p.weight, k.1 + took);
-        let e = sums.pipelines.entry(p.pso).or_insert((p.kind, 0, 0));
-        *e = (e.0, e.1 + p.weight, e.2 + took);
+        let e = sums.pipelines.entry(p.pso).or_insert(Per {
+            kind: p.kind,
+            dispatches: 0,
+            ticks: 0,
+            least: u64::MAX,
+            counted: 0,
+            groups: 0,
+        });
+        e.dispatches += p.weight;
+        e.ticks += took;
+        if p.weight == 1 {
+            e.least = e.least.min(took);
+        }
+        if p.groups > 0 {
+            e.counted += 1;
+            e.groups += p.groups;
+        }
     }
 }
 
@@ -315,15 +350,46 @@ pub(crate) fn line(frames: f64) {
         "renderer port RT: the card's time on dispatches per frame, by their own stamps (VICTORY_RT_STAMPS=1): {}",
         kinds.join(", ")
     );
-    let mut top: Vec<(usize, (Kind, u64, u64))> = sums.pipelines.drain().collect();
-    top.sort_unstable_by_key(|(_, (_, _, t))| std::cmp::Reverse(*t));
-    for (pso, (kind, n, t)) in top.into_iter().take(12) {
-        let name = sums.names.get(&pso).map_or("?", String::as_str);
+    let mut top: Vec<(usize, Per)> = sums.pipelines.drain().collect();
+    top.sort_unstable_by_key(|(_, per)| std::cmp::Reverse(per.ticks));
+    for (pso, per) in top.iter().take(12) {
+        let name = sums.names.get(pso).map_or("?", String::as_str);
         tracing::info!(
             "renderer port RT: dispatches by their own stamps per frame: {:.2} ms in {:.1} ({}) {name}",
-            ms(t),
-            n as f64 / frames,
-            kind.name()
+            ms(per.ticks),
+            per.dispatches as f64 / frames,
+            per.kind.name()
+        );
+    }
+    // Every pipeline whose dispatches were each stamped (not the sampled
+    // kinds of work, which have no shortest one), by time.
+    let us = |ticks: u64| ticks as f64 * 1000.0 / ring.ticks_per_ms;
+    let all: Vec<String> = top
+        .iter()
+        .filter(|(_, per)| per.least != u64::MAX && per.dispatches > 0)
+        .take(96)
+        .map(|(pso, per)| {
+            let name = sums.names.get(pso).map_or("?", String::as_str);
+            let name = name.trim_start_matches("[compute ").trim_end_matches(']');
+            let groups = if per.counted > 0 {
+                format!("{:.0}", per.groups as f64 / per.counted as f64)
+            } else {
+                "-".to_owned()
+            };
+            format!(
+                "{name} {:.2}/{:.1}/{:.1}/{:.1}/{groups}",
+                ms(per.ticks),
+                per.dispatches as f64 / frames,
+                us(per.ticks) / per.dispatches as f64,
+                us(per.least)
+            )
+        })
+        .collect();
+    if !all.is_empty() {
+        tracing::info!(
+            "renderer port RT: every stamped pipeline by time, {} of them, as ms a frame/dispatches a frame/microseconds each/the shortest one's microseconds/thread groups each where the title gives them directly: {}",
+            all.len(),
+            all.join("; ")
         );
     }
     sums.kinds.clear();

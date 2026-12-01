@@ -47,7 +47,7 @@ pub(crate) static BATCHES: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// The frame line of the batches: per frame of the last `frames`.
-pub(crate) fn line(frames: f64) {
+pub(crate) fn kept_line(frames: f64) {
     let [opened, ended, kept] = [0, 1, 2]
         .map(|i| BATCHES[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
     if opened > 0.0 {

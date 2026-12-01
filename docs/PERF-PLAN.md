@@ -316,6 +316,18 @@ What is expected: honestly unknown, and possibly nothing from the joining. Two m
 
 Risk: none of the three changes how records are clamped, so no hang is expected. Joining draws that did differ would show as wrong or missing objects; so would the shortcut the joining takes, that a joined draw is not bound again and so sees descriptors and refreshed memory as the run's first draw found them. Keeping a batch across a write the title did not announce would show as objects that flicker or lag a frame. More reading threads could change the order in which textures appear.
 
+## Step 16: every compute pipeline's time, and where to go from here
+
+Why: fifteen steps ruled out everything around the frame's pieces. What is left is inside them. The step 11 log already says no single pipeline matters (the largest takes 0.86 ms of 18.8, and at least 30 pipelines hide below the list's cut-off of 12). This run completes that list and adds two figures per pipeline that decide what kind of cost it is.
+
+- [x] Me: the diagnostics build prints one more line per report: every stamped pipeline with its time a frame, its dispatches a frame, microseconds each, the shortest single dispatch, and the thread groups it asks for where the title gives them directly.
+- [ ] You: one run of the diagnostics build (`run.conf` is set), about two minutes of play in the usual area. It runs slower than normal, about 18 fps. No sampler needed.
+- [ ] Me: read the list into `docs/DRAFT-ARCHITECTURE-PERF.md` section 6.
+
+What it decides: if a pipeline's shortest dispatch is close to its mean, the time is the shader's own and the translator is where to look. If the shortest is a couple of microseconds for all of them and the mean several times that, the time is waiting, and making shaders cheaper will not help.
+
+The options after that, with what each would take, are in `docs/DRAFT-ARCHITECTURE-PERF.md`.
+
 ## Later
 
 - Async compute: run the title's compute work on its own GPU queue. Large and risky, so only once the steps above have shown how much GPU time is still idle.

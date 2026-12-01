@@ -4159,6 +4159,7 @@ impl State {
                 self.stamp_kind(p),
                 p.pso.as_raw() as usize,
                 &p.name,
+                u64::from(x) * u64::from(y) * u64::from(z),
             );
         }
         self.buffers_written();
@@ -5347,6 +5348,7 @@ impl State {
                 self.stamp_kind(p),
                 p.pso.as_raw() as usize,
                 &p.name,
+                0,
             );
         }
     }
