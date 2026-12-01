@@ -502,6 +502,16 @@ fn one_pad() -> bool {
     parse_one_pad(std::env::var_os("VICTORY_ONE_PAD").as_deref())
 }
 
+/// The d-pad of the arrow keys that are down (in play, with
+/// `keyboard_events::arrows_are_dpad`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn arrows_dpad(keys: &[KeyState]) -> u32 {
+    [(0x25u8, LEFT), (0x26, UP), (0x27, RIGHT), (0x28, DOWN)]
+        .into_iter()
+        .filter(|&(vk, _)| keys.iter().any(|k| k.virtual_key == vk))
+        .fold(0, |bits, (_, bit)| bits | bit)
+}
+
 #[repr(C)]
 struct Table<const N: usize>([*const (); N]);
 // SAFETY: function addresses only.
@@ -999,6 +1009,9 @@ impl State {
                 self.wheel_stick.clear();
                 pad.right_x = nm.stick[0];
                 pad.right_y = nm.stick[1];
+                if victory_loader::keyboard_events::arrows_are_dpad() {
+                    pad.buttons |= arrows_dpad(&keys);
+                }
             }
             pad
         } else if mouse::enabled() {
@@ -1820,7 +1833,10 @@ mod host {
                     .find(|id| !self.hid_slots.contains(&Some(*id)))
             });
             self.hid_slots[slot] = id;
-            connected.into_iter().find(|&(c, _)| Some(c) == id).map(|(_, pad)| pad)
+            connected
+                .into_iter()
+                .find(|&(c, _)| Some(c) == id)
+                .map(|(_, pad)| pad)
         }
     }
 
@@ -2432,6 +2448,19 @@ mod tests {
         release(r);
         // A keyboard reading is no gamepad reading.
         assert_eq!(current(hub, GAMEPAD_KIND, KEYBOARD), Err(READING_NOT_FOUND));
+    }
+
+    /// The arrow keys down press the d-pad's buttons, nothing else does.
+    #[test]
+    fn arrow_keys_are_the_dpad() {
+        let k = |vk: u8| KeyState {
+            virtual_key: vk,
+            ..Default::default()
+        };
+        assert_eq!(arrows_dpad(&[]), 0);
+        assert_eq!(arrows_dpad(&[k(0x26)]), UP);
+        assert_eq!(arrows_dpad(&[k(0x28), k(b'W')]), DOWN);
+        assert_eq!(arrows_dpad(&[k(0x25), k(0x27), k(0x26)]), LEFT | RIGHT | UP);
     }
 
     #[test]
