@@ -68,12 +68,14 @@ Because no pipeline stands out, a fix has to be something every translated dispa
 - What each dispatch and draw sets before it runs: a block of root constants per stage on every draw, not compared with the last values; root views set again on every draw; and in the driver a copy of the push data into an upload buffer whose address the shader then has to load.
 - The floor of the stack itself: what an empty dispatch followed by a barrier costs through vkd3d-proton and RADV on this card.
 
-Gain: unknown until the floor is known. If the floor is the 2 microseconds of the cheapest frequent dispatch, then about 13 ms of the 19 ms of compute is work above the floor, spread over all shaders [inference]. Taking a quarter off that would be 3 ms a frame.
+Gain: section 6 has the first numbers. The stack's floor for a small dispatch is far below what the title's small dispatches cost: about 10 ms of the 18 ms of compute a frame is above that floor [inference, with the caveats given there]. Mesh draws have not been measured this way yet.
 
 First steps, none needs the game:
-1. Measure the floor on the card with the existing ignored test `indirect::tests::batch_costs` (empty dispatches through a host list), and a variant with a barrier after each one.
-2. From tonight's run, pick three pipelines in the middle of the list (10 to 40 microseconds each) and read their translated code next to the title's original: instruction count, loads from memory per thread, what depends on what.
-3. Count what one draw records on the host (`Draw::bind`) and skip what did not change, if step 2 or the floor says the per-draw state matters.
+1. Done: the floor on the card (section 6).
+2. Find what lifts a dispatch from the floor to the title's 5 to 8 microseconds, with variants of the same test, one change at a time: another pipeline for every dispatch; root constants and tables set before every dispatch as `State::bind` does; a shader that loads from memory the CPU shares, against card memory; loads that depend on each other.
+3. The same test for small indirect mesh draws.
+4. From the run's list, read three pipelines of the small frequent kind in translated form next to the title's original: loads from memory per thread and what depends on what.
+5. Then fix what the variants point at: skip state that did not change, or change how translated shaders reach their data.
 
 Effort: days per finding. Risk: low to medium, and of the visual kind.
 
@@ -98,7 +100,7 @@ Every run tonight showed late textures, flicker and odd shadows, all older than 
 | Option | Possible gain | Effort | Risk | Decided by |
 |---|---|---|---|---|
 | A. Second queue | 0 to 17 ms a frame | Weeks | High, hangs | Stretch lengths (one diagnostics run) |
-| B. Cheaper pieces | 0 to about 5 ms a frame [inference] | Days per finding | Low to medium | The floor test and three shaders read |
+| B. Cheaper pieces | Up to about 10 ms a frame in compute [inference], mesh draws not measured | Days per finding | Low to medium | The variants of the floor test |
 | C. Native backend | Unknown, not the row itself | Months | High | Not proposed |
 | D. Title settings | Whatever fewer draws give | An hour | None | Looking in the menu |
 | E. Frame generation | Shown frames, not real ones | One run to try | Low | Why it is off |
@@ -106,15 +108,48 @@ Every run tonight showed late textures, flicker and odd shadows, all older than 
 
 ## 5. Proposed order
 
-1. Read tonight's diagnostics run into section 6.
-2. One control run of the normal build with every test switch off. The two runs since the Mesa rebuild were 2 to 3 ms slower at 8,000 draws than the two before it; until that is explained, no new number can be compared with an old one.
-3. The floor test of option B on the card. No game needed.
-4. The stretch counter of option A, in the same diagnostics run as anything else that needs one.
-5. Then choose: A if the stretches are long, B if the floor leaves room, otherwise F. D and E can be tried at any point; each costs one run.
+1. Done: tonight's diagnostics run and the floor test are in section 6.
+2. Option B's variants of the floor test (first steps 2 and 3). No game needed. This is now the lead: it has a measured gap behind it.
+3. One control run of the normal build with every test switch off. The two runs since the Mesa rebuild were 2 to 3 ms slower at 8,000 draws than the two before it; until that is explained, no new number can be compared with an old one.
+4. The stretch counter of option A and the uncut pipeline list, in the next diagnostics run that is needed anyway.
+5. Then choose: B as far as the variants carry, A if the stretches are long, otherwise F. D and E can be tried at any point; each costs one run.
 
 ## 6. Numbers from the diagnostics run of 2026-12-01
 
-To fill in: every stamped pipeline with dispatches a frame, time, microseconds each, the shortest single dispatch and thread groups; how many pipelines make up half and 90 % of the compute time; the spread between a pipeline's shortest dispatch and its mean.
+Run `local/run/play-20261201-023547.log`, 125 reports of 5 s in play. The sampled totals a frame: compute 18.4 ms in 2,650 dispatches, mesh draws 13.2 ms in 6,377, ordinary draws 3.8 ms in 1,256.
+
+### The pipelines
+
+The new line lists 96 pipelines per report, 179 different ones over the run. They add up to 13.1 ms in 1,016 dispatches a frame. The other 5 ms and 1,600 dispatches are in pipelines below the cut of 96, each under 0.03 ms a frame, so there are several hundred of those [inference; the cut was mine, and the next diagnostics run should print session totals without one]. Half of the compute time takes 39 pipelines.
+
+Two kinds stand apart:
+
+| Kind | Pipelines | Dispatches a frame | Time a frame | Each |
+|---|---|---|---|---|
+| Large, about once a frame (thousands to 51,360 thread groups) | 61 | 44 | 5.6 ms | 126 microseconds |
+| Small and frequent | 118 | 976 | 7.7 ms | 7.9 microseconds |
+
+- The large ones are steady: for the 27 with a fixed size the mean is 1.18 times the shortest. That is the shader's own work, on a full card. Nothing to gain there short of changing the shaders.
+- The small ones are not. Of the dispatches whose size the title gives directly, 59 % ask for one thread group and 83 % for 64 or fewer. Among the 14 pipelines with a steady size (609 dispatches a frame) the median mean is 6.2 microseconds and the median shortest 1.9; in 10 of the 14 the shortest is under a third of the mean. The most frequent pipeline of all (`e30970f1727063fd`, 424 times a frame, one group) has a mean of 2.0 microseconds and a shortest near zero.
+- So for the small dispatches the time is mostly not the shader running. A stamped interval ends when the card can go on past the dispatch, and what holds it varies from one dispatch to the next: the step before it still running, or what is set and loaded before the dispatch can start [inference for the cause; the spread is measured].
+- 26 small pipelines (134 dispatches a frame) take their size from a record; for those the spread decides nothing.
+
+### The floor of the stack
+
+`indirect::tests::batch_costs` on the card: 2,355 indirect dispatches of one thread group, all of one small pipeline, through our host list, vkd3d-proton and RADV. Wall time of the whole submission, best of six.
+
+| How | Whole | Each |
+|---|---|---|
+| Nothing between the dispatches (one clamp pass per 48) | 0.48 ms | 0.2 microseconds |
+| A clamp dispatch and a barrier before every one | 6.77 ms | 2.9 microseconds |
+| A batch pass (five root views, a job table in memory shared with the CPU) and a barrier before every one | 28.2 ms | 12 microseconds |
+
+Reading:
+
+- A small dispatch costs 0.2 microseconds when nothing separates it from its neighbours, and about 3 with a second small dispatch and a barrier in front of it.
+- The title's small dispatches cost 5 to 8 microseconds each, with about one waiting barrier per three dispatches (about 830 waits for about 2,600 small dispatches). At the floor that mix would take about 830 times 3 plus 1,800 times 0.2 microseconds, 3 ms a frame. It takes about 12.8 ms (18.4 less the 5.6 of the large ones). So about 10 ms of compute a frame is above the floor [inference].
+- The caveats: the floor test repeats one pipeline with a trivial shader and sets nothing between dispatches. The title changes pipeline and bindings before nearly every dispatch (step 15: 4,458 of 7,516 indirect executions follow a binding change, 1,710 a pipeline change), and its shaders load from memory. Which of these makes up the gap is what the variants in option B measure.
+- The third row is a hint in that direction: the same dispatch count costs four times as much when the dispatch in front binds more and reads its input from memory shared with the CPU.
 
 ## 7. Open questions
 

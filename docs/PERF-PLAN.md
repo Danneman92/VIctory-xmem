@@ -321,8 +321,14 @@ Risk: none of the three changes how records are clamped, so no hang is expected.
 Why: fifteen steps ruled out everything around the frame's pieces. What is left is inside them. The step 11 log already says no single pipeline matters (the largest takes 0.86 ms of 18.8, and at least 30 pipelines hide below the list's cut-off of 12). This run completes that list and adds two figures per pipeline that decide what kind of cost it is.
 
 - [x] Me: the diagnostics build prints one more line per report: every stamped pipeline with its time a frame, its dispatches a frame, microseconds each, the shortest single dispatch, and the thread groups it asks for where the title gives them directly.
-- [ ] You: one run of the diagnostics build (`run.conf` is set), about two minutes of play in the usual area. It runs slower than normal, about 18 fps. No sampler needed.
-- [ ] Me: read the list into `docs/DRAFT-ARCHITECTURE-PERF.md` section 6.
+- [x] You: one run of the diagnostics build, about two minutes of play in the usual area.
+- [x] Me: read the list into `docs/DRAFT-ARCHITECTURE-PERF.md` section 6, and ran the floor test `indirect::tests::batch_costs` on the card.
+
+Result, in short (the tables are in the draft):
+
+- The compute time has two parts. About 44 large dispatches a frame take 5.6 ms and are steady: the shader's own work. About 2,600 small ones take about 12.8 ms; most ask for one thread group, and their time swings between near nothing and several times their mean, so it is mostly not the shader running.
+- The stack itself can run a small dispatch in 0.2 microseconds when nothing separates it from the next, and in about 3 with a second dispatch and a barrier in front. The title's small dispatches take 5 to 8 each. At the floor they would take about 3 ms a frame, not 12.8. This is the first measured gap of the session: about 10 ms a frame that is neither the title's shader work nor the price of its barriers [inference; the floor test repeats one trivial pipeline and sets nothing between dispatches].
+- Next: variants of the floor test, one change at a time (pipeline switch, bindings set, loads from shared memory), to find what the gap is made of. No game needed.
 
 How to read it: each stamped interval starts after the work before it has drained, so it times one dispatch alone. A pipeline whose shortest dispatch is close to its mean costs what its shader costs, and the translator is where to look. A shortest far below the mean has two possible causes that the list must tell apart: dispatches of different sizes (compare with the thread groups column), or the same work taking longer some of the time. Only a pipeline with a steady group count and a wide spread points at something other than the shader. Pipelines whose groups the card reads from a record show no group count; for those the spread decides nothing.
 
