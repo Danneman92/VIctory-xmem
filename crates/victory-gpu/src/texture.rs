@@ -349,6 +349,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             .ResourceBarrier(&[crate::host::transition(buffer, read, common)]);
     }
     list.keep(buffer);
+    crate::host::HOST_BARRIERS[1].fetch_add(3, std::sync::atomic::Ordering::Relaxed);
     restore(list, source, before);
     true
 }

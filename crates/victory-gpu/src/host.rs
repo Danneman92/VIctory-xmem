@@ -958,6 +958,97 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// A joint stands before the list each cut names, and nothing moves.
+    #[test]
+    fn joints_go_before_the_lists_that_begin_parts() {
+        let lists = || vec![1, 2, 3, 4];
+        assert_eq!(super::joined(lists(), &[], vec![]), [1, 2, 3, 4]);
+        assert_eq!(super::joined(lists(), &[2], vec![10]), [1, 2, 10, 3, 4]);
+        assert_eq!(
+            super::joined(lists(), &[1, 2], vec![10, 11]),
+            [1, 10, 2, 11, 3, 4]
+        );
+        assert_eq!(
+            super::joined(lists(), &[1, 3], vec![10, 11]),
+            [1, 10, 2, 3, 11, 4]
+        );
+    }
+
+    /// Three parts in one call, each copying what the one before copied,
+    /// with joints between them: the last copy holds the first value.
+    #[test]
+    fn parts_in_one_call_run_in_order() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::core::Interface;
+        let Some(host) = super::host() else {
+            return;
+        };
+        let _ = host.log_messages();
+        let Some(buffers) = (0..4)
+            .map(|_| host.shared_buffer(256))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        // SAFETY: mapped buffers of 256 bytes.
+        unsafe {
+            for (i, (_, data)) in buffers.iter().enumerate() {
+                (*data as *mut u32).write_volatile(if i == 0 { 0x5eed_1234 } else { 0 });
+            }
+        }
+        // SAFETY: plain creation and recording on closed, owned lists.
+        let parts: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> = unsafe {
+            (0..3)
+                .map(|i| {
+                    let allocator: ID3D12CommandAllocator = host
+                        .device
+                        .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                        .unwrap();
+                    let list: ID3D12GraphicsCommandList = host
+                        .device
+                        .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+                        .unwrap();
+                    list.CopyBufferRegion(&buffers[i + 1].0, 0, &buffers[i].0, 0, 4);
+                    list.Close().unwrap();
+                    (allocator, list)
+                })
+                .collect()
+        };
+        let mut pooled = Vec::new();
+        let joints: Vec<Option<ID3D12CommandList>> = (0..2)
+            .map(|_| super::joint(host, &mut pooled))
+            .collect::<Option<Vec<_>>>()
+            .expect("joints are recorded")
+            .into_iter()
+            .map(Some)
+            .collect();
+        let lists: Vec<Option<ID3D12CommandList>> =
+            parts.iter().map(|(_, list)| list.cast().ok()).collect();
+        // SAFETY: a queue and fence of our own; closed lists.
+        unsafe {
+            let queue: ID3D12CommandQueue = host
+                .device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    ..Default::default()
+                })
+                .unwrap();
+            let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            queue.ExecuteCommandLists(&super::joined(lists, &[1, 2], joints));
+            queue.Signal(&fence, 1).unwrap();
+            let began = std::time::Instant::now();
+            while fence.GetCompletedValue() < 1 {
+                assert!(began.elapsed().as_secs() < 10, "the call did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        super::preludes_sent(pooled, 0, 0);
+        // SAFETY: as above; the card is done with it.
+        let last = unsafe { (buffers[3].1 as *const u32).read_volatile() };
+        assert_eq!(last, 0x5eed_1234);
+        assert_eq!(host.log_messages(), None);
+    }
+
     /// A list of ours is found by its name, with the debug layer's note or not.
     #[cfg(feature = "diagnostics")]
     #[test]
@@ -1318,6 +1409,75 @@ fn preludes_sent(sent: Vec<Pooled>, fence: u64, completed: u64) {
     PRELUDE_POOL_STATS[0].fetch_sub(gone.len() as u64, Ordering::Relaxed);
     PRELUDE_POOL_STATS[2].fetch_add(gone.len() as u64, Ordering::Relaxed);
     drop(gone);
+}
+
+/// The parts of a joined submission ([`JOINS`]) go to the queue in one
+/// `ExecuteCommandLists`, with a [`joint`] between two parts. On this stack
+/// every call ends in a full drain and a kernel job of its own: vkd3d-proton
+/// chains calls with a semaphore, RADV gives a submission that waits a
+/// preamble that drains the card and empties its caches, and the kernel adds
+/// a wait for the job before (`docs/RESEARCH-FRAME-RATE-HOST.md`, section
+/// 2). A joint is one drain only. On unless `VICTORY_ONE_EXECUTE=0`.
+fn one_execute() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ONE_EXECUTE").is_none_or(|v| v != "0"))
+}
+
+/// Since the last frame-rate line: `ExecuteCommandLists` calls of the host,
+/// and joints sent in place of calls ([`one_execute`]).
+static EXECUTES: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Since the last frame-rate line, barriers of the host's own: full waits
+/// (`place::wait_for_all`, joints among them), transitions of the buffers
+/// alias copies go through (`crate::texture::alias`), transitions in
+/// preludes.
+pub(crate) static HOST_BARRIERS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// A closed list of ours that waits for everything recorded before it and
+/// makes it seen by everything after: what a call of its own gave a part
+/// (a part goes along only when its waits are met by what is before it,
+/// `queue::behind`), and the barrier placed copies use. It is recorded for
+/// each use and goes back to the pool with `pooled` once the submission has
+/// run. A joint moves no texture's state, and vkd3d runs the first-use
+/// transitions of all lists of a call before the first one: a texture first
+/// used in a later part is then moved before the earlier parts run, which is
+/// safe because no host memory is given to another resource while a frame
+/// may still use it (`crate::pool`).
+fn joint(host: &Host, pooled: &mut Vec<Pooled>) -> Option<ID3D12CommandList> {
+    let taken = take_prelude(host)?;
+    // SAFETY: a pooled list whose last submission has finished
+    // (`take_prelude`), reset on its own allocator.
+    let recorded = unsafe {
+        taken.list.Reset(&taken.allocator.0, None).and_then(|()| {
+            place::wait_for_all(host, &taken.list);
+            taken.list.Close()
+        })
+    };
+    let out = recorded.ok().and_then(|()| taken.list.cast().ok());
+    pooled.push(taken);
+    out
+}
+
+/// `lists` with `joints[i]` before `lists[cuts[i]]`; `cuts` ascending, each
+/// inside the lists.
+fn joined<T>(lists: Vec<T>, cuts: &[usize], joints: Vec<T>) -> Vec<T> {
+    debug_assert_eq!(cuts.len(), joints.len());
+    debug_assert!(cuts.windows(2).all(|w| w[0] < w[1]));
+    debug_assert!(cuts.iter().all(|&c| 0 < c && c < lists.len()));
+    let mut out = Vec::with_capacity(lists.len() + joints.len());
+    let mut joints = joints.into_iter();
+    let mut cuts = cuts.iter().peekable();
+    for (i, list) in lists.into_iter().enumerate() {
+        if cuts.next_if(|&&c| c == i).is_some()
+            && let Some(joint) = joints.next()
+        {
+            out.push(joint);
+        }
+        out.push(list);
+    }
+    out
 }
 
 /// A marker's text and the host range its command reads (diagnostics).
@@ -3164,6 +3324,15 @@ fn late_line(frames: f64) {
         waits[WHY_FENCE],
         ms[WHY_FENCE],
     );
+    let [calls, joints] = [0, 1].map(|i| EXECUTES[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    let [full, alias, prelude] =
+        [0, 1, 2].map(|i| HOST_BARRIERS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    tracing::info!(
+        "ExecuteCommandLists calls per frame: {calls:.1} (joints in place of calls {joints:.1}, VICTORY_ONE_EXECUTE {}); \
+         host barriers per frame: full waits {full:.1} (joints among them), alias buffer transitions {alias:.1}, \
+         prelude transitions {prelude:.1}",
+        if one_execute() { "on" } else { "off" },
+    );
     {
         let r: Vec<f64> = RELAY_STATS
             .iter()
@@ -4164,13 +4333,34 @@ impl Host {
                 .iter()
                 .filter_map(|&n| firsts.get(n).copied())
                 .collect();
+            let ordered = cuts.windows(2).all(|w| w[0] < w[1])
+                && cuts.first().is_some_and(|&c| c > 0)
+                && cuts.last().is_some_and(|&c| c < lists.len());
+            let joints = (one_execute() && ordered)
+                .then(|| {
+                    cuts.iter()
+                        .map(|_| joint(self, &mut pooled).map(Some))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .flatten();
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
                 image_fence::sending(*submitted);
-                let mut from = 0;
-                for to in cuts.into_iter().chain([lists.len()]) {
-                    self.queue.ExecuteCommandLists(&lists[from..to]);
-                    from = to;
+                match joints {
+                    Some(joints) => {
+                        EXECUTES[0].fetch_add(1, Ordering::Relaxed);
+                        EXECUTES[1].fetch_add(joints.len() as u64, Ordering::Relaxed);
+                        let lists = joined(std::mem::take(&mut lists), &cuts, joints);
+                        self.queue.ExecuteCommandLists(&lists);
+                    }
+                    None => {
+                        EXECUTES[0].fetch_add(cuts.len() as u64 + 1, Ordering::Relaxed);
+                        let mut from = 0;
+                        for to in cuts.into_iter().chain([lists.len()]) {
+                            self.queue.ExecuteCommandLists(&lists[from..to]);
+                            from = to;
+                        }
+                    }
                 }
                 self.queue.Signal(&self.fence, *submitted)
             };
@@ -4225,6 +4415,7 @@ impl Host {
         unsafe {
             image_fence::sending(*submitted);
             self.queue.ExecuteCommandLists(&lists);
+            EXECUTES[0].fetch_add(1, Ordering::Relaxed);
             self.card_sent();
             let waited = self
                 .queue
@@ -5174,6 +5365,8 @@ impl HostList {
                     let _port = (!aliasing.is_empty() || !to_copy.is_empty())
                         .then(|| rtstamps::port(|| list, "port: prelude barriers before"))
                         .flatten();
+                    HOST_BARRIERS[2]
+                        .fetch_add((aliasing.len() + to_copy.len()) as u64, Ordering::Relaxed);
                     if !aliasing.is_empty() {
                         list.ResourceBarrier(&aliasing);
                     }
@@ -5197,6 +5390,7 @@ impl HostList {
                 if !barriers.is_empty() {
                     #[cfg(feature = "diagnostics")]
                     let _port = rtstamps::port(|| list, "port: prelude barriers after");
+                    HOST_BARRIERS[2].fetch_add(barriers.len() as u64, Ordering::Relaxed);
                     list.ResourceBarrier(&barriers);
                 }
                 #[cfg(feature = "diagnostics")]
