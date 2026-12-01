@@ -501,3 +501,9 @@ The run with the allowance at 5 ms (`play-20261201-215941`, from 21:02:20 UTC): 
 - A single slot took up to 19 ms (46.6 ms once); the longest calls are in making the host texture and its view (phase 3, 20-28 ms).
 - The processor read 57 MB/s of title memory on the card during play, as in the run before.
 - Built after it: a host copy of a texture the title fills is no longer made by the texture pass on the thread that records a frame. The pass hands it to a thread of its own (`resource::make_aside`, at most 64 waiting, each texture once) and looks at the slot again from the next frame; a bake's pass still makes it at once. The frame line counts them (`made_aside`, `made_aside_ms`, `longest_made_aside_ms`, `aside_full`). Draws that read a texture with no host copy still make it where they are.
+- And: the pass's check for a copy not made yet does not wait on the copy's lock, which the making holds throughout (`resource::host_copy_pending`).
+
+The run with host copies made aside (`play-20261201-221810`, from 21:20:21 UTC): 23 windows, 30.1 fps, 33.4 ms a frame (median 33.8 ms) at 8,433 draws; fit 33.1 / 33.9 / 34.8 ms at 8,000 / 9,000 / 10,000 draws, spread 2.6 ms; no second over 42 ms (the slowest 41.7). Title textures 1.3 s late on average (124,524 in the window). No gain over the run before.
+
+- Making host copies is cheap: about 3,350 were made aside in each 5 s, 46 ms in all (14 µs each); the longest 9 ms. About 21 asks in 5 s found the queue full.
+- The pass's longest single calls did not go: phase 3 still 10-25 ms, phase 1 (the fingerprint) 13-40 ms. So the long calls of phase 3 are not the making of the copy (the inference above was wrong), but one of the other two calls in it (`HostHeap::mirror`, `placed_texture`, which takes `PLACED_TEXTURES`' lock) or a wait. The longest values (20.6 to 39.9 ms) are not whole ticks of the system timer (15.6 ms).
