@@ -55,6 +55,37 @@ pub fn parse_defs(text: &str) -> Vec<Setting> {
     out
 }
 
+/// The rows below the settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    /// Save, close the game and start it again.
+    Restart,
+    /// Save and close the game.
+    Quit,
+}
+
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Restart => "Save and restart game",
+            Action::Quit => "Quit game",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            Action::Restart => "Enter: closes the game and starts it again with the settings.",
+            Action::Quit => "Enter: closes the game. The settings are already saved.",
+        }
+    }
+}
+
+/// The file whose presence at exit asks `run.sh` to start the game again,
+/// next to the menu's own file.
+pub fn restart_flag(menu_file: &Path) -> std::path::PathBuf {
+    menu_file.with_file_name("restart")
+}
+
 /// Whether the menu is enabled (`VICTORY_MENU=1`; off by default).
 pub fn enabled() -> bool {
     std::env::var("VICTORY_MENU").is_ok_and(|v| v.trim() == "1")
@@ -97,19 +128,34 @@ impl Menu {
         Menu::new(parse_defs(&defs), &conf, |n| std::env::var(n).ok())
     }
 
+    /// The rows: each setting, then the actions.
+    pub fn rows(&self) -> usize {
+        self.settings.len() + 2
+    }
+
+    /// The action the selected row is, if it is not a setting.
+    pub fn action(&self) -> Option<Action> {
+        match self.selected.checked_sub(self.settings.len()) {
+            Some(0) => Some(Action::Restart),
+            Some(_) => Some(Action::Quit),
+            None => None,
+        }
+    }
+
     pub fn up(&mut self) {
-        let n = self.settings.len().max(1);
+        let n = self.rows();
         self.selected = (self.selected + n - 1) % n;
     }
 
     pub fn down(&mut self) {
-        self.selected = (self.selected + 1) % self.settings.len().max(1);
+        self.selected = (self.selected + 1) % self.rows();
     }
 
     /// The selected setting to its next (`step` 1) or previous (-1) value;
     /// "not set" sits before the first and after the last.
     pub fn change(&mut self, step: i32) {
         let Some(setting) = self.settings.get(self.selected) else {
+            // The action row takes no value.
             return;
         };
         let at = match &self.values[self.selected] {
@@ -253,8 +299,22 @@ mod tests {
     fn selection_wraps() {
         let mut m = menu("");
         m.up();
+        assert_eq!(m.action(), Some(Action::Quit));
+        m.up();
+        assert_eq!(m.action(), Some(Action::Restart));
+        m.change(1);
+        m.reset();
+        assert_eq!(m.conf(), "");
+        m.up();
         assert_eq!(m.selected, 2);
         m.down();
+        m.down();
+        m.down();
         assert_eq!(m.selected, 0);
+        assert_eq!(m.action(), None);
+        assert_eq!(
+            restart_flag(Path::new("local/menu.conf")),
+            Path::new("local/restart")
+        );
     }
 }

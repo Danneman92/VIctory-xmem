@@ -37,7 +37,7 @@ use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_ADD, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
+    GetAsyncKeyState, VK_ADD, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_RETURN, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
     VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -309,6 +309,22 @@ fn menu_file() -> Option<std::path::PathBuf> {
     std::env::var_os("VICTORY_MENU_FILE").map(Into::into)
 }
 
+/// Saves the settings and ends the game; with `restart`, with the flag set
+/// that `run.sh` answers by starting it again with them.
+fn leave(m: &menu::Menu, restart: bool) {
+    if let Some(file) = menu_file() {
+        let flag = || std::fs::write(menu::restart_flag(&file), "");
+        if let Err(e) = m.save(&file).and_then(|()| if restart { flag() } else { Ok(()) }) {
+            tracing::warn!(error = %e, "menu: not leaving, the settings or the flag were not written");
+            return;
+        }
+    } else if restart {
+        return;
+    }
+    tracing::info!(restart, "menu: leaving");
+    std::process::exit(0);
+}
+
 /// Keys of the menu, edge-detected: F1, Esc, Up, Down, Left, Right, Delete.
 #[derive(Default)]
 struct MenuKeys {
@@ -321,7 +337,9 @@ impl MenuKeys {
             self.held = 0;
             return;
         }
-        const KEYS: [u16; 7] = [VK_F1, VK_ESCAPE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_DELETE];
+        const KEYS: [u16; 8] = [
+            VK_F1, VK_ESCAPE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_DELETE, VK_RETURN,
+        ];
         let mut held = 0u8;
         for (i, &vk) in KEYS.iter().enumerate() {
             if key_down(vk) {
@@ -354,6 +372,10 @@ impl MenuKeys {
                 p if p & 4 != 0 => m.change(-1),
                 p if p & 8 != 0 => m.change(1),
                 p if p & 16 != 0 => m.reset(),
+                p if p & 32 != 0 && m.action().is_some() => {
+                    leave(m, m.action() == Some(menu::Action::Restart));
+                    edited = false;
+                }
                 _ => edited = false,
             }
             if edited && pressed & 0b1100 == 0 {
@@ -1520,13 +1542,28 @@ impl GdiSurface {
             COL_BG,
         );
         self.text(self.font_head, 9, 6, 300, "Settings", COL_TEXT);
-        let shown = m.settings.len().min(MENU_ROWS);
-        let first = m.selected.saturating_sub(shown - 1).min(m.settings.len() - shown);
-        let count = format!("{}/{}", m.selected + 1, m.settings.len());
+        let shown = m.rows().min(MENU_ROWS);
+        let first = m.selected.saturating_sub(shown - 1).min(m.rows() - shown);
+        let count = format!("{}/{}", m.selected + 1, m.rows());
         self.text(self.font_reg, wide - 80, 8, 70, &count, COL_DIM);
         let mut y = MENU_HEAD as i32;
         for i in first..first + shown {
             let chosen = i == m.selected;
+            if i >= m.settings.len() {
+                let action = if i == m.settings.len() {
+                    menu::Action::Restart
+                } else {
+                    menu::Action::Quit
+                };
+                if chosen {
+                    self.fill_rect(3, y - 1, wide - 3, y + 14, COL_TRACK);
+                    self.text(self.font_bold, 6, y, 10, ">", COL_CYAN);
+                }
+                let col = if chosen { COL_AMBER } else { COL_DIM };
+                self.text(self.font_bold, 18, y, 400, action.label(), col);
+                y += MENU_ROW as i32;
+                continue;
+            }
             let (val, default) = m.effective(i);
             let (val, col) = match (val.is_empty(), default) {
                 (true, _) => ("not set".to_owned(), COL_DIM),
@@ -1543,9 +1580,14 @@ impl GdiSurface {
             y += MENU_ROW as i32;
         }
         self.fill_rect(9, y + 3, wide - 9, y + 4, COL_RULE);
-        self.text(self.font_reg, 9, y + 8, wide - 18, &m.settings[m.selected].help, COL_TEXT);
+        let help = match (m.settings.get(m.selected), m.action()) {
+            (Some(s), _) => s.help.as_str(),
+            (None, Some(a)) => a.help(),
+            _ => "",
+        };
+        self.text(self.font_reg, 9, y + 8, wide - 18, help, COL_TEXT);
         let footer = if saved {
-            "Up/Down select   Left/Right change   Del reset   F1/Esc close"
+            "Up/Down select  Left/Right change  Del reset  Enter apply  F1 close"
         } else {
             "VICTORY_MENU_FILE is not set: changes are not saved"
         };
@@ -1555,7 +1597,7 @@ impl GdiSurface {
             9,
             y + 40,
             wide - 18,
-            "Saved at once to local/menu.conf; applies at the next start.",
+            "Changes are saved at once; they apply when the game restarts.",
             COL_AMBER,
         );
     }
@@ -1626,7 +1668,7 @@ impl GpuHud {
                 MENU.lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
-                    .map_or(1, |m| m.settings.len()),
+                    .map_or(1, |m| m.rows()),
             ),
             _ => FULL_SIZE,
         };
@@ -2003,7 +2045,7 @@ impl Panel {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
-                .map_or(1, |m| m.settings.len());
+                .map_or(1, |m| m.rows());
             menu_advance(width, height, rows)
         } else {
             advance_for(height)
