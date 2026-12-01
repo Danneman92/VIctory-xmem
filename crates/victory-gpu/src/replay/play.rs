@@ -664,6 +664,11 @@ impl Player {
             frame,
         };
         player.check()?;
+        let written = player.frame.submits.iter().flat_map(|s| &s.deltas);
+        fits(
+            written.map(|d| d.len).sum(),
+            crate::host::available_physical_ram(),
+        )?;
         let mut steps: Vec<(&str, std::time::Duration)> = Vec::new();
         let mut step = |what: &'static str, at: &mut Instant| {
             steps.push((what, at.elapsed()));
@@ -3418,6 +3423,29 @@ impl Player {
     }
 }
 
+/// What a replay leaves of the PC's free memory to other programs.
+const LEFT_FREE: u64 = 4 << 30;
+
+/// Whether `needed` bytes that the CPU wrote into memory both see, which the
+/// replay puts into memory of its own (most of it in the PC's), fit into the
+/// PC's `free` memory with [`LEFT_FREE`] left over. A capture of this title
+/// holds 22 GB of it, and a replay that took it all pushed a desktop session
+/// out.
+fn fits(needed: u64, free: Option<u64>) -> Result<()> {
+    let Some(free) = free else {
+        bail!("the PC's free memory is not known, so the replay does not start");
+    };
+    if needed + LEFT_FREE > free {
+        bail!(
+            "the capture holds {} MB that the CPU wrote, more than the {} MB of the PC's free memory less {} MB left to other programs: the replay does not start",
+            needed >> 20,
+            free >> 20,
+            LEFT_FREE >> 20
+        );
+    }
+    Ok(())
+}
+
 /// Everything to send for a frame.
 struct Sends {
     /// For each submission: the copies of what the CPU wrote, its lists.
@@ -3596,6 +3624,18 @@ fn debug_messages(q: &ID3D12InfoQueue) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capture_starts_only_with_room_left_for_other_programs() {
+        const GB: u64 = 1 << 30;
+        assert!(fits(GB, Some(8 * GB)).is_ok());
+        // This title's frame: 22 GB written, against what a 30 GB PC has
+        // free beside a desktop.
+        let e = fits(22 * GB, Some(24 * GB)).unwrap_err().to_string();
+        assert!(e.contains("22528 MB") && e.contains("24576 MB"), "{e}");
+        assert!(fits(4 * GB, Some(7 * GB)).is_err(), "less than 4 GB left");
+        assert!(fits(0, None).is_err(), "free memory unknown");
+    }
 
     #[test]
     fn captures_are_found() {
