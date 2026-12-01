@@ -6900,13 +6900,13 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     }
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::Fallbacks, 1);
-    #[cfg(feature = "diagnostics")]
     let sparse = crate::clock::Instant::now();
     if !title_dst && len >= 64 << 10 {
         read_sparse(src, dst, len);
     } else {
         read_pieces(src, dst, len);
     }
+    FALLBACK_LONGEST_US.fetch_max(sparse.elapsed().as_micros() as u64, Ordering::Relaxed);
     if title_dst {
         crate::inplace::texture_write(dst as usize, len, "copy");
     }
@@ -6916,6 +6916,12 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
         sparse.elapsed().as_micros() as u64,
     );
 }
+
+/// Since the last frame line, the longest a copy of title memory took to
+/// read on piece by piece after its first read failed ([`copy_mapped`]), in
+/// microseconds.
+pub(crate) static FALLBACK_LONGEST_US: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// After a failed bulk read into host memory, skip contiguous holes. Never
 /// cache the query across copies: the title may remap the same address.
@@ -7618,6 +7624,14 @@ impl Meter {
                 ),
                 longest_touch_wait_ms = crate::two(
                     crate::um::lazy::MOVING_WAIT_LONGEST_US.swap(0, Ordering::Relaxed) as f64
+                        / 1e3
+                ),
+                longest_first_touch_ms = %phases(&crate::watch::TOUCH_LONGEST_US, false),
+                longest_copy_fallback_ms = crate::two(
+                    FALLBACK_LONGEST_US.swap(0, Ordering::Relaxed) as f64 / 1e3
+                ),
+                longest_page_move_ms = crate::two(
+                    crate::um::residency::PLACE_LONGEST_US.swap(0, Ordering::Relaxed) as f64
                         / 1e3
                 ),
                 "picked_textures"

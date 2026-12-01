@@ -283,7 +283,9 @@ fn place(paged: &Paged, first: usize, n: usize, card: bool, later: bool) -> bool
     let len = (n * K64).min((paged.bytes - (first * K64) as u64) as usize);
     let started = Instant::now();
     let moved = um.place(paged.window, (first * K64) as u64, len, card, later);
-    count(MOVE_MICROS, started.elapsed().as_micros() as u64);
+    let took = started.elapsed().as_micros() as u64;
+    count(MOVE_MICROS, took);
+    PLACE_LONGEST_US.fetch_max(took, Ordering::Relaxed);
     if !moved {
         count(NOT_PLACED, n as u64);
         return false;
@@ -293,6 +295,11 @@ fn place(paged: &Paged, first: usize, n: usize, card: bool, later: bool) -> bool
     }
     true
 }
+
+/// Since the last frame line, the longest single move of a run of pages
+/// ([`place`]), in microseconds.
+pub(crate) static PLACE_LONGEST_US: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 pub(super) fn touched(at: usize) {
     let Some((id, index)) = forward(at >> 16) else {

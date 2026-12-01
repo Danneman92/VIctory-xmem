@@ -1584,7 +1584,14 @@ fn open_touched(at: usize, make: bool) -> (usize, std::time::Duration, bool) {
     }
 }
 
+/// Since the last frame line, the longest first touch of lazy title memory
+/// ([`touched`]), in microseconds: of the title's code, of our copies
+/// (`crate::safecopy`).
+pub(crate) static TOUCH_LONGEST_US: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 fn touched(at: usize, rip: usize) -> bool {
+    let began = crate::clock::Instant::now();
     let touch = |at: usize| {
         let (opened, _, made) = open_touched(at, true);
         if opened != 0 {
@@ -1597,15 +1604,28 @@ fn touched(at: usize, rip: usize) -> bool {
         return false;
     }
     crate::um::lazy::touched(rip);
-    let page = at / BLOCK * BLOCK;
-    let run = crate::um::lazy::contiguous(page, 16 * BLOCK);
-    let mut ahead = 0;
-    for next in (page + BLOCK..page + run).step_by(BLOCK) {
-        if crate::um::lazy::pending(next) && !crate::um::residency::watched(next) && touch(next) {
-            ahead += 1;
+    // The title's code reads on from a page it touches, and the pages after
+    // it are made with it. Our copies read what they read: a fingerprint
+    // reads 48 KiB at most, in three pieces, and its first touches made up
+    // to 16 pages each, 13 to 34 ms for the read (run
+    // `play-20261201-225351`) [inference: the pages made ahead].
+    let ours = crate::safecopy::failing_exit(rip).is_some();
+    if !ours {
+        let page = at / BLOCK * BLOCK;
+        let run = crate::um::lazy::contiguous(page, 16 * BLOCK);
+        let mut ahead = 0;
+        for next in (page + BLOCK..page + run).step_by(BLOCK) {
+            if crate::um::lazy::pending(next) && !crate::um::residency::watched(next) && touch(next)
+            {
+                ahead += 1;
+            }
         }
+        crate::um::lazy::touched_ahead(ahead);
     }
-    crate::um::lazy::touched_ahead(ahead);
+    TOUCH_LONGEST_US[usize::from(ours)].fetch_max(
+        began.elapsed().as_micros() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     true
 }
 

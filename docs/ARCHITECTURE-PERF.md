@@ -523,3 +523,10 @@ The run with new textures out of the sweep's way (`play-20261201-224340`, from 2
 - The fingerprint's long calls are its read: 13-34 ms for at most 48 KiB, the stamp and the following of writes under 5 ms.
 - Pages of title memory move between card and PC in waves (`um::residency`, a wave a tick): 1,150-1,280 pages in 10 s, 0.3-0.4 s of moving, about 200 µs a page. A wave holds the lock that the title's first touch of a page waits on (`lazy::materialize`) from its first move to its last [inference: the long reads of title memory, the fingerprint's among them, are first touches that waited for a wave].
 - Built after it: a wave moves its pages 16 at a time, the lock held for one such chunk (some 3 ms). The frame line gives the longest hold of that lock and the longest wait of a first touch for it (`longest_moves_held_ms`, `longest_touch_wait_ms`).
+
+The run with moves in chunks (`play-20261201-225351`, from 21:56:44 UTC): 25 windows, 30.6 fps, 32.8 ms a frame (median 32.5 ms) at 9,232 draws; fit 32.2 / 32.7 / 33.2 ms at 8,000 / 9,000 / 10,000 draws, spread 2.7 ms; no second over 42 ms (the slowest 39.2). Title textures 1.1 s late on average (148,900 in the window).
+
+- The fingerprint's read still took 23-34 ms in most windows, where a first touch waited for moves 0-3 ms: the wave was not what it waited for (the inference above was wrong for those).
+- While driving, 13,500 pages moved up in two minutes (4.0 s of moving), and a chunk of 16 held the lock up to 38 ms, with first touches waiting as long: some moves of one run take far longer than 200 µs a page.
+- Slot locks (`HostHeap::mirror`): waits of 20-28 ms in 6 of 24 windows still.
+- Built after it: a first touch of lazy title memory by our own copies (`crate::safecopy`) makes that page alone; the title's code goes on making up to 16 pages ahead (`watch::touched`) [inference: the fingerprint's three pieces each made 16 pages]. The frame line gives the longest first touch (title's, ours), the longest fallback of a copy that read on piece by piece, and the longest single move of a run of pages (`longest_first_touch_ms`, `longest_copy_fallback_ms`, `longest_page_move_ms`).
