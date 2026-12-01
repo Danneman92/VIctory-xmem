@@ -7562,6 +7562,17 @@ impl Meter {
                 .map(|i| crate::draw::INDEX_PASS_TIME[i].swap(0, Ordering::Relaxed) as f64);
             let [setup_us, longest_setup_us, longest_slot_us, bake_us] = [0, 1, 2, 3]
                 .map(|i| crate::draw::INDEX_PASS_SPLIT[i].swap(0, Ordering::Relaxed) as f64);
+            // By phase of the pass (`crate::texture::action_memory::phase`).
+            let phases = |of: &[std::sync::atomic::AtomicU64; 9], per_frame: bool| {
+                of.each_ref()
+                    .map(|c| {
+                        let ms = c.swap(0, Ordering::Relaxed) as f64 / 1e3;
+                        format!("{:.2}", if per_frame { ms / frames } else { ms })
+                    })
+                    .join(",")
+            };
+            let phase_ms = phases(&crate::texture::action_memory::PHASE_US, true);
+            let phase_longest_ms = phases(&crate::texture::action_memory::PHASE_LONGEST_US, false);
             tracing::info!(
                 target: "stats",
                 written_under = crate::two(written_under),
@@ -7578,6 +7589,8 @@ impl Meter {
                 longest_setup_ms = crate::two(longest_setup_us / 1e3),
                 longest_slot_ms = crate::two(longest_slot_us / 1e3),
                 bake_ms = crate::two(bake_us / 1e3 / frames),
+                phase_ms = %phase_ms,
+                phase_longest_ms = %phase_longest_ms,
                 "picked_textures"
             );
             #[cfg(feature = "diagnostics")]

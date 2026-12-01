@@ -740,11 +740,44 @@ pub(crate) static HEAP_TEXTURES_BLANK: [AtomicU64; 2] = [const { AtomicU64::new(
 /// bytes (`crate::texture::held_print`).
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-/// What all the passes over textures picked by index of one frame take
-/// together at most, in milliseconds (three times that while 1,024 slots or
-/// more are due), unless a pass is given a budget of its own (early passes,
-/// bakes).
+/// The passes over textures picked by index run on threads that record the
+/// frame, several at once, and the card waits for what those record. Their
+/// time comes out of one allowance: this many milliseconds for every 33 of
+/// the clock, at most [`INDEX_PASS_MOST_MS`] saved up. A pass takes from it
+/// as it spends, for its look at what is due and slot by slot; one that
+/// finds it spent waits for a later frame. (A time per frame did not hold:
+/// passes on other threads began before any had spent, and a thread already
+/// on the next frame set it back to nothing.)
 const INDEX_PASS_MS: u64 = 3;
+
+/// The most of [`INDEX_PASS_MS`] that is saved up, in milliseconds.
+const INDEX_PASS_MOST_MS: u64 = 9;
+
+/// The allowance's microseconds left (below 0: owed), and when it was last
+/// filled, in milliseconds of `crate::host::now_ms`.
+static INDEX_ALLOWANCE: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(INDEX_PASS_MOST_MS as i64 * 1000);
+static INDEX_FILLED_MS: AtomicU64 = AtomicU64::new(0);
+
+/// What is left of the allowance, in microseconds, once it is filled for
+/// the time since it last was.
+fn index_allowance() -> i64 {
+    let now = crate::host::now_ms();
+    let last = INDEX_FILLED_MS.swap(now, Ordering::Relaxed);
+    if last != 0 && now > last {
+        let add = ((now - last) * INDEX_PASS_MS * 1000 / 33) as i64;
+        let most = INDEX_PASS_MOST_MS as i64 * 1000;
+        let _ = INDEX_ALLOWANCE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            Some(left.saturating_add(add).min(most))
+        });
+    }
+    INDEX_ALLOWANCE.load(Ordering::Relaxed)
+}
+
+/// Takes `us` microseconds a pass spent from the allowance.
+fn index_spent(us: u64) {
+    INDEX_ALLOWANCE.fetch_sub(us as i64, Ordering::Relaxed);
+}
 
 /// Since the last frame line, the passes over textures picked by index:
 /// microseconds in all, the longest pass, passes cut short by the time,
@@ -3298,19 +3331,14 @@ impl State {
         };
         static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         static SPENT: AtomicU64 = AtomicU64::new(0);
-        // Microseconds the frame's passes have taken so far.
-        static SPENT_US: AtomicU64 = AtomicU64::new(0);
         let frame = crate::frame::current();
         if FRAME.swap(frame, Ordering::Relaxed) != frame {
             SPENT.store(0, Ordering::Relaxed);
-            SPENT_US.store(0, Ordering::Relaxed);
         }
-        // The frame's time spent (by the passes of other lists, on other
-        // threads): this one waits for the next frame, its looking at what
-        // is due included. A pass with a budget of its own runs within it;
-        // a backlog's longer time is for a pass that begins before that.
-        if PASS_BUDGET.get().is_none() && SPENT_US.load(Ordering::Relaxed) >= INDEX_PASS_MS * 1_000
-        {
+        // The allowance spent (by the passes of other lists, on other
+        // threads): this one waits for a later frame, its look at what is due
+        // included. A pass with a budget of its own runs within its budget.
+        if PASS_BUDGET.get().is_none() && index_allowance() <= 0 {
             INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -3416,34 +3444,30 @@ impl State {
         // frame, and the card waits for what that thread records. Seconds
         // whose frames were slow were the ones with the most looks and
         // uploads here, the card idle about 11 ms a frame against 0.4
-        // (`docs/ARCHITECTURE-PERF.md`, section 9), so all the passes of a
-        // frame together take at most [`INDEX_PASS_MS`]; the rest waits for
-        // the next frames, as it does past the bytes. (It was 250 ms a pass:
+        // (`docs/ARCHITECTURE-PERF.md`, section 9), so the passes take their
+        // time from one allowance ([`INDEX_PASS_MS`]); the rest waits for
+        // later frames, as it does past the bytes. (It was 250 ms a pass:
         // making and staging 192 MB of textures took 1.6-2.2 s of each of
         // the world's first twenty frames, run 20.)
         // A backlog (a scene's first minutes: 22,000 slots due, 2-3 minutes of black
-        // surfaces at 192 MB a frame) gets three times the bytes and the time until it
-        // drains.
-        let (per_frame, frame_ms) = if on_time >= 1024 {
-            (per_frame * 3, INDEX_PASS_MS * 3)
+        // surfaces at 192 MB a frame) gets three times the bytes.
+        let per_frame = if on_time >= 1024 {
+            per_frame * 3
         } else {
-            (per_frame, INDEX_PASS_MS)
+            per_frame
         };
-        let span = std::time::Duration::from_millis(frame_ms).saturating_sub(
-            std::time::Duration::from_micros(SPENT_US.load(Ordering::Relaxed)),
-        );
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far, and its
-        // time within the frame's. A bake's own sources are brought after
+        // time, within the allowance. A bake's own sources are brought after
         // the pass whatever it got to (`State::bring_bake_sources`), so its
         // pass need not upload all that is due first.
         // (Not `most`: that is the longest wait between looks, used below.)
         let (span, bytes_at_most) = match PASS_BUDGET.get() {
             Some((ms, bytes, _)) => (
-                std::time::Duration::from_millis(ms).min(span),
+                std::time::Duration::from_millis(ms),
                 SPENT.load(Ordering::Relaxed).saturating_add(bytes),
             ),
-            None => (span, per_frame),
+            None => (std::time::Duration::MAX, per_frame),
         };
         let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
         let bytes_at_most = if required {
@@ -3457,19 +3481,23 @@ impl State {
         };
         let began = crate::clock::Instant::now();
         let setup = entered.elapsed().as_micros() as u64;
+        index_spent(setup);
         INDEX_PASS_SPLIT[0].fetch_add(setup, Ordering::Relaxed);
         INDEX_PASS_SPLIT[1].fetch_max(setup, Ordering::Relaxed);
-        // Where the slot before began: the longest slot is told.
+        // Where the slot before began: its time is taken from the allowance,
+        // and the longest slot is told.
         let mut slot_began = began;
         BAKE_SERVED.store(0, Ordering::Relaxed);
         let mut served = true;
         for (index, write) in due {
             let slot = slot_began.elapsed().as_micros() as u64;
+            index_spent(slot);
             INDEX_PASS_SPLIT[2].fetch_max(slot, Ordering::Relaxed);
             slot_began = crate::clock::Instant::now();
-            if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
+            let out_of_time = index_allowance() <= 0 || began.elapsed() > span;
+            if SPENT.load(Ordering::Relaxed) >= bytes_at_most || out_of_time {
                 served = false;
-                if began.elapsed() > span {
+                if out_of_time {
                     INDEX_PASS_TIME[2].fetch_add(1, Ordering::Relaxed);
                 }
                 break;
@@ -4025,9 +4053,10 @@ impl State {
         if baking && served {
             BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
         }
-        INDEX_PASS_SPLIT[2].fetch_max(slot_began.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let last = slot_began.elapsed().as_micros() as u64;
+        index_spent(last);
+        INDEX_PASS_SPLIT[2].fetch_max(last, Ordering::Relaxed);
         let took = entered.elapsed().as_micros() as u64;
-        SPENT_US.fetch_add(took, Ordering::Relaxed);
         INDEX_PASS_TIME[0].fetch_add(took, Ordering::Relaxed);
         INDEX_PASS_TIME[1].fetch_max(took, Ordering::Relaxed);
         if baking {

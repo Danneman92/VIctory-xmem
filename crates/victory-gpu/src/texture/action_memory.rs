@@ -114,19 +114,30 @@ impl Pass {
         })
     }
 }
-/// Per-slot timings only when requested; no atomics or logging in the loop.
+/// Since the last frame line, the microseconds of each phase below over all
+/// passes, and the longest single call of each: always, for the frame line
+/// (`picked_textures`); per pass as well with `VICTORY_ROOM_TIMING`.
+pub(crate) static PHASE_US: [std::sync::atomic::AtomicU64; 9] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+pub(crate) static PHASE_LONGEST_US: [std::sync::atomic::AtomicU64; 9] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
+/// Times a phase of a pass over textures picked by index:
 /// 0 queue setup, 1 fingerprint, 2 mapped bytes, 3 resolve/create view,
 /// 4 compare entire source, 5 begin copy worker, 6 stage requested read,
 /// 7 update slot/after, 8 check backing range after upload.
 #[inline]
 pub(crate) fn phase<T>(pass: &mut Option<Pass>, n: usize, f: impl FnOnce() -> T) -> T {
-    let Some(p) = pass.as_mut() else {
-        return f();
-    };
+    use std::sync::atomic::Ordering::Relaxed;
     let start = crate::clock::Instant::now();
     let val = f();
-    p.ns[n] += start.elapsed().as_nanos() as u64;
-    p.calls[n] += 1;
+    let ns = start.elapsed().as_nanos() as u64;
+    PHASE_US[n].fetch_add(ns / 1000, Relaxed);
+    PHASE_LONGEST_US[n].fetch_max(ns / 1000, Relaxed);
+    if let Some(p) = pass.as_mut() {
+        p.ns[n] += ns;
+        p.calls[n] += 1;
+    }
     val
 }
 impl Drop for Pass {
