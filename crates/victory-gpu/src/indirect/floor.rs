@@ -80,6 +80,12 @@ type GetStatus = unsafe extern "system" fn(*mut c_void, *mut HRESULT) -> HRESULT
 type BlobPtr = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
 type BlobLen = unsafe extern "system" fn(*mut c_void) -> usize;
 type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+type DisassembleFn = unsafe extern "system" fn(
+    *mut c_void,
+    *const DxcBuffer,
+    *const GUID,
+    *mut *mut c_void,
+) -> HRESULT;
 
 const CLSID_DXC_COMPILER: GUID = GUID::from_u128(0x73e22d93_e6ce_47f3_b5bf_f0664f39c1b0);
 const IID_DXC_COMPILER3: GUID = GUID::from_u128(0x228b4687_5a6a_4730_900c_9702b2203f54);
@@ -212,6 +218,43 @@ impl Dxc {
             };
             release(result);
             out
+        }
+    }
+
+    /// The text form of a DXIL container (`IDxcCompiler3::Disassemble`).
+    fn disassemble(&self, dxil: &[u8]) -> Result<String, String> {
+        let buffer = DxcBuffer {
+            ptr: dxil.as_ptr().cast(),
+            size: dxil.len(),
+            encoding: 0,
+        };
+        // SAFETY: IDxcCompiler3::Disassemble (slot 4); IDxcResult as in
+        // `compile`; every object released once.
+        unsafe {
+            let mut result = std::ptr::null_mut();
+            let hr = method::<DisassembleFn>(self.compiler, 4)(
+                self.compiler,
+                &buffer,
+                &IID_DXC_RESULT,
+                &mut result,
+            );
+            if hr.is_err() || result.is_null() {
+                return Err(format!("Disassemble: {hr:?}"));
+            }
+            let mut status = HRESULT(0);
+            let _ = method::<GetStatus>(result, 3)(result, &mut status);
+            let mut blob = std::ptr::null_mut();
+            let slot = if status.is_ok() { 4 } else { 5 };
+            let _ = method::<GetBlob>(result, slot)(result, &mut blob);
+            let text = if blob.is_null() {
+                Vec::new()
+            } else {
+                blob_bytes(blob)
+            };
+            release(blob);
+            release(result);
+            let text = String::from_utf8_lossy(&text).into_owned();
+            if status.is_ok() { Ok(text) } else { Err(text) }
         }
     }
 }
@@ -2016,6 +2059,34 @@ fn floor_mesh() {
                     None,
                 );
             }
+        }
+    }
+}
+
+/// The text of every `.dxil` in the Windows directory `VICTORY_DXIL_LISTING`
+/// (as `victory translate --list` writes them with `VICTORY_EMIT_DUMP`), as a
+/// `.ll` beside it: to read a translated shader next to the title's original
+/// (`victory shader-info --disasm`). Option B, first step 5. Game-derived:
+/// the directory stays outside the repository.
+#[test]
+#[ignore = "a tool: run it by name with VICTORY_DXIL_LISTING set"]
+fn dxil_listing() {
+    let Some(dir) = std::env::var_os("VICTORY_DXIL_LISTING") else {
+        return;
+    };
+    let dxc = Dxc::load().expect("dxcompiler.dll must load");
+    for entry in std::fs::read_dir(&dir).expect("the directory must be readable") {
+        let path = entry.expect("a directory entry").path();
+        if path.extension().is_none_or(|e| e != "dxil") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).expect("a readable file");
+        match dxc.disassemble(&bytes) {
+            Ok(text) => {
+                std::fs::write(path.with_extension("ll"), text).expect("a writable directory");
+                println!("{}", path.display());
+            }
+            Err(e) => println!("{}: {e}", path.display()),
         }
     }
 }
