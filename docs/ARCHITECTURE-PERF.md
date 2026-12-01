@@ -347,3 +347,18 @@ What this means for the choice of section 5 step 6 [inference]:
 - B. The 560 waiting dispatches at 13 microseconds each are the target: 7.4 ms against a floor of about 0.25 ms for them. What makes them slow is the title's own shaders after a wait; first step 5 of option B times them alone.
 - `nosam`. One more run without it, to settle both the frame time and the flicker.
 - G. Drawing the records costs about 1 ms here and showed nothing new at this spot. Where the missing geometry is (the mangrove bank, the sea of the boat intro) is the place to look before it becomes the baseline.
+
+The flicker of run 5. The user saw much more lighting and shadow flicker in run 5 than in the control, constant through the run. Short checks followed at the house, the same sunny afternoon each time, about a minute of standing and walking, judged by eye:
+
+| Check | Build | Switches | Flicker |
+|---|---|---|---|
+| A | normal | none | none noticeable |
+| B | diagnostics | none | slight |
+| C | diagnostics | `VICTORY_RT_STAMPS=1` | slight, as B |
+| D | diagnostics | `VICTORY_PASS_SAMPLE=1` | slight, as B |
+| E | diagnostics | both | worse; less than run 5 |
+| F | diagnostics | `VICTORY_PASS_SAMPLE=1` | slight, as B |
+
+- Run 1 and check A ran the same normal build and differed (usual flicker against none), so a single run decides nothing. E between D and F, each with one switch, is the one bracket: both switches together raise the flicker, either alone does not.
+- Run 5 also drove the sunny main road; the checks stayed by the house, where shadows are dense.
+- [Inference: the two switches together put a timestamp between nearly every two of the title's commands; that moves when its draws and dispatches run against each other, and a race between a write and a read of lighting or shadow data shows more often. The normal build has no such timestamps, but the race itself is in it; it is a lead for option F.]
