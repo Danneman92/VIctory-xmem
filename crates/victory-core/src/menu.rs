@@ -86,6 +86,46 @@ pub fn restart_flag(menu_file: &Path) -> std::path::PathBuf {
     menu_file.with_file_name("restart")
 }
 
+/// The file the game lists the settings it turned off in, next to the
+/// menu's own file: `NAME=reason` lines, rewritten at every start.
+pub fn attention_file(menu_file: &Path) -> std::path::PathBuf {
+    menu_file.with_file_name("attention")
+}
+
+fn menu_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("VICTORY_MENU_FILE").map(Into::into)
+}
+
+/// Forgets the settings turned off by an earlier start.
+pub fn clear_attention() {
+    if let Some(file) = menu_file() {
+        let _ = std::fs::remove_file(attention_file(&file));
+    }
+}
+
+/// The game turned `name` off for this run (`reason`) instead of failing:
+/// said on the console, and listed for the menu to mark.
+pub fn needs_attention(name: &str, reason: &str) {
+    eprintln!("VIctory: {name} is off: {reason}");
+    let Some(file) = menu_file() else { return };
+    let line = format!("{name}={}\n", reason.replace(['\n', '\r'], " "));
+    let path = attention_file(&file);
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.push_str(&line);
+    let _ = std::fs::write(path, text);
+}
+
+/// What `needs_attention` listed: (name, reason).
+pub fn read_attention(path: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(n, r)| (n.to_owned(), r.to_owned()))
+        .collect()
+}
+
 /// Whether the menu is enabled (`VICTORY_MENU=1`; off by default).
 pub fn enabled() -> bool {
     std::env::var("VICTORY_MENU").is_ok_and(|v| v.trim() == "1")
@@ -96,6 +136,8 @@ pub fn enabled() -> bool {
 pub struct Menu {
     pub settings: Vec<Setting>,
     values: Vec<Option<String>>,
+    /// Settings the game turned off at this start, and why.
+    pub attention: Vec<(String, String)>,
     pub selected: usize,
 }
 
@@ -117,6 +159,7 @@ impl Menu {
         Menu {
             settings,
             values,
+            attention: Vec::new(),
             selected: 0,
         }
     }
@@ -125,7 +168,18 @@ impl Menu {
     pub fn load(defs: &Path, file: &Path) -> Menu {
         let defs = std::fs::read_to_string(defs).unwrap_or_default();
         let conf = std::fs::read_to_string(file).unwrap_or_default();
-        Menu::new(parse_defs(&defs), &conf, |n| std::env::var(n).ok())
+        let mut menu = Menu::new(parse_defs(&defs), &conf, |n| std::env::var(n).ok());
+        menu.attention = read_attention(&attention_file(file));
+        menu
+    }
+
+    /// Why the game turned `row`'s setting off at this start, if it did.
+    pub fn attention_for(&self, row: usize) -> Option<&str> {
+        let name = &self.settings.get(row)?.name;
+        self.attention
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, r)| r.as_str())
     }
 
     /// The rows: each setting, then the actions.
@@ -293,6 +347,20 @@ mod tests {
     fn unknown_names_and_odd_values_are_dropped() {
         let m = menu("EVIL=1\nMUTE=$(rm -rf ~)\nVICTORY_WARM=0\n");
         assert_eq!(m.conf(), "VICTORY_WARM=0\n");
+    }
+
+    #[test]
+    fn rows_the_game_turned_off_are_marked() {
+        let dir = std::env::temp_dir().join(format!("victory-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("menu.conf");
+        std::fs::write(attention_file(&file), "MUTE=needs a sound card\nOTHER=x\n").unwrap();
+        let defs = dir.join("defs");
+        std::fs::write(&defs, DEFS).unwrap();
+        let m = Menu::load(&defs, &file);
+        assert_eq!(m.attention_for(2), Some("needs a sound card"));
+        assert_eq!(m.attention_for(0), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

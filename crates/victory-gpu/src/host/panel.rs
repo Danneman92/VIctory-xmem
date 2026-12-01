@@ -1566,6 +1566,7 @@ impl GdiSurface {
             }
             let (val, default) = m.effective(i);
             let (val, col) = match (val.is_empty(), default) {
+                _ if m.attention_for(i).is_some() => ("! needs attention".to_owned(), COL_RED),
                 (true, _) => ("not set".to_owned(), COL_DIM),
                 (false, true) => (format!("{val} (default)"), COL_DIM),
                 (false, false) => (val.to_owned(), if chosen { COL_CYAN } else { COL_GREEN }),
@@ -1581,6 +1582,9 @@ impl GdiSurface {
         }
         self.fill_rect(9, y + 3, wide - 9, y + 4, COL_RULE);
         let help = match (m.settings.get(m.selected), m.action()) {
+            (Some(_), _) if m.attention_for(m.selected).is_some() => {
+                m.attention_for(m.selected).unwrap_or_default()
+            }
             (Some(s), _) => s.help.as_str(),
             (None, Some(a)) => a.help(),
             _ => "",

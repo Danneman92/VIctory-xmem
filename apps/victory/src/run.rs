@@ -57,7 +57,27 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
-    let fsr = fsr::FsrPreset::requested()?;
+    victory_core::menu::clear_attention();
+    let mut fsr = fsr::FsrPreset::requested()?;
+    // A switch that can't work here is turned off for this run, and the menu
+    // marks it, instead of the game not starting.
+    if fsr.is_some() && !matches!(console, Console::SeriesX) {
+        victory_core::menu::needs_attention(
+            "VICTORY_FSR",
+            "FSR 4 needs the Series X profile (CONSOLE=series-x)",
+        );
+        // SAFETY: nothing else is running yet; the title has not started.
+        unsafe { std::env::set_var("VICTORY_FSR", "0") };
+        fsr = None;
+    } else if fsr.is_some() && cfg.fidelityfx_dir.is_none() {
+        victory_core::menu::needs_attention(
+            "VICTORY_FSR",
+            "amd_fidelityfx_upscaler_dx12.dll not found (run ./setup.sh fsr4)",
+        );
+        // SAFETY: as above.
+        unsafe { std::env::set_var("VICTORY_FSR", "0") };
+        fsr = None;
+    }
     // With FSR the output size is the only resolution switch kept
     // (VICTORY_OUTPUT; `native` leaves the title's own 3840x2160).
     let fsr_output = fsr.and_then(|_| victory_loader::resolution::asked_output());
@@ -76,10 +96,6 @@ pub fn run(
         victory_hle::known_pipelines::prepare_start()?;
     }
     let image = if let Some(preset) = fsr {
-        anyhow::ensure!(
-            matches!(console, Console::SeriesX),
-            "FSR requires Series X mode"
-        );
         let output = fsr_output.map_or([3840, 2160], |(w, h)| [w, h]);
         fsr::prepare_fsr(&mut prepared, preset, output)?;
         let dir = cfg.fidelityfx_dir.as_deref().context(
@@ -105,7 +121,13 @@ pub fn run(
         // the title's own upscaling at its own sizes, on any console
         // profile; on Series S that is the title's 720p -> 1080p FSR, whose
         // console programs are translated otherwise.
-        if std::env::var("VICTORY_FSR_HOST").is_ok_and(|v| v.trim() == "1") {
+        let host_fsr = std::env::var("VICTORY_FSR_HOST").is_ok_and(|v| v.trim() == "1");
+        if host_fsr && cfg.fidelityfx_dir.is_none() {
+            victory_core::menu::needs_attention(
+                "VICTORY_FSR_HOST",
+                "amd_fidelityfx_upscaler_dx12.dll not found (run ./setup.sh fsr4)",
+            );
+        } else if host_fsr {
             let dir = cfg.fidelityfx_dir.as_deref().context(
                 "VICTORY_FSR_HOST requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
             )?;
