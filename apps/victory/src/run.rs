@@ -278,12 +278,11 @@ pub fn run(
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        match (fsr, fsr_output) {
-            (None, _) => unsafe { victory_loader::resolution::apply_asked(image.base(), size) },
-            (Some(_), Some(output)) => unsafe {
-                victory_loader::resolution::apply_output(image.base(), size, output)
+        match fsr {
+            None => unsafe { victory_loader::resolution::apply_asked(image.base(), size) },
+            Some(_) => unsafe {
+                victory_loader::resolution::apply_output(image.base(), size, fsr_output)
             },
-            (Some(_), None) => {}
         }
     }
     if !execute {

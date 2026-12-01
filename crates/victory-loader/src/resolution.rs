@@ -479,53 +479,74 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     if let Some(kind) = asked_upscaler() {
         asked.push((&PICKER, picker_code(kind), format!("returns {kind}")));
     }
-    if let Some((w, h)) = asked_ui_plane() {
-        // The pool check must not stop a pool left larger than the title's.
-        if !asked.iter().any(|(site, ..)| site.at == POOL_CHECK.at) {
-            asked.push((
-                &POOL_CHECK,
-                pool_check_code(),
-                format!("interface plane {w}x{h}"),
-            ));
-        }
+    if let Some(plane) = asked_ui_plane() {
         let output = asked_output().unwrap_or((3840, 2160));
-        let pool = pool_size(output, (w, h));
-        asked.push((
-            &POOL_SIZE,
-            pool_size_code(pool),
-            format!("{} MiB", pool >> 20),
-        ));
-        // SAFETY: the defaults' site is checked byte for byte before it is
-        // written; the page is ours and outlives the title.
-        let found = unsafe { matches(base, size, &DEFAULTS) };
-        match (found, code_page(&defaults_stub(w, h))) {
-            (Patched::Done, Some(stub)) => asked.push((
-                &DEFAULTS,
-                defaults_code(stub),
-                format!("interface plane {w}x{h}"),
-            )),
-            (found, stub) => tracing::warn!(
-                ?found,
-                stub = stub.is_some(),
-                "resolution: no interface plane, the defaults are not the expected ones"
-            ),
-        }
+        // SAFETY: the caller's promise.
+        unsafe { push_ui_plane(base, size, output, plane, &mut asked) };
     }
     // SAFETY: the caller's promise.
     unsafe { apply(base, size, asked) };
 }
 
-/// Applies the output size alone: with the PC FidelityFX upscaler, whose
-/// own patch takes the picker's and FidelityFX's render scale sites.
+/// With the PC FidelityFX upscaler, whose own patch takes the picker's and
+/// FidelityFX's render scale sites: the output size alone (`None` leaves the
+/// title's own 3840x2160) and the interface plane.
 ///
 /// # Safety
 /// As [`apply_asked`].
 #[cfg(windows)]
-pub unsafe fn apply_output(base: usize, size: usize, output: (u32, u32)) {
+pub unsafe fn apply_output(base: usize, size: usize, output: Option<(u32, u32)>) {
     let mut asked = Asked::new();
-    push_output(&mut asked, output);
+    if let Some(output) = output {
+        push_output(&mut asked, output);
+    }
+    if let Some(plane) = asked_ui_plane() {
+        // SAFETY: the caller's promise.
+        unsafe { push_ui_plane(base, size, output.unwrap_or((3840, 2160)), plane, &mut asked) };
+    }
     // SAFETY: the caller's promise.
     unsafe { apply(base, size, asked) };
+}
+
+/// # Safety
+/// As [`apply_asked`].
+#[cfg(windows)]
+unsafe fn push_ui_plane(
+    base: usize,
+    size: usize,
+    output: (u32, u32),
+    (w, h): (u32, u32),
+    asked: &mut Asked,
+) {
+    // The pool check must not stop a pool left larger than the title's.
+    if !asked.iter().any(|(site, ..)| site.at == POOL_CHECK.at) {
+        asked.push((
+            &POOL_CHECK,
+            pool_check_code(),
+            format!("interface plane {w}x{h}"),
+        ));
+    }
+    let pool = pool_size(output, (w, h));
+    asked.push((
+        &POOL_SIZE,
+        pool_size_code(pool),
+        format!("{} MiB", pool >> 20),
+    ));
+    // SAFETY: the defaults' site is checked byte for byte before it is
+    // written; the page is ours and outlives the title.
+    let found = unsafe { matches(base, size, &DEFAULTS) };
+    match (found, code_page(&defaults_stub(w, h))) {
+        (Patched::Done, Some(stub)) => asked.push((
+            &DEFAULTS,
+            defaults_code(stub),
+            format!("interface plane {w}x{h}"),
+        )),
+        (found, stub) => tracing::warn!(
+            ?found,
+            stub = stub.is_some(),
+            "resolution: no interface plane, the defaults are not the expected ones"
+        ),
+    }
 }
 
 /// Writes each site; a line each in the log and on standard output.
