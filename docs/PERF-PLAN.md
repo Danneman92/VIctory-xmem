@@ -285,8 +285,26 @@ Why: steps 11 to 14 say a frame is about 12,000 small pieces of work that the ca
 - [x] Me: `VICTORY_BATCH_FINAL=1` (deep dive, indirect option 2). A clamp batch ends only at a title barrier that names indirect arguments final, not at every barrier after a storing shader. Fewer clamp passes, each with its own wait.
 - [x] Me: `VICTORY_DSTORAGE_WORKERS=16` (issue 3703 notes). More reading threads for streaming. Aimed at late textures, not at frame rate.
 - [x] Me: the frame lines `indirect executions per frame` and `clamp batches per frame` are printed in the normal build too, with the switches on or off.
-- [ ] You: one run with all three on, same area, with the status sampler.
-- [ ] Me: read how many draws joined and why the others did not, how many batches were kept, and frame time by draws.
+- [x] You: one run with all three on, same area, with the status sampler.
+- [x] Me: read the counters, frame time by draws and the status registers.
+
+Result: no gain. Nothing joins in this title.
+
+| Per frame, mid-session | |
+|---|---|
+| Indirect executions | 7,516 |
+| Could join the one before, and joined | 0 and 0 |
+| After the title changed their binding (a table, view or buffer, not only root constants) | 4,458 |
+| Of another kind or pipeline than the one before | 1,710 |
+| Kept alone (dispatches and the like) | 961 |
+| After another title call | 314 |
+| After a change of root constants only | 11 |
+| Clamp batches opened (a pass each); before this step about 174 | 116 |
+| Batches kept across a barrier that named no arguments final | 170 |
+
+- Joining is settled for this title: between two executions the title changes a table, a view or a buffer almost every time. The larger version that carries root constants per record would reach 11 executions a frame. Not worth building. The switch is off again; the code can go.
+- `VICTORY_BATCH_FINAL` did what it was meant to: a third fewer clamp passes. The share of time held at a drain did not move (33.9 %; 33.8 to 35.6 % before), nor did the end-of-pipe stalls (12.3 %).
+- Frame time at 8,000 draws was 36.6 ms (fit over the run). The two runs before the Mesa rebuild gave 33.8 ms each; the step 14 run, the first on the rebuilt driver, 35.4 ms. So both runs on the rebuilt driver are 2 to 3 ms slower than the two before it, with different switches on. That can be the area or the night's spread, or the driver build or something else both runs share. A run on this build with every test switch off tells which, and is the next thing to do before any more changes are judged against the old baselines.
 
 Not in this run, with the in-play numbers (mid-session lines; a first reading used lines from the menu at the end of a log and was wrong):
 
