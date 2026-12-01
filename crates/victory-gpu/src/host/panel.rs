@@ -1,9 +1,9 @@
 //! Live translucent rounded-corner TrueType statistics HUD (`VICTORY_PANEL=1` or
-//! `VICTORY_PANEL=compact`).
+//! `VICTORY_PANEL=compact` or `fps`).
 //!
 //! Hotkeys (only while the game window has focus):
 //! - `F3` (tap): hide / show.
-//! - `Shift+F3`: toggle compact mode.
+//! - `Shift+F3`: next mode: full, compact, fps (just the frame rate).
 //! - `F3` held + arrow key: move to the corner in that direction (no wrap-around).
 //! - `F3` held + `+`/`=` or `-` (main row or keypad): one size step up or down
 //!   (one pixel of character width: about 7-12 %, the same on both axes).
@@ -56,6 +56,9 @@ const MODE_FULL: u8 = 1;
 const MODE_COMPACT: u8 = 2;
 /// The settings menu (`VICTORY_MENU=1`, `F1`): drawn instead of the panel.
 const MODE_MENU: u8 = 3;
+/// Just the frame rate.
+const MODE_FPS: u8 = 4;
+const FPS_SIZE: (u32, u32) = (150, 30);
 /// Width in units, and the most setting rows shown at once (more scroll).
 const MENU_WIDE: u32 = 660;
 const MENU_ROWS: usize = 22;
@@ -150,8 +153,27 @@ fn initial_mode() -> u8 {
         .map(str::trim)
     {
         Some("compact") | Some("2") => MODE_COMPACT,
+        Some("fps") => MODE_FPS,
         Some("0") | Some("off") | Some("false") => MODE_HIDDEN,
         _ => MODE_FULL,
+    }
+}
+
+/// The mode a `VICTORY_PANEL` value names (`full` for anything else).
+fn mode_named(value: &str) -> u8 {
+    match value.trim() {
+        "compact" | "2" => MODE_COMPACT,
+        "fps" => MODE_FPS,
+        "0" | "off" | "false" => MODE_HIDDEN,
+        _ => MODE_FULL,
+    }
+}
+
+/// Sets the panel's mode now: what the menu's `VICTORY_PANEL` row chose.
+fn set_mode(mode: u8) {
+    mode_cell().store(mode, Ordering::Relaxed);
+    if mode != MODE_HIDDEN {
+        last_visible_cell().store(mode, Ordering::Relaxed);
     }
 }
 
@@ -195,10 +217,9 @@ fn last_visible_cell() -> &'static AtomicU8 {
     static LAST: OnceLock<AtomicU8> = OnceLock::new();
     LAST.get_or_init(|| {
         let init = initial_mode();
-        AtomicU8::new(if init == MODE_COMPACT {
-            MODE_COMPACT
-        } else {
-            MODE_FULL
+        AtomicU8::new(match init {
+            MODE_COMPACT | MODE_FPS => init,
+            _ => MODE_FULL,
         })
     })
 }
@@ -336,6 +357,9 @@ impl MenuKeys {
                 _ => edited = false,
             }
             if edited && pressed & 0b1100 == 0 {
+                if m.settings[m.selected].name == "VICTORY_PANEL" {
+                    set_mode(mode_named(m.effective(m.selected).0));
+                }
                 if let Some(path) = menu_file() {
                     if let Err(e) = m.save(&path) {
                         tracing::warn!(error = %e, "menu: settings not saved");
@@ -375,10 +399,10 @@ impl Hotkeys {
         if f3 && !self.f3 {
             self.chorded = false;
             if key_down(VK_SHIFT) {
-                let next = if mode_cell().load(Ordering::Relaxed) == MODE_COMPACT {
-                    MODE_FULL
-                } else {
-                    MODE_COMPACT
+                let next = match mode_cell().load(Ordering::Relaxed) {
+                    MODE_FULL => MODE_COMPACT,
+                    MODE_COMPACT => MODE_FPS,
+                    _ => MODE_FULL,
                 };
                 mode_cell().store(next, Ordering::Relaxed);
                 last_visible_cell().store(next, Ordering::Relaxed);
@@ -1060,6 +1084,11 @@ impl GdiSurface {
             COL_BG,
         );
 
+        if mode == MODE_FPS {
+            let head = format!("{:5.1} FPS", s.fps);
+            self.text(self.font_head, 9, 6, self.wide - 18, &head, fps_col(s.fps));
+            return;
+        }
         let head = format!("{:5.1} FPS  {:5.1} ms", s.fps, s.ms);
         self.text(self.font_head, 9, 6, HEAD_W, &head, fps_col(s.fps));
         // The size the title renders at, the output size, and what scales it;
@@ -1592,6 +1621,7 @@ impl GpuHud {
     fn new(host: &Host, format: DXGI_FORMAT, mode: u8, advance: i32) -> Option<Self> {
         let (wide, tall) = match mode {
             MODE_COMPACT => COMPACT_SIZE,
+            MODE_FPS => FPS_SIZE,
             MODE_MENU => menu_size(
                 MENU.lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -2236,6 +2266,7 @@ mod tests {
                 for (mode, (wide, tall), mode_name) in [
                     (MODE_FULL, FULL_SIZE, "full"),
                     (MODE_COMPACT, COMPACT_SIZE, "compact"),
+                    (MODE_FPS, FPS_SIZE, "fps"),
                 ] {
                     for stress in [false, true] {
                         let surf = GdiSurface::new(wide, tall, advance).unwrap();
