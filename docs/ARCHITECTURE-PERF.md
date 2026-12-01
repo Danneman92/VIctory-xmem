@@ -2,6 +2,19 @@
 
 Status: final, 2026-12-01, branch `perf`. Written at the end of the measurement session recorded in `docs/PERF-PLAN.md` (steps 1 to 16), then revised after six reviews of the draft (issue 1 of the fork). The merged findings, three independent verdicts on each and the tally are in `docs/reviews/issue-1/`; a finding was worked in when at least two of three verdicts found it true. When it was written nothing in it was built. Built since, the same day: the instrument of section 5 step 2, option A's counters, option G's count and switch, and the floor test with option B's variants; section 8 lists them, and section 6 has the floor's numbers. Where a statement is an inference and not a measurement, it says so.
 
+## Goals (the user's, 2026-12-01 evening)
+
+The core goals, in this order of attention and all three at once:
+
+1. Stable fps: frame times close together, run after run.
+2. More fps: the mean frame shorter.
+3. Less hitching: no long frames and no windows where the card waits for work.
+
+How the work goes from here:
+- Only frames and what makes them are looked at: frame times, their spread, hitches, and what the CPU and the card do around them.
+- No A/B runs with switches. A change is built completely and on by default, checked offline, and then shown in one run of the route.
+- Visual faults, the texture flicker of the set's runs among them (section 9), are left for later. The diagnostics built so far are enough to single them out then.
+
 ## 1. Where we are
 
 The target: a steady 30 fps in the busy area, a frame of 33.3 ms at 9,000 to 10,000 draws. Normal play is capped at 30 (`run.conf`), and builds of this port are compared at a stable 30 fps on the Series X profile with frame generation off (buildwatch.online). Normal play on this machine (RX 7900 XT, FSR quality at 1440p, ray tracing off, 7,500 to 10,000 draws a frame) is about 27 fps: 35 to 40 ms a frame, and 41 to 43 ms in the worst tenth of frames (steps 2 and 6). So the mean needs 2 to 7 ms a frame and the worst frames 8 to 10.
@@ -415,4 +428,4 @@ The runs of the set of section 8 (release build, everything on, the test spot an
 - The title sent 68 to 71 submissions a frame in the first run and about 49 in the second, against 38 to 48 in every run before. Why is not known.
 - No pipeline was made in play in either run, so making them again cannot explain the difference between the two. The two runs of the same code differ by about 5 ms at 9,000 draws: one run decides nothing.
 - In the first run's slowest windows the card was busy 64 to 89 % of the time, against 99 to 100 % in its fastest: the card waited for work there.
-- The user saw much more texture flicker in the second run. Suspects, in order: the records copy (a slot changed without a mark is read stale until the audit reaches it, `PERF-PLAN.md` step 6), one call per submission (the driver moves textures into their first layout at the start of the call), `nosam` off (the run without it flickered less). Short checks at the spot with one switch off each are next.
+- The user saw much more texture flicker in the second run. Suspects: the records copy (a slot changed without a mark is read stale until the audit reaches it, `PERF-PLAN.md` step 6), one call per submission (the driver moves textures into their first layout at the start of the call), `nosam` off (the run without it flickered less). By the user's decision it is left for later (see Goals).
