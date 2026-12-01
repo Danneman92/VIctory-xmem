@@ -322,7 +322,7 @@ Why: fifteen steps ruled out everything around the frame's pieces. What is left 
 
 - [x] Me: the diagnostics build prints one more line per report: every stamped pipeline with its time a frame, its dispatches a frame, microseconds each, the shortest single dispatch, and the thread groups it asks for where the title gives them directly.
 - [x] You: one run of the diagnostics build, about two minutes of play in the usual area.
-- [x] Me: read the list into `docs/DRAFT-ARCHITECTURE-PERF.md` section 6, and ran the floor test `indirect::tests::batch_costs` on the card.
+- [x] Me: read the list into `docs/ARCHITECTURE-PERF.md` section 6 (then the draft), and ran the floor test `indirect::tests::batch_costs` on the card.
 
 Result, in short (the tables are in the draft):
 
@@ -332,7 +332,13 @@ Result, in short (the tables are in the draft):
 
 How to read it: an interval is counted from the end of the work ahead of the first stamp to the end of the dispatch's own (`host/rtstamps.rs`). A dispatch that ran beside the one before it and finished no later shows an interval near zero; one that ran alone behind a barrier shows its whole latency. So a shortest near zero says the pipeline is sometimes overlapped, nothing about its shader, and its mean mixes both cases. Only pipelines whose shortest is clearly above zero can be read as "shortest close to mean, so the cost is the shader's". Different sizes spread the intervals too (the thread groups column), and pipelines whose groups the card reads from a record show no group count.
 
-The options after that, with what each would take, are in `docs/DRAFT-ARCHITECTURE-PERF.md`.
+Corrected by the review of the draft (`docs/ARCHITECTURE-PERF.md` section 6, `docs/reviews/issue-1/`): three statements of this step do not hold as written.
+
+- A near-zero interval is not a dispatch that ran beside the title's dispatch before it. `rtstamps` resolves every pair at once, and that resolve waits for the end of the pipe, so no two stamped title dispatches overlapped in this run. A near-zero interval is a dispatch that was done no later than the resolve's own copy dispatch ahead of it, or an empty one.
+- "About 3 with a second dispatch and a barrier in front" is two dispatches, two changes of pipeline and two barrier calls. A title wait has one barrier and no clamp dispatch.
+- "The first measured gap" is an inferred one. The title's side was timed with a wait after every dispatch and with `nosam`, the floor's side with neither, and the share of waits among the small dispatches is assumed. The figure is a ceiling for what cheaper pieces can gain, not calibrated in either direction.
+
+The options after that, with what each would take, are in `docs/ARCHITECTURE-PERF.md`.
 
 ## Later
 

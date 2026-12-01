@@ -1,0 +1,249 @@
+# What is left for frame rate, and what each option would take
+
+Status: final, 2026-12-01, branch `perf`. Written at the end of the measurement session recorded in `docs/PERF-PLAN.md` (steps 1 to 16), then revised after six reviews of the draft (issue 1 of the fork). The merged findings, three independent verdicts on each and the tally are in `docs/reviews/issue-1/`; a finding was worked in when at least two of three verdicts found it true. Nothing in this document is built. Where a statement is an inference and not a measurement, it says so.
+
+## 1. Where we are
+
+The target: a steady 30 fps in the busy area, a frame of 33.3 ms at 9,000 to 10,000 draws. Normal play is capped at 30 (`run.conf`), and builds of this port are compared at a stable 30 fps on the Series X profile with frame generation off (buildwatch.online). Normal play on this machine (RX 7900 XT, FSR quality at 1440p, ray tracing off, 7,500 to 10,000 draws a frame) is about 27 fps: 35 to 40 ms a frame, and 41 to 43 ms in the worst tenth of frames (steps 2 and 6). So the mean needs 2 to 7 ms a frame and the worst frames 8 to 10.
+
+What the card's time goes to, from the stamped diagnostics run of step 11 (every dispatch timed and one in 32 draws; 9,400 draws a frame; 18 fps, because the stamps add waits):
+
+| Work in one frame | Count | Time when run alone | Each |
+|---|---|---|---|
+| Title compute dispatches | 2,860 | 18.9 ms | 6.6 microseconds |
+| Title mesh draws | 8,150 | 15.4 ms | 1.9 microseconds |
+| Title ordinary draws | 1,350 | 3.9 ms | 2.9 microseconds |
+| FSR | 1 | 1.25 ms | |
+
+- The sum of these times is about 38 ms, and a normal frame at the same draw count is about 37 ms. That fits a card that runs these roughly 12,000 pieces one after another, and does not prove it: the two numbers are from different runs, and every time in the table was taken with a wait behind it (section 6).
+- What shows it directly is step 12, sampled in normal play. The card's command processor is held at a barrier's drain in a third of all samples (35.6 %, about 11 ms of a 32 ms frame), and at an end-of-pipe event in another 12 %. A shader stage is busy in 80 % of samples. Board power is 57 %. So something runs almost all the time, little of the card at once, and for a third of the frame nothing new may start.
+- Render resolution barely changes the frame rate. Draws per frame do: about 31 to 37 fps at 5,000 draws, about 25 at 9,000.
+
+Tried, one run each, and not shown to gain. The rows are not equally firm:
+
+| Idea | Step | What the run showed | How firm |
+|---|---|---|---|
+| Where title memory lives (page moves, a VRAM copy of the descriptor records) | 2, 6 | fps higher by 2 to 7 % in each of the four draw bands compared, 0.7 to 2.6 ms a frame, which one run cannot tell from noise | Bounded, not ruled out. Not run: the committed heaps (step 9), and the driver's own buffers, which `nosam` keeps in system memory (section 6). Decided by option B's memory variants, not by more game runs |
+| Waiting only for stages that wrote something | 13 | The case it was built for happens 1.5 times a frame; the share of time held at a drain did not move | Firm for tracking by stage. Tracking by resource has not been tried |
+| The barrier's own cache flush | 11 | 0.76 ms a frame for all barriers | Measured |
+| The cold cache a barrier leaves | 14 | The L2 stayed warm across 95 % of the barriers; frame 35.4 ms at 8,000 draws against 33.8 before | Open until the control run: this was the first run on the rebuilt driver, which is 2 to 3 ms slower for a reason not yet known |
+| Fewer clamp passes (116 instead of 174) | 15 | Share of time held at a drain unchanged; frame 36.6 ms at 8,000 draws | Open until the control run, for the same reason; three switches were on in that one run |
+| Joining consecutive indirect draws | 15 | 0 of 7,516 can join | Settled: a count, not a frame time |
+
+What the compute time is made of, from the step 11 log: no single pipeline matters. The largest one takes 0.86 ms of the 18.8. The six to eight that the log names per report add up to about 4 ms. The rest, about 2,300 dispatches and 15 ms, sits in pipelines that each take less than the twelfth entry of the list, about 0.45 ms. That means at least 30 more pipelines, none above 2.5 % of the compute time [inference from the list's cut-off]. A dispatch costs between 2 and 40 microseconds depending on the pipeline. The cheapest frequent one costs 2.0 microseconds, 424 times a frame.
+
+The diagnostics run of step 16 (a later run than the table above) lists every pipeline with its count, its time, its shortest single dispatch and, where the title gives them directly, its thread groups. Section 6 has those numbers.
+
+## 2. What an option has to change
+
+The frame is a sum of small pieces in a row. Three things can make that sum smaller:
+
+1. Fewer pieces in the row: run some of them beside the others.
+2. Cheaper pieces: less time for each dispatch or draw.
+3. Fewer pieces at all: ask the title for less.
+
+Everything tried so far worked on what lies between the pieces (waits, flushes, clamps, caches). What was measured there gave nothing. It is not used up: the plan and the deep dive still list items there that are not built or not measured, and section 4 names them. Each is estimated at 2 ms or less. That was little against a search for 10 ms and is not little against a target of 2 to 7 [inference].
+
+## 3. Options
+
+### A. Run the title's compute beside its drawing (a second queue)
+
+What the title does itself: it creates a compute queue of its own (`{COMPUTE, pipe 1}`, `crates/victory-gpu/src/queue.rs`) and orders it against its graphics queue with fence waits (its compute queue waits for the depth the graphics queue draws). The host has one direct queue and puts the lists of every title queue on it in one line (`host.rs`, `queue/behind.rs`). So compute that the title meant to run beside its drawing runs in the row here. How much of the 2,650 dispatches a frame arrives on that queue has not been counted.
+
+What, in two forms:
+
+1. Give the title's own compute queue a host compute queue, with the title's fence waits as the hand-overs. What may run beside what is then the title's own decision.
+2. Send stretches of the graphics queue's compute dispatches to a second queue, so the card works on them while the graphics queue draws.
+
+What we know: nearly every title barrier follows a dispatch (step 13), so the compute steps depend on each other in chains. What we do not know is how the chains and the draws interleave: whether compute comes in a few long stretches that later draws depend on only at their end, or in thousands of short ones between draws.
+
+Gain: at most the overlap of 19 ms of compute with 19 ms of drawing, so a frame of about 20 ms in the ideal case. The real figure depends on the dependencies and could be near zero.
+
+Hard parts:
+- A hand-over between queues costs a kernel round trip (tens to hundreds of microseconds), so it only pays for long stretches.
+- Every resource a stretch touches must be safe to use from two queues at once. Title memory read in place and the clamp's scratch buffers are in that set.
+- An order mistake means a draw reads arguments before they are written. The clamp bounds the values, but the clamp pass itself has to be ordered too. This is the kind of mistake that hung the card before, so it needs a verify mode from the first day.
+
+Effort: weeks. Risk: high.
+
+First step, no risk: counters in the diagnostics build, read in one run.
+
+- Lists and dispatches per title queue: how much work is on the title's own compute queue. This decides form 1.
+- Compute-only stretches per list, weighted by their time and not by their count: the share of the compute time that sits in stretches of N dispatches or more.
+- How each stretch ends: at a barrier that names indirect arguments final (`Asked::finals` in `waits.rs`), at another waiting barrier, or at none.
+- Dependence, by a stated proxy. The host reads only the scope of a title barrier and no resource (`Asked::of` in `waits.rs`), so it cannot tell which draw reads what a dispatch wrote. The proxy: a draw depends on the stretch before it when a waiting barrier that names compute lies between them. That counts too much dependence, so it shows less room for overlap than there is. Reading the resources out of the title's barriers is the exact form, for barriers that name one, and is the next step if the proxy leaves the question open.
+
+What the counters decide. If little of the compute time sits in long stretches, form 2 is dead. A median of stretch lengths does not show that: a thousand stretches of one dispatch and five of three hundred have a median of one and most of the work in the long ones. Long stretches are needed and do not decide it either: a long stretch whose result the very next draw reads gives no overlap.
+
+### B. Make every piece cheaper
+
+Because no pipeline stands out, a fix has to be something every translated dispatch or draw has in common:
+
+- What the translator adds to each shader: the indirection through descriptor records, bounds checks, the way title memory is addressed.
+- What each dispatch and draw sets before it runs: a block of root constants per stage on every draw, not compared with the last values; root views set again on every draw; and in the driver a copy of the push data into an upload buffer whose address the shader then has to load.
+- The floor of the stack itself: what a trivial dispatch followed by a barrier costs through vkd3d-proton and RADV on this card.
+
+Gain: section 6 has the first numbers. The title's small dispatches cost far more than a trivial dispatch on this stack: by the mix used there, about 10 ms of the 18 ms of compute a frame lies above that floor [inference; not calibrated, section 6 names what it rests on]. Whatever the gap turns out to be, it is a ceiling on what this option can gain and not the gain: part of what lies above the floor is the title's own work, which no fix here removes. Mesh draws have not been measured this way yet.
+
+First steps, none needs the game:
+1. Done: the floor on the card (section 6).
+2. Make the two sides comparable. The title was timed with a resolve and its wait after every dispatch, the floor without. Run the floor test through `rtstamps` as the game is stamped, then with the resolve put off to the end of the list. And change `rtstamps` to resolve once per list at close, as `host/tiles.rs` does (deep dive, section 5, solution 2), so that the next diagnostics run times the title the way the floor is timed.
+3. Find what lifts a dispatch from the floor to the title's 5 to 8 microseconds, with variants of the same test, one change at a time. Every variant runs with the card's clocks held up: the keep-awake thread of `host/awake.rs` beside it (its own small load is then part of what is measured) or warm-up rounds before the timed ones, and the clock is recorded with the result. The variants:
+   - a direct `Dispatch(1, 1, 1)` in place of the indirect one: the floor is all indirect, and most of the title's small dispatches are direct (134 of the 976 listed ones a frame take their size from a record);
+   - a barrier alone between two dispatches, with no clamp dispatch, in the kinds the title sends and on a list with precise barriers as in the game. No row of the floor test has this: its barriers are legacy ones and come with a clamp;
+   - another pipeline for every dispatch;
+   - root constants and tables set before every dispatch as `State::bind` does, in front of a shader that reads them. RADV passes the constants a shader reads to it in registers, as many as it has free and 32 at most, and uploads the block only for a shader that reads more than that or reads at a computed place (`radv_shader_info.c`, `radv_shader_args.c`). A shader that ignores its constants, or reads a few, uploads nothing and loads nothing, and the variant would clear a cost it never met. So the shader reads all it is given, at the sizes translated pipelines really get, with one case past the register limit, and the variant runs with `nosam` too, which puts that upload in system memory as in the game;
+   - a shader that loads from memory the CPU shares, against card memory;
+   - loads that depend on each other, built like the translator's own chain: the record, then a row of the records' table (`record_range` in `crates/victory-shader/src/emit/lower.rs`) or two probes of the places table (`record_slot`), then the data;
+   - last, all of them together in the title's mix. If the single costs do not add up to the combined one, or the combined one not to the title's, something is still missing.
+4. The same test for small indirect mesh draws.
+5. From the run's list, read three pipelines of the small frequent kind in translated form next to the title's original: loads from memory per thread and what depends on what. Then run two or three of them as translated in the harness, with made-up records. That times the real shader alone and not a stand-in. Section 6 says where to pick them: most of the gap is in about 120 listed small pipelines.
+6. Then fix what the variants point at: skip state that did not change, or change how translated shaders reach their data.
+
+Effort: days per finding. Risk: low to medium, and of the visual kind.
+
+### C. A native Vulkan backend
+
+VKtory does this. It owns barriers, render passes and indirect draws directly. But its own capture of this title on an RDNA4 card shows the same picture as ours: long chains of small mesh draws running one at a time with almost no waves in flight. So a different backend alone does not remove the row of pieces. It is a different project, measured in months. Not proposed. Worth watching.
+
+### D. Ask the title for less
+
+Frame rate follows draws per frame. A setting that lowers how much the title draws or computes is the cheapest gain there is.
+
+One such setting exists outside the title's menu: the console profile. `run.sh` starts the title as Series X; `CONSOLE=series-s` starts it as Series S (README). What that does to draws and frame rate on this card has not been measured. It is one run, read by the `draws` figure of the frame line, after the control run. Builds are compared on the Series X profile, so a gain from Series S makes play better and does not count in that comparison.
+
+Still to check: whether the title's own menu has a setting of this kind (a performance mode, a detail distance).
+
+### E. Frame generation
+
+`run.sh` turns the frame generation layer off (`DISABLE_LSFGVK=1`) and clears the FSR frame generation variables. Shown frames could double at the cost of latency and artifacts, with no change to how the title's frame is made. Why it is off is not recorded: the lines came with upstream commit `2773fdf` (2026-11-29, "some offline mining"), together with `nosam`, with no comment beside them and no word about them in the commit message, and nothing else in the repository or in upstream's issues mentions them. Only that commit's author can say why. To check here: whether the layer works with this presentation path. One test run.
+
+### F. Stop here for frame rate, fix what is seen
+
+Every run tonight showed late textures, flicker and odd shadows, all older than this session.
+
+One lead from the logs is the frame line's `dropped` figure, 145 to 215 draws a frame. It counts what the host does not record at all, on the CPU: a draw or dispatch whose pipeline is skipped or has no host form, a stage of the ray-tracing builder while that is off (as in every test run here), or one that could not be bound (`draw.rs`). Which of these make up the figure has not been split. It does not count what option G is about: the deep dive (section 1.3) linked the two, and that link is wrong.
+
+### G. The clamp's rule for mesh records
+
+The batch clamp sets y and z of a mesh record to `min(v, 1)` (`crates/victory-gpu/src/indirect/batch.rs`). A record of the form `[x, 0, 0]` then runs no thread group and draws nothing. The console's mesh dispatch is one-dimensional and the title leaves y and z at 0: VKtory's clamp shader documents `[1593, 0, 0]` as a filled record, and that the mangrove bank, the sea of the boat intro and their shadows were never drawn until it ran such records as (x, 1, 1) (its port of a VIctory-NVIDIA change). This tree still has the old rule.
+
+Such a record is not in any counter. It is bound, clamped and executed, and draws nothing.
+
+This is correctness, but it is here and not under F for two reasons. It is hours of work, not days: a count of the mesh records the clamp zeroes, then the changed rule behind a switch. And it changes the frame that every other option is measured on: with the missing geometry drawn the frame has more to do and will be longer, not shorter. So it should be in before the mesh draws are measured in the game, and frame times before and after it are not comparable.
+
+## 4. How the options compare
+
+| Option | Possible gain | Effort | Risk | Decided by |
+|---|---|---|---|---|
+| A. Second queue | 0 to 17 ms a frame | Weeks | High, hangs | Form 1: how much work the title's own compute queue carries. Form 2: the share of compute time in long stretches and what reads their results. Stretch length alone does not decide |
+| B. Cheaper pieces | A ceiling of about 10 ms a frame in compute [inference, not calibrated]; the gain is some part of it. Mesh draws not measured | Days per finding | Low to medium | The variants of the floor test, after the two sides are made comparable |
+| C. Native backend | Unknown, not the row itself | Months | High | Not proposed |
+| D. Title settings | Whatever fewer draws give | One run for the console profile; an hour for the menu | None | The `draws` figure with `CONSOLE=series-s`; looking in the menu |
+| E. Frame generation | Shown frames, not real ones | One run to try | Low | One test run. Why it is off is not recorded |
+| F. Correctness | No frame rate | Days | Low | Your priority |
+| G. Clamp rule for mesh records | None: a fuller frame costs more | Hours | Low | The count of zeroed records |
+
+Open between the pieces. None of these is built or measured here; the estimates are the plan's and the deep dive's own:
+
+| Item | Where it is described | Estimate | State |
+|---|---|---|---|
+| Lighter barriers around our own placed and alias copies | `PERF-PLAN.md` step 8 and step 15; deep dive fix 6 | Unknown. 25 to 32 placed copies a frame, each between two or three of the heaviest barriers; about 84 copies with the alias copies | Not built. The barrier after a copy needs a Mesa change |
+| One submission per flight (about 55 kernel jobs a frame become about 17) | Step 8; deep dive fix 7 | 0.3 to 1.5 ms a frame | Not built. A wrong order at a cut can hang the card |
+| Page-table edits once per frame | Step 7 as the deep dive corrected it; fix 8 | 0.3 to 2 ms a frame | Not built |
+| The committed GPU heaps (2.3 GB) movable | Step 9 | Unknown | Not built |
+| A higher limit of lists in flight (`VICTORY_LATE_MOST`) | Step 15 | Unknown; it lets the sender run ahead and gives the card no more to do | The switch exists; no A/B yet |
+| Skip root constants and views that did not change | Deep dive section 5, solution 6 | On the card unknown and expected small; on the CPU a few ms a frame [inference there]. Another fork ships such a filter (`VICTORY_BIND_FILTER`, PedroRBC/RDNA2-proton-cherrypick) | Not built. Also option B's step 6 |
+| Merge barrier calls with nothing between them | Deep dive section 5, solution 7 | Unknown until counted. ReVIctory measured 0.85 to 1.34 ms in a replayed frame on an RX 9070 XT | Not built. First a counter |
+| More jobs in the graphics ring (`amdgpu.sched_hw_submission=4`) | Deep dive section 5, solution 8 | At most the 3.9 ms a frame the host sees with nothing queued | A boot parameter, not tried |
+| Context rolls | Step 12 | The engine is held by one in 7.5 % of samples | No option targets them. They come from pipeline changes and render pass restarts, not from root constants and views (deep dive, section 5), so they belong with the draws. First count them for one frame with `MESA_VK_TRACE=ctxroll` |
+
+## 5. Proposed order
+
+1. Done: the diagnostics run of step 16 and the floor test are in section 6.
+2. No game needed. First the instrument: `rtstamps` resolves once per list, counts empty dispatches and keeps a small histogram per pipeline (section 6); the floor test stamped both ways. Then option B's variants (first steps 3 and 4), with the card's clocks held up, and with and without `nosam`. This is the lead: the title's small dispatches cost several times a trivial one.
+3. One control run of the normal build with every test switch off. The two runs since the Mesa rebuild were 2 to 3 ms slower at 8,000 draws than the two before it; until that is explained, no new number can be compared with an old one. The run can carry the count of mesh records the clamp zeroes, which changes nothing that is drawn.
+4. Three single runs against that control, in any order: without `nosam`; with `CONSOLE=series-s` (option D); with the clamp's changed rule (option G), which then is the new baseline of the fuller frame.
+5. The next diagnostics run: the resolve once per list, the pipeline list uncut and without the host's own scopes, option A's counters. The gap of section 6 is worked out again from it.
+6. Then choose. B as far as the variants carry. A in its first form if the title's own compute queue carries real work, in its second if compute time sits in long stretches whose results are not read at once. The open items of section 4, which now count against a target of a few ms. Otherwise F. E can be tried at any point; it costs one run.
+
+## 6. Numbers from the diagnostics run of 2026-12-01
+
+Run `local/run/play-20261201-023547.log`, 125 reports of 5 s in play, with `VICTORY_RT_STAMPS=1` and `VICTORY_PASS_SAMPLE=1`. It ran at about 19 fps (53 ms a frame at the median). The sampled totals a frame: compute 18.4 ms in 2,650 dispatches, mesh draws 13.2 ms in 6,377, ordinary draws 3.8 ms in 1,256.
+
+### How the stamps were taken, and what an interval is
+
+- For every title dispatch the list holds: a stamp, the dispatch, a stamp, and at once a resolve of the pair (`rtstamps::after_weighted`). vkd3d-proton turns the resolve into a copy of the query results with the wait bit. RADV then waits for the end of the pipe, invalidates the shaders' vector caches, and does the copy as a small compute dispatch of its own (`radv_query.c`).
+- So in this run no title dispatch ran beside the title dispatch before it. Each was held until the one before was done.
+- What a dispatch can run beside is the copy dispatch of the resolve ahead of it. Nothing waits for that copy, and the next start stamp is written when the copy is done.
+- An interval is therefore counted from the end of that copy, or of a barrier's wait if one is in front, to the end of the dispatch.
+- The sums were taken under a wait per dispatch that a normal frame does not have. Which way that errs is not known: no overlap between title dispatches and cold vector caches make a dispatch look dearer, overlap with the copy makes it look cheaper. The deep dive takes the sums as upper bounds.
+
+How to read a pipeline's shortest dispatch and its mean:
+
+- A shortest near zero is a dispatch that was done no later than the copy ahead of it, or one that had nothing to do. A direct dispatch with a zero in its sizes, or one whose record holds zero groups, is stamped like any other: the shortest takes it, and the thread groups column does not count it. How many dispatches are empty is not known. A shortest near zero does not say the dispatch ran beside the title's dispatch before it.
+- A long interval is a dispatch that outlasted the copy ahead of it. It holds the dispatch's own latency, what vkd3d-proton writes to the card at the dispatch (push data, descriptor state: that comes after the start stamp), and a start on vector caches the resolve had just invalidated. Behind a title barrier the wait is over before the start stamp, so the interval is the whole latency, on those cold caches.
+- So the swing between shortest and mean does not tell "overlapped" from "alone behind a barrier" in the title's own stream, and no cost of a barrier's latency can be read from it.
+
+What checks this: the resolve once per list; and the frame timeline of `VICTORY_CARD_TILES`, which stamps every draw and dispatch without a wait behind each and resolves once per list. Its stamps are end-of-pipe times too, so overlap is still read by comparison, and it has no analysis script yet. The only direct view of overlap is a capture of the card's wave activity, which took the machine down in step 10.
+
+What the next diagnostics build should print, with the resolve once per list: a small histogram per pipeline in place of a shortest and a mean; the count of dispatches with zero groups; for each dispatch whether a waiting barrier came before it; and session totals with no cut and without the host's own scopes.
+
+### The pipelines
+
+The new line lists 96 entries per report: about 91 title pipelines and the host's own `port:` scopes in the other places. Over the run that is 179 different pipelines. The title's pipelines in the list add up to 13.1 ms in 1,016 dispatches a frame. The other 5.4 ms and 1,630 dispatches are in pipelines below the cut, each under about 0.05 ms a frame (the smallest listed one), so there are at least a hundred of those [inference; the cut was mine]. They cost 3.3 microseconds a dispatch on average. Half of the compute time takes 39 pipelines.
+
+Two kinds stand apart among the listed ones:
+
+| Kind | Pipelines | Dispatches a frame | Time a frame | Each |
+|---|---|---|---|---|
+| Large, about once a frame (thousands to 51,360 thread groups) | 61 | 44 | 5.6 ms | 126 microseconds |
+| Small and frequent | 118 | 976 | 7.7 ms | 7.9 microseconds |
+
+- The large ones are steady: for the 27 with a fixed size the mean is 1.18 times the shortest. Against work of this size what the stamps add is small [inference], so this is read as the shader's own work, on a full card. Nothing to gain there short of changing the shaders.
+- The small ones are not. Of the dispatches whose size the title gives directly, 59 % ask for one thread group and 83 % for 64 or fewer. Among the 14 pipelines with a steady size (609 dispatches a frame) the median mean is 6.2 microseconds and the median shortest 1.9; in 10 of the 14 the shortest is under a third of the mean. The most frequent pipeline of all (`e30970f1727063fd`, 424 times a frame, one group) has a mean of 2.0 microseconds and a shortest near zero. That the same work at the same size takes such different times is measured; why, the intervals do not say (above).
+- `512416d975ace48b` is a case with no short ones: 6 groups, never under 9.6 microseconds, 31.7 on average.
+- 26 small pipelines (134 dispatches a frame) take their size from a record; for those the spread decides nothing.
+- Everything that is not one of the 44 large dispatches is taken as small below: 12.8 ms in about 2,600 dispatches. For the 1,630 below the cut that is an assumption. A pipeline that runs a middling dispatch once in several frames can sit there; the average of 3.3 microseconds bounds how much of that there can be.
+- Where the cost is: the 976 listed small dispatches cost 7.9 microseconds each, the 1,630 below the cut 3.3. So most of what lies above the floor is in about 120 listed pipelines.
+
+### The floor of the stack
+
+`indirect::tests::batch_costs` on the card: 2,355 indirect dispatches of one thread group, all of one pipeline whose single thread adds one to a shared word (`InterlockedAdd`). Through a plain D3D12 list with legacy barriers, vkd3d-proton and RADV. Wall time of the whole submission on the CPU, best of six. The test was started through `build.sh`, not `run.sh`, on a card with nothing else to do: each timed burst of 0.5 to 28 ms follows a pause in which the CPU records the next one, there is no warm-up, and nothing holds the clocks up. The clock was not recorded.
+
+| Row | What is recorded for one dispatch | Whole | Each |
+|---|---|---|---|
+| 1 | The dispatch. Once per 48 of them: a batch clamp pass (a barrier and a transition, its bindings, 4 thread groups, a transition), then the worker's root signature, pipeline and view again | 0.48 ms | 0.2 microseconds |
+| 2 | A barrier and a transition; the single clamp's root signature, pipeline, 6 constants and 4 views; its dispatch; a barrier and a transition; the worker's root signature, pipeline and view; the dispatch | 6.77 ms | 2.9 microseconds |
+| 3 | Row 1's batch clamp pass before every dispatch: a barrier and a transition, 7 root views (the job table in memory shared with the CPU), 4 thread groups of 64 threads, a transition; then the worker's root signature, pipeline, view and the dispatch | 28.2 ms | 12 microseconds |
+
+Reading:
+
+- Row 1 is the rate of a stream of equal dispatches with state set once per 48, not the latency of one dispatch.
+- Row 2 is two dispatches, two changes of pipeline and root signature and two barrier calls. Half of it, about 1.45 microseconds, is a rough figure for one dispatch that waits, bindings included [inference: it takes the two halves as equal].
+- The title's small dispatches cost 5 to 8 microseconds each on average. The mix used so far: about one waiting barrier per three dispatches (about 830 waits for about 2,600 small dispatches), so at the floor about 830 times 2.9 plus 1,800 times 0.2 microseconds, 3 ms a frame, against 12.8 ms (18.4 less the 5.6 of the large ones). That puts about 10 ms of compute a frame above the floor [inference].
+- What that figure rests on:
+  - The 830 are the waits of step 13 over the whole frame: about 660 behind compute and 169 behind draws. That they stand one in front of every third small dispatch is an assumption; nothing counts waits by what follows them.
+  - Row 2 is charged for each wait, but a title wait is one barrier and the title's dispatch, with no clamp dispatch and no second barrier call. That makes the floor too high and the gap too small.
+  - The title's side was stamped with a wait after every dispatch, the floor's was not (above).
+  - The two sides ran with different driver settings (`nosam`, below).
+  - The floor's clocks were not controlled. This card idles at a shader clock of 10 to 42 MHz against 2,735 in play (`local/perf`), and the driver lowers the clocks over pauses of a millisecond or two: a captured frame whose lists take 30 ms sent in one go takes 38 to 40 ms with such pauses between its submissions (`host/awake.rs`). So the floor figures are likely too high, by an amount nobody measured, and bursts of different length did not run at the same clock, which matters most when variants are compared with each other.
+  - Row 1's 0.2 microseconds holds when nothing is set between dispatches. The title changes pipeline and bindings before nearly every dispatch (step 15: 4,458 of 7,516 indirect executions follow a binding change, 1,710 a pipeline change), and its shaders load from memory. Which of these makes up the gap is what the variants in option B measure.
+- So the figure is not calibrated, and its errors point both ways. Whatever it is, it is a ceiling for option B: what lies above the floor includes the title's own work.
+- Where it can sit: in what a small step of the title does and the test's trivial one does not. That is what its shader loads and through how many steps (the chain through the descriptor records), and what is set before it. Where the title's memory lives is a small candidate at most: the game was run twice with it changed (steps 2 and 6, 2 to 7 % that one run cannot tell from noise), and reads of title memory by address cost 0.3 ms a frame (step 11). Not tried is where the driver's own buffers live.
+- The floor figures are timed on the CPU over the whole submission, with its sending and the wait for it, so they are upper bounds.
+- Row 3 is a lead and no more. Against row 2 it changes the clamp's shader, its bindings, the group count, the barriers and the table's memory at once. And its pass is heavier than the same pass in the game, which runs about 1.4 thread groups a pass on a list with precise barriers and no wait in front (this run: about 160 passes and 220 groups a frame).
+
+The driver setting. `run.sh` adds `nosam` to `RADV_PERFTEST` for every game run (it came with upstream commit `2773fdf`, with no reason given). With it RADV puts its command buffers, and the upload buffer that holds push data, in system memory and not in VRAM (`radv_amdgpu_cs_domain`). A shader that reads push data beyond its inline registers then loads it from there. The floor test ran without `nosam`. So one game run without it, and the floor variants with it, are cheap A/Bs. The deep dive's sentence that the upload buffer is in VRAM on this machine holds only without `nosam` and is corrected there.
+
+## 7. Open questions
+
+- With the resolve once per list: is the shortest dispatch of each pipeline close to its mean? If yes, the cost is the shader's own. If not, is it because its dispatches differ in size (the thread groups column), or does the same work take longer some of the time? Only the second would change option B. Pipelines dispatched from a record have no group count and stay undecided.
+- How many dispatches are empty?
+- How many thread groups does a typical dispatch ask for? A handful means each dispatch is one or two waves and its time is latency, not throughput.
+- How much of the title's compute arrives on its own compute queue?
+- Do the 961 executions the joining kept alone and the 2,860 dispatches come in stretches, and how much of the compute time is in the long ones?
+- What does `nosam` cost in the game?
+- How many mesh records does the clamp zero a frame, and what does the frame cost with them drawn?
+- Did the rebuilt Mesa driver or its remade pipelines cost 2 to 3 ms, or was it the area?
+- Why did upstream turn frame generation off? The history does not say (commit `2773fdf`); only its author can.
