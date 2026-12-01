@@ -55,7 +55,11 @@ source_of() {
       git -C "$dir" remote add origin "$url"
   fi
   if [ "$(cat "$dir/.git/um-stamp" 2>/dev/null)" = "$stamp" ]; then return; fi
-  if [ -f "$dir/.git/um-patch" ] && [ "$(patched "$dir" | sha256sum)" != "$(sha256sum < "$dir/.git/um-patch")" ]; then
+  local saved_patch
+  if [ -f "$dir/.git/um-patch" ]; then saved_patch=$(sha256sum < "$dir/.git/um-patch"); fi
+  if [ -f "$dir/.git/um-patch" ] &&
+     [ "$(patched "$dir" | sha256sum)" != "$saved_patch" ] &&
+     [ "$(patched "$dir" --abbrev=7 | sha256sum)" != "$saved_patch" ]; then
     echo "deps/$name has changes the patch does not: keep them with tools/patch.sh $name"
     exit 1
   fi
