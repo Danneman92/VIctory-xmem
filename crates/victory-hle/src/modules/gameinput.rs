@@ -502,6 +502,22 @@ fn one_pad() -> bool {
     parse_one_pad(std::env::var_os("VICTORY_ONE_PAD").as_deref())
 }
 
+/// `pad` with the sticks and triggers the keys hold (`keyboard_events::held_axes`):
+/// each the one further from rest, the mouse's or the keys'.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn with_held_axes(pad: PadState, [lx, ly, rx, ry, lt, rt]: [f32; 6]) -> PadState {
+    let further = |a: f32, b: f32| if b.abs() > a.abs() { b } else { a };
+    PadState {
+        left_x: further(pad.left_x, lx),
+        left_y: further(pad.left_y, ly),
+        right_x: further(pad.right_x, rx),
+        right_y: further(pad.right_y, ry),
+        left_trigger: pad.left_trigger.max(lt),
+        right_trigger: pad.right_trigger.max(rt),
+        ..pad
+    }
+}
+
 /// The d-pad of the arrow keys that are down (in play, with
 /// `keyboard_events::arrows_are_dpad`).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1013,7 +1029,7 @@ impl State {
                     pad.buttons |= arrows_dpad(&keys);
                 }
             }
-            pad
+            with_held_axes(pad, victory_loader::keyboard_events::held_axes())
         } else if mouse::enabled() {
             self.steer.smooth(mouse::read(&keys), now, key_steer_ms())
         } else {
@@ -2448,6 +2464,32 @@ mod tests {
         release(r);
         // A keyboard reading is no gamepad reading.
         assert_eq!(current(hub, GAMEPAD_KIND, KEYBOARD), Err(READING_NOT_FOUND));
+    }
+
+    /// The keys' axes go into the stand-in's reading where they are further
+    /// from rest than the mouse's; its buttons stay as they were.
+    #[test]
+    fn held_axes_join_the_stand_in() {
+        let mouse = PadState {
+            buttons: A,
+            right_x: 0.4,
+            left_trigger: 0.2,
+            ..Default::default()
+        };
+        let pad = with_held_axes(mouse, [1.0, -0.5, 0.1, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            pad,
+            PadState {
+                buttons: A,
+                left_x: 1.0,
+                left_y: -0.5,
+                right_x: 0.4,
+                right_y: 0.0,
+                left_trigger: 0.2,
+                right_trigger: 1.0,
+            }
+        );
+        assert_eq!(with_held_axes(mouse, [0.0; 6]), mouse);
     }
 
     /// The arrow keys down press the d-pad's buttons, nothing else does.

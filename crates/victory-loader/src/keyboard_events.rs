@@ -651,6 +651,50 @@ fn press_again(base: usize, veh: bool) {
     }
 }
 
+/// The sticks and triggers the keys hold now, as the stand-in pad's reading
+/// has them: `[left x, left y, right x, right y, left trigger, right trigger]`,
+/// up being +y there where the title's sources have it -1, steering as its
+/// ramp has it, walking scaled as its sources are.
+///
+/// The keys reach the title as events of the pad's sources; its reading
+/// stayed at rest meanwhile while the keyboard's held the keys. The title then
+/// took the keyboard for the device in use: in the first mission's boat,
+/// steering with A or D, it turned walking off and only its cursor's accept on
+/// (`INPUT_CURSOR_ACCEPT`) 80-170 ms after the key went down, for as long as a
+/// key was held, and showed its controller-disconnected screen; each key
+/// event brought the pad back for 100 ms (session play-1201-2248: 77 times
+/// in ten minutes). With what the keys hold in the reading too, the pad is in
+/// use while they are. Axes only: a value given twice is the same value, a
+/// button pressed twice is two presses.
+pub fn held_axes() -> [f32; 6] {
+    let held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+    if held.is_empty() {
+        return [0.0; 6];
+    }
+    let in_veh = IN_VEHICLE.load(Ordering::Relaxed);
+    let walk = WALKING.load(Ordering::Relaxed) && !in_veh && !IN_MENU.load(Ordering::Relaxed);
+    let stick = |source: u32| {
+        let v = axis_value(&held, source);
+        if walk { v * WALK_SCALE } else { v }
+    };
+    let lx = {
+        let ramp = STEER_RAMP.lock().unwrap_or_else(|p| p.into_inner());
+        if in_veh && ramp.active {
+            ramp.current
+        } else {
+            stick(0x3010)
+        }
+    };
+    [
+        lx,
+        -stick(0x3011),
+        axis_value(&held, 0x3012),
+        -axis_value(&held, 0x3013),
+        axis_value(&held, 0x3009),
+        axis_value(&held, 0x300c),
+    ]
+}
+
 /// Releases all held translated pad sources (e.g. when entering/exiting a menu so movement doesn't stick).
 fn release_all_held() {
     let target = *RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner());
