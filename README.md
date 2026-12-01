@@ -44,6 +44,11 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_PLACED_COPIED=1` | A GPU copy into a texture also goes into the views the title placed over it before (baked prints, tattoos, make-up). Off by default |
 | `MUTE=1` | No sound |
 
+To compare raw SRV load reuse across branches, use `VICTORY_SHADER_OPT=63`
+for the default passes and `VICTORY_SHADER_OPT=191` to add the experimental
+pass. The shader cache keys include this setting. Compare the same capture
+with warm pipelines and check both the resulting image and GPU frame time.
+
 ## Patches
 
 `patches/` holds what changes in Mesa, vkd3d-proton and Wine
