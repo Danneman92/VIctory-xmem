@@ -1,8 +1,8 @@
 diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
-index 6abb751..160db7a 100644
+index 6abb751..ac960b0 100644
 --- a/src/amd/vulkan/radv_cmd_buffer.c
 +++ b/src/amd/vulkan/radv_cmd_buffer.c
-@@ -7919,13 +7919,40 @@ radv_stage_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 src_s
+@@ -7919,13 +7919,62 @@ radv_stage_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 src_s
        cmd_buffer->state.flush_bits |= AC_BARRIER_PFP_SYNC_ME;
  }
  
@@ -41,10 +41,32 @@ index 6abb751..160db7a 100644
 +          pdev->info.tcc_rb_non_coherent;
 +}
 +
++/* With radv_l2_tracks_rb_only, since the start: imageless barriers after shader stores that only
++ * wrote back (0), and on the destination side those that kept the L2 (1) and those that still
++ * invalidated it because an RB wrote a misaligned image (2). Said on stderr now and then, so a run
++ * shows that the mode is on and how often it applies.
++ */
++static uint32_t radv_l2_kept[3];
++
++static void
++radv_l2_kept_count(unsigned what)
++{
++   const uint32_t n = p_atomic_inc_return(&radv_l2_kept[what]);
++
++   if (what != 0)
++      return;
++   if (n == 1)
++      fprintf(stderr, "radv: RADV_LAZY_L2_WRITEBACK=2: barriers that name no image keep the L2 unless an RB wrote a "
++                      "misaligned image.\n");
++   if ((n & 0x3ffff) == 0)
++      fprintf(stderr, "radv: L2 across barriers: %u wrote back only; after them %u kept the L2, %u invalidated it (RB dirty).\n",
++              n, p_atomic_read(&radv_l2_kept[1]), p_atomic_read(&radv_l2_kept[2]));
++}
++
  /*
   * In vulkan barriers have two kinds of operations:
   *
-@@ -7991,8 +8018,14 @@ radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
+@@ -7991,8 +8040,16 @@ radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
           }
        }
  
@@ -53,15 +75,17 @@ index 6abb751..160db7a 100644
 +      if (!image_is_coherent) {
 +         if (!image && radv_lazy_l2_writeback() && can_skip_buffer_l2_flushes(device))
 +            cmd_buffer->state.l2_wb_pending = true;
-+         else if (!image && radv_l2_tracks_rb_only(device))
++         else if (!image && radv_l2_tracks_rb_only(device)) {
 +            flush_bits |= AC_BARRIER_WB_L2;
-+         else
++            radv_l2_kept_count(0);
++         } else {
 +            flush_bits |= AC_BARRIER_INV_L2;
++         }
 +      }
     }
  
     if (src_flags &
-@@ -8088,6 +8121,20 @@ radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
+@@ -8088,6 +8145,20 @@ radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
  
     dst_flags = vk_expand_dst_access_flags2(dst_stages, dst_flags);
  
@@ -82,17 +106,19 @@ index 6abb751..160db7a 100644
     if (image) {
        if (!(image->vk.usage & VK_IMAGE_USAGE_2_STORAGE_BIT_KHR)) {
           flush_CB = false;
-@@ -8104,7 +8151,8 @@ radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
+@@ -8104,7 +8175,10 @@ radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
  
     /* All the L2 invalidations below are not the CB/DB. So if there are no incoherent images
      * in the L2 cache in CB/DB mode then they are already usable from all the other L2 clients. */
 -   image_is_coherent |= can_skip_buffer_l2_flushes(device) && !cmd_buffer->state.rb_noncoherent_dirty;
 +   image_is_coherent |= (can_skip_buffer_l2_flushes(device) || (!image && radv_l2_tracks_rb_only(device))) &&
 +                        !cmd_buffer->state.rb_noncoherent_dirty;
++   if (!image && radv_l2_tracks_rb_only(device))
++      radv_l2_kept_count(cmd_buffer->state.rb_noncoherent_dirty ? 2 : 1);
  
     if (dst_flags & (VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT)) {
        /* SMEM loads are used to read compute dispatch size in shaders */
-@@ -8961,6 +9009,9 @@ radv_EndCommandBuffer(VkCommandBuffer commandBuffer)
+@@ -8961,6 +9035,9 @@ radv_EndCommandBuffer(VkCommandBuffer commandBuffer)
           cmd_buffer->state.flush_bits |= radv_src_access_flush(cmd_buffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                                                 VK_ACCESS_2_TRANSFER_WRITE_BIT, 0, NULL, NULL);
  
@@ -102,7 +128,7 @@ index 6abb751..160db7a 100644
        /* Since NGG streamout uses GDS, we need to make GDS idle when
         * we leave the IB, otherwise another process might overwrite
         * it while our shaders are busy.
-@@ -16536,6 +16587,9 @@ radv_emit_cache_flush(struct radv_cmd_buffer *cmd_buffer, bool pws_defer_allowed
+@@ -16536,6 +16613,9 @@ radv_emit_cache_flush(struct radv_cmd_buffer *cmd_buffer, bool pws_defer_allowed
     if (cmd_buffer->state.flush_bits & AC_BARRIER_INV_L2)
        cmd_buffer->state.rb_noncoherent_dirty = false;
  
