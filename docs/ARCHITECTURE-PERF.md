@@ -561,3 +561,27 @@ Measurement, in one run of the current build, no change to the game: `local/perf
 - RADV: moves and maps of unified memory pages (`radv_amdgpu_winsys_bo_alias_map`) and the kick (`radv_amdgpu_um_kick`).
 
 Reading it: a stall in the frame line (`longest_first_touch_ms`, `longest_print_parts_ms`, `longest_page_move_ms`, slot lock waits) at time T is matched with the trace's events covering T. A `VM-HOLD` by `NtGetWriteWatch` names holder 1; `FAULT-IDLE`/`FAULT-FENCE` with a `KICK` names holder 2; `MM-HOLD` names a kernel holder. The probes slow the game a little (a few µs a probe hit) [inference: not measured]; this run's frame rate is not compared with others.
+
+### What the trace run found
+
+The run (`play-20261201-235539`, go at 22:58:10 UTC, trace `local/perf/wine-trace-20261201-225541.log`): 24 windows, 29.9 fps, 36.7 ms a frame (median 32.3 ms), with the probes on. In the two minutes, events of 5 ms and more:
+
+| Kind | Count | Median | Longest |
+|---|---|---|---|
+| A CPU fault on a GPU-driver page (`amdgpu_gem_fault`) | 567 | 17.6 ms | 42.9 ms |
+| Such a fault waiting for the shared reservation (`ttm_bo_vm_reserve`) | 435 | 15.4 ms | 42.9 ms |
+| Such a fault waiting for a move to finish (`ttm_bo_vm_fault_idle`) | 132 | 27.7 ms | 40.0 ms |
+| The game's `mmap_lock` held for read by a fault | 136 | 27.7 ms | 40.1 ms |
+| Waits for `mmap_lock` (munmap, mprotect, faults behind them) | 209 | 21.6 ms | 38.6 ms |
+| A RADV page move with its kick (`radv_amdgpu_um_kick`) | 105 | 38.4 ms | 57.0 ms |
+| Slow GPU submits (`amdgpu_cs_ioctl`) | 140 | 21.8 ms | 40.1 ms |
+| Wine's `virtual_mutex` held (all by `NtAllocateVirtualMemory` of the title's threads but one) | 52 | 25.5 ms | 38.6 ms |
+| Wine faults waiting for `virtual_mutex` | 221 | 25.3 ms | 38.0 ms |
+| Write-watch scans (`NtGetWriteWatch`) over 5 ms | 0 | | |
+| Slow wineserver round trips | 1 | 6.4 ms | |
+
+- Holder 1 (a write-watch scan holding Wine's lock) is ruled out: no scan took 5 ms.
+- Holder 2 is what the events show. Page moves of unified memory (the `page residency` thread, about one move a second, each with its kick waiting some 38 ms for the GPU) line up with the stalls: 77 % of the waits for a move to finish, 74 % of the long `mmap_lock` holds, 79 % of Wine's long lock holds and 84 % of Wine faults waiting for it overlap a kick, where kicks cover about 3 % of the time.
+- The chain: a CPU fault on a GPU-driver page waits for the move (or for a submit holding the shared reservation) while it holds `mmap_lock` for read. A `munmap` or `mprotect` queues behind it for write, and every fault that needs `mmap_lock` queues behind that. The title's `NtAllocateVirtualMemory` waits for `mmap_lock` (its kernel stack: `lock_mm_and_find_vma` in a page fault) with Wine's `virtual_mutex` held, so every Wine fault of every title thread waits for it too: several title threads at once for 22 ms in one example (22:58:20.354).
+- In the same two minutes the residency moved 13,568 pages up (9,464 of them only seen by the card, never touched by the CPU) and 6,147 down because the CPU touched them.
+- The earlier runs with page moves on and off (`docs/PERF-PLAN.md`, results step 2) showed no fps gain from the moves: 27.0 fps on against 28.8 off, at fewer draws off.
