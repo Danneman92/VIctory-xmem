@@ -3455,8 +3455,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
     }
 
     /// A record a shader writes in one part of a joined submission is read
-    /// in the next, through the batched clamp, with a joint between them
-    /// (`crate::host::joint`): the dispatch runs the record's 3 groups.
+    /// in the next, as arguments with nothing but the joint between
+    /// (`crate::host::joint`), and through the batched clamp: both dispatches
+    /// run the record's 3 groups.
     #[test]
     fn records_written_in_one_part_are_read_in_the_next() {
         const WRITE: &str = r#"
@@ -3493,9 +3494,10 @@ void main() {
         let (table, table_ptr) = buffer(batch::table_bytes(shape.jobs));
         let (dst, _) = buffer(64 << 10);
         let (seen, seen_ptr) = buffer(256);
+        let (fetched, fetched_ptr) = buffer(256);
         // SAFETY: mapped buffers of these sizes, which nothing reads yet.
         unsafe {
-            for at in [src_ptr, budget_ptr, seen_ptr] {
+            for at in [src_ptr, budget_ptr, seen_ptr, fetched_ptr] {
                 std::ptr::write_bytes(at, 0, 256);
             }
         }
@@ -3540,6 +3542,13 @@ void main() {
             l.Dispatch(1, 1, 1);
             l.Close().unwrap();
             let l = &second.1;
+            // First the record itself as arguments, with nothing in this
+            // part before it: only the joint orders the fetch after the
+            // write.
+            l.SetComputeRootSignature(&counter.root);
+            l.SetPipelineState(&counter.pso);
+            l.SetComputeRootUnorderedAccessView(0, fetched.GetGPUVirtualAddress());
+            l.ExecuteIndirect(&sig, 1, &src, 0, None, 0);
             batch::record(
                 &pass,
                 l,
@@ -3557,9 +3566,14 @@ void main() {
             l.Close().unwrap();
         }
         crate::host::run_joined(host, vec![first.1.cast().ok(), second.1.cast().ok()], &[1]);
-        // SAFETY: the lists have run; a mapped word.
+        // SAFETY: the lists have run; mapped words.
         let groups = unsafe { seen_ptr.cast::<u32>().read_volatile() };
-        assert_eq!(groups, 3);
+        let fetched = unsafe { fetched_ptr.cast::<u32>().read_volatile() };
+        assert_eq!(
+            (fetched, groups),
+            (3, 3),
+            "fetched directly, through the clamp"
+        );
         assert_eq!(host.log_messages(), None);
     }
 
