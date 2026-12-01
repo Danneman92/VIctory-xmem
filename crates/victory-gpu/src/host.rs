@@ -7586,6 +7586,12 @@ impl Meter {
                 cut_for_time = crate::two(cut / frames),
                 left_out = crate::two(left_out / frames),
                 passes = crate::two(passes / frames),
+                allowance_low_ms = crate::two(
+                    crate::draw::INDEX_ALLOWANCE_LOW
+                        .swap(i64::MAX, Ordering::Relaxed)
+                        .min(i64::MAX / 2) as f64
+                        / 1e3
+                ),
                 setup_ms = crate::two(setup_us / 1e3 / frames),
                 longest_setup_ms = crate::two(longest_setup_us / 1e3),
                 longest_slot_ms = crate::two(longest_slot_us / 1e3),

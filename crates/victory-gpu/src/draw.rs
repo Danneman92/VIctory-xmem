@@ -779,6 +779,31 @@ fn index_spent(us: u64) {
     INDEX_ALLOWANCE.fetch_sub(us as i64, Ordering::Relaxed);
 }
 
+/// What a pass claims from the allowance before it begins: about what its
+/// look at what is due takes (8 ms a frame in some four passes, run
+/// `play-20261201-205925`).
+const INDEX_CLAIM_US: u64 = 2000;
+
+/// The lowest the allowance was found at a pass's start since the last
+/// frame line, in microseconds.
+pub(crate) static INDEX_ALLOWANCE_LOW: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(i64::MAX);
+
+/// Claims [`INDEX_CLAIM_US`] for a pass about to begin, at once for all the
+/// threads that begin one: whether there was that much. Passes on several
+/// threads began together while it was barely above nothing, each spent
+/// its look at what is due, and few were left out.
+fn index_claim() -> bool {
+    let left = index_allowance();
+    INDEX_ALLOWANCE_LOW.fetch_min(left, Ordering::Relaxed);
+    let claim = INDEX_CLAIM_US as i64;
+    if INDEX_ALLOWANCE.fetch_sub(claim, Ordering::Relaxed) >= claim {
+        return true;
+    }
+    INDEX_ALLOWANCE.fetch_add(claim, Ordering::Relaxed);
+    false
+}
+
 /// Since the last frame line, the passes over textures picked by index:
 /// microseconds in all, the longest pass, passes cut short by the time,
 /// passes left out because the allowance was spent or the heap had its pass
@@ -3336,13 +3361,6 @@ impl State {
         if FRAME.swap(frame, Ordering::Relaxed) != frame {
             SPENT.store(0, Ordering::Relaxed);
         }
-        // The allowance spent (by the passes of other lists, on other
-        // threads): this one waits for a later frame, its look at what is due
-        // included. A pass with a budget of its own runs within its budget.
-        if PASS_BUDGET.get().is_none() && index_allowance() <= 0 {
-            INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
-            return;
-        }
         // One pass a frame for a heap: another looks at all that is due
         // again (about 2 ms under the queue's lock) to be cut short at once.
         // Frames are recorded overlapping: a pass of a frame older than one
@@ -3353,6 +3371,14 @@ impl State {
                 .fetch_max(frame + 1, Ordering::Relaxed)
                 >= frame + 1
         {
+            INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        // The allowance spent (by the passes of other lists, on other
+        // threads): this one waits for a later frame, its look at what is due
+        // included. A pass with a budget of its own runs within its budget.
+        let claimed = PASS_BUDGET.get().is_none();
+        if claimed && !index_claim() {
             INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -3495,7 +3521,11 @@ impl State {
         };
         let began = crate::clock::Instant::now();
         let setup = entered.elapsed().as_micros() as u64;
+        // What the pass claimed at its start is part of it.
         index_spent(setup);
+        if claimed {
+            INDEX_ALLOWANCE.fetch_add(INDEX_CLAIM_US as i64, Ordering::Relaxed);
+        }
         INDEX_PASS_SPLIT[0].fetch_add(setup, Ordering::Relaxed);
         INDEX_PASS_SPLIT[1].fetch_max(setup, Ordering::Relaxed);
         // Where the slot before began: its time is taken from the allowance,

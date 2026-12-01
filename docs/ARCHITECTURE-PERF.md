@@ -462,3 +462,8 @@ The run with one pass a frame for each heap (`play-20261201-204956`, from 19:53:
 
 - Nothing changed in the passes: 14.7 ms a frame, 12.9 of it the look at what is due, 4.7 cut short and 0.8 left out a frame. So the repeats are not one heap's passes in one frame [inference: several heaps, each with a pass and a queue of its own].
 - Built after it: the look walks the queue once for what is due and its census (it walked it twice, under its lock), and only the slots a pass can take are put in order, picked out in linear time (all due slots were sorted for every pass; a test holds the order to the old one). The frame line counts the passes that ran.
+
+The run with the cheaper look (`play-20261201-205925`, from 20:03:16 UTC): 26 windows, 31.1 fps, 32.4 ms a frame (median 31.3 ms) at 9,654 draws; fit 30.3 / 31.5 / 32.8 ms at 8,000 / 9,000 / 10,000 draws, spread 2.5 ms; no second over 42 ms (the slowest 38.7), the worst window 26.9 fps. The steadiest run of the day by spread and slowest second. The user crashed into other cars twice while driving at the end, which does not usually happen [not explained: the frame times show no hitch there].
+
+- The look at what is due took 9.8 ms a frame (12.9 before); about 4.6 passes ran a frame and every one was cut short.
+- 4.6 passes a frame each spending about 2 ms is far more than the allowance gives (3 ms for 33), yet few were left out: passes on several threads began together while the allowance was barely above nothing [inference]. Built after it: a pass claims 2 ms of the allowance at its start, at once for all threads, and begins only if that much is there; the frame line gives the lowest the allowance was at a pass's start.
