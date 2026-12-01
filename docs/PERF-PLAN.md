@@ -256,8 +256,22 @@ Why this came back: step 11 timed a barrier's own flush as cheap, and step 13 sh
 
 - [x] Me: `RADV_LAZY_L2_WRITEBACK=2` in `patches/mesa.patch` (`radv_cmd_buffer.c`, `radv_l2_tracks_rb_only`). On a card like this one, a barrier that names no image writes back what shaders stored and keeps the L2's other lines. The L2 is still invalidated when a render backend wrote a pipe-misaligned image, which RADV already tracks (`rb_noncoherent_dirty`) and which is the only case the shader side is not coherent with. Unset, or 1, is as before on every card.
 - [x] Me: Mesa rebuilt; the four on-card shader tests pass with the mode on.
-- [ ] You: one run with the mode on, same area, with the status sampler. Look for wrong colours, missing or stale textures, or wrong shadows and depth.
-- [ ] Me: compare fps by draws, the share of time at a drain, and the shader-busy share.
+- [x] You: one run with the mode on, same area, with the status sampler.
+- [x] Me: compared frame time by draws and the status registers.
+
+Result: no gain. The mode stays in the patch, off unless asked for.
+
+| | before (two runs) | with the mode |
+|---|---|---|
+| frame time at 8,000 draws (fit over the run) | 33.8 ms, 33.8 ms | 35.4 ms |
+| engine held at a barrier's drain | 35.6 % | 33.8 % |
+| shader launch busy | 83 % | 80.4 % |
+
+The mode did apply. RADV's counts for the run: 3.67 million barriers only wrote back; of the reads after them 3.76 million kept the L2 and 0.19 million (5 %) still invalidated it because a render backend had written a misaligned image. So the L2 stayed warm across about 95 % of these barriers and the frame did not get shorter. Refilling the L2 after a barrier is not what makes the small steps slow.
+
+Seen in the run: some texture pop-in, a little flicker and oddities around shadows. All three were there before this change, so the run neither blames nor clears the mode.
+
+Cost found on the way: the prepared pipelines belong to one driver build. Each Mesa rebuild means making all 94,290 again (`./run.sh warm`, 9 minutes here) before the game starts.
 
 Check: fps up at the same draw counts with no visual errors. If it works, a diagnostics run can show the time per compute step falling.
 
