@@ -1839,6 +1839,15 @@ static MESH_GROUPS: [std::sync::atomic::AtomicU64; 2] =
 static BUDGET_NOTES: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// Indirect records since the last frame line: mesh records of x groups
+/// with y or z at 0 (run as (x, 1, 1) with `VICTORY_MESH_ONE_DIMENSIONAL=1`,
+/// as no group without), and dispatch records of no group. The clamp of one
+/// execution counts each record it bounds (a window clamped ahead of its
+/// executions once, its unfilled slots too); a batch counts a record once
+/// for each execution that reads it.
+static CLAMP_NOTES: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// Names a host object for the device-removed report, which names the
 /// allocations a page fault hit (only with device-removed data on), or for
 /// the frame recorder (`VICTORY_RECORD`).
@@ -3226,6 +3235,8 @@ pub(crate) mod image_fence;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod indirects;
 pub mod node_test;
+#[cfg(feature = "diagnostics")]
+pub(crate) mod tiles;
 mod panel;
 mod place;
 pub(crate) mod rec;
@@ -3233,8 +3244,6 @@ pub(crate) mod rec;
 mod rtbench;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod rtstamps;
-#[cfg(feature = "diagnostics")]
-pub(crate) mod tiles;
 mod send;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod spans;
@@ -4576,6 +4585,8 @@ impl HostList {
         self.batches_common();
         self.card_budget_out();
         self.take_coming();
+        #[cfg(feature = "diagnostics")]
+        rtstamps::close(&self.list);
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
             fail(format_args!(
@@ -5188,6 +5199,8 @@ impl HostList {
                     let _port = rtstamps::port(|| list, "port: prelude barriers after");
                     list.ResourceBarrier(&barriers);
                 }
+                #[cfg(feature = "diagnostics")]
+                rtstamps::close(list);
                 list.Close()
             })
         };
@@ -5535,8 +5548,9 @@ impl HostList {
             // The words after the budget hold what the clamp noted about the
             // list's last run (mesh dispatches: the largest group count
             // asked for, the groups asked in all; the records refused, the
-            // largest cost; with the card's copy, as
-            // the list's end copied them here): taken, then zeroed.
+            // largest cost; mesh records with y or z at 0, dispatch records
+            // of no group; with the card's copy, as the list's end copied
+            // them here): taken, then zeroed.
             let notes = Box::new(move || unsafe {
                 let words = at as *mut u32;
                 let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
@@ -5546,7 +5560,13 @@ impl HostList {
                     (words.add(3).read_volatile(), words.add(4).read_volatile());
                 BUDGET_NOTES[0].fetch_add(u64::from(refused), Ordering::Relaxed);
                 BUDGET_NOTES[1].fetch_max(u64::from(biggest), Ordering::Relaxed);
-                for k in 0..5 {
+                for (k, note) in CLAMP_NOTES.iter().enumerate() {
+                    note.fetch_add(
+                        u64::from(words.add(5 + k).read_volatile()),
+                        Ordering::Relaxed,
+                    );
+                }
+                for k in 0..7 {
                     words.add(k).write_volatile(0);
                 }
             });
@@ -5580,10 +5600,11 @@ impl HostList {
         };
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
-        let zeros = [0u64, 4, 8, 12, 16].map(|offset| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
-            Dest: at + offset,
-            Value: 0,
-        });
+        let zeros =
+            [0u64, 4, 8, 12, 16, 20, 24].map(|offset| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
+                Dest: at + offset,
+                Value: 0,
+            });
         // SAFETY: an open list; the buffer is the list's own and in the
         // common state at the start of every recording.
         unsafe {
@@ -5621,7 +5642,7 @@ impl HostList {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
-            self.list.CopyBufferRegion(mapped, 4, card, 4, 16);
+            self.list.CopyBufferRegion(mapped, 4, card, 4, 24);
             self.list.ResourceBarrier(&[transition(
                 card,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -7154,8 +7175,16 @@ impl Meter {
             let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
             let refused = BUDGET_NOTES[0].swap(0, Ordering::Relaxed) as f64 / frames;
             let biggest = BUDGET_NOTES[1].swap(0, Ordering::Relaxed);
+            let [flat, empty] = CLAMP_NOTES
+                .each_ref()
+                .map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames);
             tracing::info!(
-                "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22)"
+                "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22); {flat:.1} mesh records a frame with y or z at 0, run as {} (VICTORY_MESH_ONE_DIMENSIONAL=1: (x, 1, 1)); {empty:.1} indirect dispatch records a frame of no group",
+                if crate::indirect::mesh_one_dimensional() {
+                    "(x, 1, 1)"
+                } else {
+                    "no group"
+                }
             );
             crate::descriptor::sync_line(frames);
             write_pages::line(frames);

@@ -865,6 +865,19 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
         }
+        // As recorded below: every shader waited for. A transition to the
+        // indirect-argument state names arguments final.
+        #[cfg(feature = "diagnostics")]
+        if !host.is_empty() {
+            const INDIRECT_ARGUMENT: u64 = 0x200;
+            crate::host::rtstamps::barrier(
+                list.list.key(),
+                crate::waits::SHADERS,
+                barriers
+                    .iter()
+                    .any(|b| b.kind == 0 && b.last & INDIRECT_ARGUMENT != 0),
+            );
+        }
         if !host.is_empty() {
             use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
             const _: () = assert!(size_of::<Barrier>() == size_of::<D3D12_RESOURCE_BARRIER>());
@@ -2216,7 +2229,20 @@ pub(crate) fn groups_asked(this: This, count: u32, asked: crate::waits::Asked) {
             None
         };
         #[cfg(feature = "diagnostics")]
-        crate::waits::count_groups(asked, precise.is_some());
+        {
+            crate::waits::count_groups(asked, precise.is_some());
+            // As recorded below: a list without precise barriers waits for
+            // every shader at each group.
+            crate::host::rtstamps::barrier(
+                list.list.key(),
+                if precise.is_some() {
+                    asked.stages()
+                } else {
+                    crate::waits::SHADERS
+                },
+                asked.finals(),
+            );
+        }
         if precise.is_some() && asked.stages() == 0 {
             return;
         }

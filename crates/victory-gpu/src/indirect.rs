@@ -93,6 +93,8 @@ groupshared uint costs[64];
 groupshared uint fits[64];
 groupshared uint largest_asked;
 groupshared uint all_asked;
+groupshared uint flat_meshes;
+groupshared uint empty_dispatches;
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
@@ -108,11 +110,17 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     uint dst_at = id.x * stride;
     uint cost = 0;
     uint asked = 0;
+    // Diagnostics (below): a mesh record of x groups with y or z at 0, and
+    // a dispatch record of no group as the title wrote it.
+    uint flat = 0;
+    uint empty = 0;
     uint2 draw_counts = uint2(0, 0);
     uint3 groups = uint3(0, 0, 0);
     if (gi == 0) {
         largest_asked = 0;
         all_asked = 0;
+        flat_meshes = 0;
+        empty_dispatches = 0;
     }
     if (active && kind <= 1) {
         // Draws: vertex or index count, then instances.
@@ -133,6 +141,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         draw_counts = uint2(count, instances);
     } else if (active && kind == 2) {
         uint3 g = src_args.Load3(src_at);
+        empty = (g.x == 0 || g.y == 0 || g.z == 0) ? 1u : 0u;
         // Up to WIDEST groups in x run as asked (`widest`).
         g = min(g, uint3(g.x <= WIDEST ? WIDEST : 65535u, 65535u, 65535u));
         // x * y fits 32 bits where it is looked at; the whole count may not.
@@ -152,7 +161,15 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             g = uint3(0, 0, 0);
         }
         asked = g.x;
+        flat = (g.x != 0 && (g.y == 0 || g.z == 0)) ? 1u : 0u;
+        // The console's mesh dispatch is one-dimensional and the title
+        // leaves y and z at 0: with ONE_D such a record runs as (x, 1, 1);
+        // without, it runs no group (`mesh_one_dimensional`).
+#if ONE_D
+        g = uint3(min(g.x, 65535u), 1u, 1u);
+#else
         g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));
+#endif
         cost = g.x * g.y * g.z * 128u;
         groups = g;
     }
@@ -165,6 +182,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint was;
         InterlockedMax(largest_asked, asked, was);
         InterlockedAdd(all_asked, min(asked, 1u << 24), was);
+    }
+    if (flat + empty > 0) {
+        uint was;
+        InterlockedAdd(flat_meshes, flat, was);
+        InterlockedAdd(empty_dispatches, empty, was);
     }
     // The group's own records: none for a group past a count buffer's
     // count (an execution may ask for thousands and count a few), which
@@ -222,6 +244,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint was;
         budget.InterlockedMax(4, largest_asked, was);
         budget.InterlockedAdd(8, all_asked, was);
+    }
+    if (gi == 0 && flat_meshes + empty_dispatches > 0) {
+        uint was;
+        budget.InterlockedAdd(20, flat_meshes, was);
+        budget.InterlockedAdd(24, empty_dispatches, was);
     }
     if (!active) {
         return;
@@ -316,15 +343,40 @@ pub(crate) fn amd(device: &ID3D12Device) -> bool {
 /// records a frame are refused.
 const REST: u32 = 1;
 
+/// Whether the clamps run a mesh record of x groups with y or z at 0 as
+/// (x, 1, 1) (`VICTORY_MESH_ONE_DIMENSIONAL=1`, off by default). The
+/// console's mesh dispatch is one-dimensional and the title leaves y and z
+/// at 0; by the D3D12 rule such a record runs no group, and what it was to
+/// draw is missing. VKtory documents `[1593, 0, 0]` as a filled record of
+/// this title, and the mangrove bank, the sea of the boat intro and their
+/// shadows drawn once such records ran (option G of
+/// `docs/ARCHITECTURE-PERF.md`). Either way the frame line counts them.
+pub(crate) fn mesh_one_dimensional() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("VICTORY_MESH_ONE_DIMENSIONAL").is_some_and(|v| v == "1")
+    });
+    *ON
+}
+
 /// The clamp compiled from `source` (ours, or in the benchmark the one it
-/// replaced).
+/// replaced), with the mesh rule of [`mesh_one_dimensional`].
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
+    make_with(device, source, mesh_one_dimensional())
+}
+
+/// As [`make_from`], with the mesh rule given.
+fn make_with(
+    device: &ID3D12Device,
+    source: &str,
+    one_dimensional: bool,
+) -> windows::core::Result<Clamp> {
     let parallel = true;
     let source = &format!(
-        "#define WIDEST {}u\n#define REST {}\n#define PREFIX {}\n{source}",
+        "#define WIDEST {}u\n#define REST {}\n#define PREFIX {}\n#define ONE_D {}\n{source}",
         widest(amd(device)),
         REST,
-        u8::from(parallel)
+        u8::from(parallel),
+        u8::from(one_dimensional)
     );
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
@@ -616,8 +668,9 @@ RWByteAddressBuffer notes : register(u1);
 [numthreads(1, 1, 1)]
 void main() {
     notes.Store4(4, budget.Load4(4));
+    notes.Store2(20, budget.Load2(20));
     budget.Store4(0, uint4(0, 0, 0, 0));
-    budget.Store(16, 0);
+    budget.Store3(16, uint3(0, 0, 0));
 }
 "#;
 
@@ -3537,7 +3590,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
                 }
                 warp.submit_and_wait();
                 // SAFETY: the list has run; mapped words.
-                let budget: Vec<u32> = (0..3)
+                let budget: Vec<u32> = (0..7)
                     .map(|k| unsafe { budget_ptr.cast::<u32>().add(k).read_volatile() })
                     .collect();
                 seen.push((read(back_ptr), budget));
@@ -3625,6 +3678,111 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
             );
             assert!(out.iter().all(|&v| v == 0 || v == 1 << 22));
             assert_eq!(spent, BUDGET.min((1 << 26) * times * records as u32));
+        }
+    }
+
+    /// Option G: a mesh record of x groups with y and z at 0, as the title
+    /// writes them (VKtory documents `[1593, 0, 0]`), is counted in the
+    /// budget's sixth word by both clamps (the batch once for each execution
+    /// that reads it), and runs no group by the D3D12 rule; with the rule of
+    /// `VICTORY_MESH_ONE_DIMENSIONAL` it runs as (1593, 1, 1). A dispatch
+    /// record of no group is counted in the seventh word.
+    #[test]
+    fn warp_flat_mesh_records_are_counted_and_run_one_dimensional_by_the_switch() {
+        let Some(mut warp) = WarpHarness::new() else {
+            return;
+        };
+        let (src, src_ptr, src_gpu) = warp.shared_buffer(256);
+        // A mesh record at 0, a dispatch record of no group at 32.
+        for (at, words) in [(0usize, [1593u32, 0, 0]), (8, [0, 1, 1])] {
+            for (w, word) in words.into_iter().enumerate() {
+                // SAFETY: inside the mapping.
+                unsafe { src_ptr.cast::<u32>().add(at + w).write_volatile(word) };
+            }
+        }
+        let (_budget, budget_ptr, budget_gpu) = warp.shared_buffer(256);
+        let (back, back_ptr, _) = warp.shared_buffer(256);
+        let (_table, table_ptr, table_gpu) = warp.shared_buffer(batch::TABLE);
+        let dst = warp.default_uav(256);
+        let other = warp.default_uav(256);
+        for one_dimensional in [false, true] {
+            let single =
+                make_with(&warp.device, SOURCE, one_dimensional).expect("the clamp must compile");
+            let pass = make_with(&warp.device, batch::SOURCE, one_dimensional)
+                .expect("the batched clamp must compile");
+            for batched in [false, true] {
+                // SAFETY: mapped words; nothing runs.
+                unsafe { std::ptr::write_bytes(budget_ptr, 0, 256) };
+                if batched {
+                    batch::record(
+                        &pass,
+                        &warp.list,
+                        (&dst, D3D12_RESOURCE_STATE_COMMON),
+                        budget_gpu,
+                        [src_gpu; 4],
+                        table_gpu,
+                    );
+                    // SAFETY: the mapped table; the list has not run.
+                    let mut table = unsafe { batch::Table::new(table_ptr, 0, [1, 0, 0, 0]) };
+                    for _ in 0..2 {
+                        assert_eq!(table.place(1, 0, 10), Some(0));
+                        assert_eq!(table.place(1, 32, 2), Some(u64::from(batch::SLOT)));
+                    }
+                } else {
+                    for (to, offset, kind, stride) in
+                        [(&dst, 0u64, 10u32, 12u32), (&other, 32, 2, 12)]
+                    {
+                        assert!(record_clamp_as(
+                            &single,
+                            &warp.list,
+                            (to, D3D12_RESOURCE_STATE_COMMON),
+                            budget_gpu,
+                            (&src, offset),
+                            None,
+                            (kind, stride, 1),
+                            false,
+                        ));
+                    }
+                }
+                // SAFETY: an open list; the clamped records are arguments.
+                unsafe {
+                    warp.list.ResourceBarrier(&[transition(
+                        &dst,
+                        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                    warp.list.CopyBufferRegion(&back, 0, &dst, 0, 12);
+                    warp.list.ResourceBarrier(&[transition(
+                        &dst,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_COMMON,
+                    )]);
+                    if !batched {
+                        warp.list.ResourceBarrier(&[transition(
+                            &other,
+                            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                            D3D12_RESOURCE_STATE_COMMON,
+                        )]);
+                    }
+                }
+                warp.submit_and_wait();
+                // SAFETY: the list has run; mapped words.
+                let (mesh, notes) = unsafe {
+                    (
+                        [0, 1, 2].map(|w| back_ptr.cast::<u32>().add(w).read_volatile()),
+                        [5, 6].map(|w| budget_ptr.cast::<u32>().add(w).read_volatile()),
+                    )
+                };
+                let what = format!("one-dimensional {one_dimensional}, batched {batched}");
+                let ran = if one_dimensional {
+                    [1593, 1, 1]
+                } else {
+                    [1593, 0, 0]
+                };
+                assert_eq!(mesh, ran, "{what}");
+                let executions = if batched { 2 } else { 1 };
+                assert_eq!(notes, [executions, executions], "{what}");
+            }
         }
     }
 
@@ -3880,6 +4038,11 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
 /// The benchmark of the clamp and its barriers (ignored by default).
 #[cfg(test)]
 mod bench;
+
+/// The floor of the stack and what lifts a dispatch above it (ignored by
+/// default: measurements on the card).
+#[cfg(test)]
+mod floor;
 
 /// What one small draw costs this card, bare and with one thing changed
 /// between every two draws: a measurement, not a check (it asserts only

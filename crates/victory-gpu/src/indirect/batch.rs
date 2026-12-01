@@ -77,6 +77,8 @@ groupshared uint group_start;
 #endif
 groupshared uint largest_asked;
 groupshared uint all_asked;
+groupshared uint flat_meshes;
+groupshared uint empty_dispatches;
 uint load(uint source, uint at) {
     if (source == 0) return src0.Load(at);
     if (source == 1) return src1.Load(at);
@@ -94,9 +96,15 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     uint asked = 0;
     uint kind = 0;
     uint words = 0;
+    // Diagnostics, by the executions that read the record: a mesh record
+    // of x groups with y or z at 0, a dispatch record of no group.
+    uint flat = 0;
+    uint empty = 0;
     if (gi == 0) {
         largest_asked = 0;
         all_asked = 0;
+        flat_meshes = 0;
+        empty_dispatches = 0;
     }
     // As the clamp of one execution (`super::SOURCE`) bounds them.
     if (active) {
@@ -115,6 +123,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             cost = record[0] * record[1];
         } else if (kind == 2) {
             uint3 g = uint3(record[0], record[1], record[2]);
+            empty = (g.x == 0 || g.y == 0 || g.z == 0) ? job.x >> 16 : 0u;
             g = min(g, uint3(g.x <= WIDEST ? WIDEST : 65535u, 65535u, 65535u));
             if ((g.y != 0 && g.x > GROUPS / g.y) || (g.z != 0 && g.x * g.y > GROUPS / g.z)) {
                 g = uint3(0, 0, 0);
@@ -130,8 +139,15 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                 record[2] = 0;
             }
             asked = record[0];
+            flat = (record[0] != 0 && (record[1] == 0 || record[2] == 0)) ? job.x >> 16 : 0u;
+            // As the clamp of one execution (`mesh_one_dimensional`).
+#if ONE_D
+            record[1] = 1u;
+            record[2] = 1u;
+#else
             record[1] = min(record[1], 1u);
             record[2] = min(record[2], 1u);
+#endif
             cost = record[0] * record[1] * record[2] * 128u;
         }
         cost *= job.x >> 16;
@@ -142,6 +158,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint was;
         InterlockedMax(largest_asked, asked, was);
         InterlockedAdd(all_asked, min(asked, 1u << 24), was);
+    }
+    if (flat + empty > 0) {
+        uint was;
+        InterlockedAdd(flat_meshes, flat, was);
+        InterlockedAdd(empty_dispatches, empty, was);
     }
     uint first = id.x - gi;
     uint n = count > first ? min(64u, count - first) : 0u;
@@ -219,6 +240,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint was;
         budget.InterlockedMax(4, largest_asked, was);
         budget.InterlockedAdd(8, all_asked, was);
+    }
+    if (gi == 0 && flat_meshes + empty_dispatches > 0) {
+        uint was;
+        budget.InterlockedAdd(20, flat_meshes, was);
+        budget.InterlockedAdd(24, empty_dispatches, was);
     }
     if (!active) {
         return;

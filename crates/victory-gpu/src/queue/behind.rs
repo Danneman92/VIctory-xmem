@@ -705,6 +705,8 @@ impl Work for Job {
                 crate::capture::op(queue, || {
                     format!("RUN submission of {} lists (its thread's)", order.len())
                 });
+                #[cfg(feature = "diagnostics")]
+                crate::host::rtstamps::queued(queue, 1, lists.iter().map(|l| l.host().list.key()));
                 match crate::host::host() {
                     Some(host) => host.execute_late(lists, order),
                     None => drop(lists),
@@ -721,6 +723,12 @@ impl Work for Job {
                         order.len()
                     )
                 });
+                #[cfg(feature = "diagnostics")]
+                crate::host::rtstamps::queued(
+                    queue,
+                    1 + parts.len() as u64,
+                    lists.iter().map(|l| l.host().list.key()),
+                );
                 match crate::host::host() {
                     Some(host) => host.execute_parts(lists, order, &parts),
                     None => drop(lists),
@@ -878,6 +886,8 @@ pub(super) fn drain() {
 /// parts are known when they are translated ([`Job::Lists`]).
 pub(super) fn submit(this: This, lists: &[This]) {
     let queue = this as usize;
+    #[cfg(feature = "diagnostics")]
+    crate::host::rtstamps::submitted(queue, super::queue(this).kind);
     let recordings = crate::list::thin::submitted(lists);
     if recordings.is_empty() {
         return;

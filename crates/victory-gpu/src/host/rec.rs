@@ -100,6 +100,13 @@ impl Rec {
         Some(list)
     }
 
+    /// The list's identity, for diagnostics: nothing held is recorded.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn key(&self) -> usize {
+        use windows::core::Interface;
+        self.list.as_raw() as usize
+    }
+
     /// Records `barriers` now, or holds them for the next use of the list.
     ///
     /// # Safety

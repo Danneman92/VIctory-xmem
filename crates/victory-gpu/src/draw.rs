@@ -4159,7 +4159,7 @@ impl State {
                 self.stamp_kind(p),
                 p.pso.as_raw() as usize,
                 &p.name,
-                u64::from(x) * u64::from(y) * u64::from(z),
+                Some(u64::from(x) * u64::from(y) * u64::from(z)),
             );
         }
         self.buffers_written();
@@ -4841,6 +4841,8 @@ impl State {
                     #[cfg(feature = "diagnostics")]
                     let _sample = crate::host::rtstamps::sample(|| &list.list, "game: mesh");
                     #[cfg(feature = "diagnostics")]
+                    crate::host::rtstamps::draw(list.list.key());
+                    #[cfg(feature = "diagnostics")]
                     if let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) {
                         self.tiled(list, p, false, false, None);
                     }
@@ -5062,6 +5064,8 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let _sample = crate::host::rtstamps::sample(|| &list.list, "game: draw");
             #[cfg(feature = "diagnostics")]
+            crate::host::rtstamps::draw(list.list.key());
+            #[cfg(feature = "diagnostics")]
             if let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) {
                 self.tiled(list, p, false, false, None);
             }
@@ -5167,6 +5171,8 @@ impl State {
             // SAFETY: an open list with everything set.
             #[cfg(feature = "diagnostics")]
             let _sample = crate::host::rtstamps::sample(|| &list.list, "game: draw");
+            #[cfg(feature = "diagnostics")]
+            crate::host::rtstamps::draw(list.list.key());
             #[cfg(feature = "diagnostics")]
             if let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) {
                 self.tiled(list, p, false, true, None);
@@ -5348,7 +5354,7 @@ impl State {
                 self.stamp_kind(p),
                 p.pso.as_raw() as usize,
                 &p.name,
-                0,
+                None,
             );
         }
     }
@@ -5674,6 +5680,11 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         list.ran_indirect(p.pso.as_raw() as usize, &p.name, kind, max, &self.user);
+        // Run now, held back or joined: a draw of the list's in order.
+        #[cfg(feature = "diagnostics")]
+        if kind != DISPATCH {
+            crate::host::rtstamps::draw(list.list.key());
+        }
         if kind == DISPATCH {
             self.buffers_written();
             #[cfg(feature = "diagnostics")]
