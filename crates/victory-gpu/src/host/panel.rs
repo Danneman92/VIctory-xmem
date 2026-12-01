@@ -43,7 +43,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::{Host, HostList, transition};
-use victory_core::menu::{self, SETTINGS};
+use victory_core::menu;
 
 const EVERY: Duration = Duration::from_millis(250);
 const GRAPH_BARS: usize = 110;
@@ -56,7 +56,18 @@ const MODE_FULL: u8 = 1;
 const MODE_COMPACT: u8 = 2;
 /// The settings menu (`VICTORY_MENU=1`, `F1`): drawn instead of the panel.
 const MODE_MENU: u8 = 3;
-const MENU_SIZE: (u32, u32) = (660, 440);
+/// Width in units, and the most setting rows shown at once (more scroll).
+const MENU_WIDE: u32 = 660;
+const MENU_ROWS: usize = 22;
+/// Units: the title, a row, and the description and footer below the rows.
+const MENU_HEAD: u32 = 28;
+const MENU_ROW: u32 = 15;
+const MENU_FOOT: u32 = 62;
+
+/// The menu's size in units for `rows` settings.
+fn menu_size(rows: usize) -> (u32, u32) {
+    (MENU_WIDE, MENU_HEAD + MENU_ROW * rows.min(MENU_ROWS) as u32 + MENU_FOOT)
+}
 
 /// Layout size in units. One unit is a sixth of a regular-font character's
 /// width on both axes, so the panel always scales evenly.
@@ -298,7 +309,12 @@ impl MenuKeys {
             *guard = if open {
                 None
             } else {
-                Some(menu::Menu::load(&menu_file().unwrap_or_default()))
+                Some(menu::Menu::load(
+                    &std::path::PathBuf::from(
+                        std::env::var_os("VICTORY_MENU_DEFS").unwrap_or_default(),
+                    ),
+                    &menu_file().unwrap_or_default(),
+                ))
             };
         } else if let Some(m) = guard.as_mut() {
             let mut edited = true;
@@ -1451,8 +1467,11 @@ impl GdiSurface {
         );
     }
 
-    /// The settings menu: a row for each setting, the selected one marked.
+    /// The settings menu: a row for each setting (scrolling past
+    /// `MENU_ROWS`), the selected one marked and described below, and how
+    /// to use it in the footer.
     fn paint_menu(&self, m: &menu::Menu, saved: bool) {
+        let wide = MENU_WIDE as i32;
         self.fill_px(
             RECT {
                 left: 0,
@@ -1462,35 +1481,43 @@ impl GdiSurface {
             },
             COL_BG,
         );
-        self.text(self.font_head, 9, 6, 400, "Settings", COL_TEXT);
-        let mut y = 28;
-        for (i, setting) in SETTINGS.iter().enumerate() {
+        self.text(self.font_head, 9, 6, 300, "Settings", COL_TEXT);
+        let shown = m.settings.len().min(MENU_ROWS);
+        let first = m.selected.saturating_sub(shown - 1).min(m.settings.len() - shown);
+        let count = format!("{}/{}", m.selected + 1, m.settings.len());
+        self.text(self.font_reg, wide - 80, 8, 70, &count, COL_DIM);
+        let mut y = MENU_HEAD as i32;
+        for i in first..first + shown {
             let chosen = i == m.selected;
-            let (val, col) = match m.value(i) {
-                Some(v) => (v, if chosen { COL_CYAN } else { COL_GREEN }),
-                None => ("not set", COL_DIM),
+            let (val, default) = m.effective(i);
+            let (val, col) = match (val.is_empty(), default) {
+                (true, _) => ("not set".to_owned(), COL_DIM),
+                (false, true) => (format!("{val} (default)"), COL_DIM),
+                (false, false) => (val.to_owned(), if chosen { COL_CYAN } else { COL_GREEN }),
             };
             if chosen {
-                self.fill_rect(3, y - 1, MENU_SIZE.0 as i32 - 3, y + 14, COL_TRACK);
+                self.fill_rect(3, y - 1, wide - 3, y + 14, COL_TRACK);
                 self.text(self.font_bold, 6, y, 10, ">", COL_CYAN);
             }
             let label = if chosen { COL_TEXT } else { COL_DIM };
-            self.text(self.font_reg, 18, y, 290, setting.name, label);
-            self.text(self.font_reg, 320, y, 330, val, col);
-            y += 15;
+            self.text(self.font_reg, 18, y, 290, &m.settings[i].name, label);
+            self.text(self.font_reg, 320, y, 330, &val, col);
+            y += MENU_ROW as i32;
         }
-        let note = if saved {
-            "Up/Down select  Left/Right change  Del clear  F1 close"
+        self.fill_rect(9, y + 3, wide - 9, y + 4, COL_RULE);
+        self.text(self.font_reg, 9, y + 8, wide - 18, &m.settings[m.selected].help, COL_TEXT);
+        let footer = if saved {
+            "Up/Down select   Left/Right change   Del reset   F1/Esc close"
         } else {
             "VICTORY_MENU_FILE is not set: changes are not saved"
         };
-        self.text(self.font_reg, 9, y + 6, 640, note, COL_DIM);
+        self.text(self.font_reg, 9, y + 26, wide - 18, footer, COL_DIM);
         self.text(
             self.font_reg,
             9,
-            y + 21,
-            640,
-            "Saved at once; applies at the next start.",
+            y + 40,
+            wide - 18,
+            "Saved at once to local/menu.conf; applies at the next start.",
             COL_AMBER,
         );
     }
@@ -1556,7 +1583,12 @@ impl GpuHud {
     fn new(host: &Host, format: DXGI_FORMAT, mode: u8, advance: i32) -> Option<Self> {
         let (wide, tall) = match mode {
             MODE_COMPACT => COMPACT_SIZE,
-            MODE_MENU => MENU_SIZE,
+            MODE_MENU => menu_size(
+                MENU.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map_or(1, |m| m.settings.len()),
+            ),
             _ => FULL_SIZE,
         };
         let gdi = GdiSurface::new(wide, tall, advance)?;

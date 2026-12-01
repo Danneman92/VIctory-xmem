@@ -43,7 +43,7 @@ if [ -f "$root/run.conf" ]; then
   source "$root/run.conf"
   set +a
 fi
-export VICTORY_MENU_FILE=$(win "$root/local/menu.conf")
+export VICTORY_MENU_FILE=$(win "$root/local/menu.conf") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
 if [ -f "$root/local/menu.conf" ]; then
   # The in-game menu's settings (VICTORY_MENU=1, F1): plain NAME=value lines only.
   while IFS= read -r line; do
