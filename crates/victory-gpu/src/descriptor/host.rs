@@ -921,7 +921,50 @@ pub(crate) struct TextureQueue {
     /// Which slots are in `slots`, for those who only want one out
     /// ([`Queued`]).
     queued: std::sync::Arc<Queued>,
+    /// The slots by the frame they are due from: those whose frame came
+    /// since the last walk ([`TextureQueue::hand_again`]).
+    by_due: std::collections::BTreeSet<(u64, u32)>,
+    /// The order the last walk of the queue made ([`Handed`]).
+    handed: Handed,
 }
+
+/// The slots a walk of a [`TextureQueue`] put in order, handed out again to
+/// the passes that follow for [`HANDED_MS`], with the census the walk made.
+/// Every pass walked the queue: some 23,000 slots, 22,000 of them due, about
+/// 2 ms under its lock for each of some four passes a frame, which left the
+/// passes no time for the slots (run `play-20261201-211407`).
+#[derive(Default)]
+struct Handed {
+    order: Vec<(u32, u64)>,
+    at_ms: u64,
+    /// The frame the order is for: slots due from a later one are put in.
+    frame: u64,
+    /// The most the walk was asked for: a pass asking for more walks again.
+    max: usize,
+    census: [u64; 5],
+    /// Slots written or due sooner since the walk (at most one more than
+    /// [`HANDED_MOST`]: more and the queue is walked again).
+    since: Vec<u32>,
+}
+
+impl Handed {
+    fn changed(&mut self, index: u32) {
+        if self.since.len() <= HANDED_MOST {
+            self.since.push(index);
+        }
+    }
+}
+
+/// How long the order of a walk of the queue is handed out again.
+const HANDED_MS: u64 = 250;
+
+/// The most slots of a walk's order kept to hand out again: each pass looks
+/// up all it keeps, to leave out those served or changed since.
+const HANDED_MOST: usize = 1024;
+
+/// Walks asked for more than this many slots (a bake's) do not replace the
+/// order handed out again.
+const HANDED_ASK: usize = 4096;
 
 /// A bit for each slot of a heap's [`TextureQueue`], changed under its lock
 /// and read without it: most of the 50,000 descriptors a frame written,
@@ -984,17 +1027,23 @@ impl TextureQueue {
 
     fn insert(&mut self, index: u32, waiting: Waiting) {
         self.forget_hold(index);
-        let old = self.slots.insert(index, waiting);
-        if old.is_none() {
-            self.queued.set(index, true);
+        let due = waiting.due;
+        match self.slots.insert(index, waiting) {
+            Some(old) => {
+                self.by_due.remove(&(old.due, index));
+            }
+            None => self.queued.set(index, true),
         }
+        self.by_due.insert((due, index));
+        self.handed.changed(index);
     }
 
     fn take_out(&mut self, index: u32) -> bool {
         self.forget_hold(index);
         let old = self.slots.remove(&index);
         let was = old.is_some();
-        if was {
+        if let Some(old) = old {
+            self.by_due.remove(&(old.due, index));
             self.queued.set(index, false);
         }
         was
@@ -1133,11 +1182,74 @@ impl TextureQueue {
     }
 
     fn edit_wait(&mut self, index: u32, write: u64, edit: impl FnOnce(&mut Waiting)) -> bool {
-        let Some(w) = self.slots.get_mut(&index).filter(|w| w.write == write) else {
+        let TextureQueue {
+            slots,
+            by_due,
+            handed,
+            ..
+        } = self;
+        let Some(w) = slots.get_mut(&index).filter(|w| w.write == write) else {
             return false;
         };
+        let was = w.due;
         edit(w);
+        if w.due != was {
+            by_due.remove(&(was, index));
+            by_due.insert((w.due, index));
+            if w.due < was {
+                handed.changed(index);
+            }
+        }
         true
+    }
+
+    /// The order of the last walk ([`Handed`]) to hand out at `frame`, up to
+    /// `max` slots, while it is young and has slots left: the slots due
+    /// since the walk (written, or due sooner, or their frame come), newest
+    /// write first, ahead of those of the walk still due as they were.
+    fn hand_again(&mut self, frame: u64, max: usize, now: u64) -> Option<Vec<(u32, u64)>> {
+        let TextureQueue {
+            slots,
+            by_due,
+            handed,
+            ..
+        } = self;
+        if max > handed.max
+            || frame < handed.frame
+            || now.saturating_sub(handed.at_ms) >= HANDED_MS
+            || handed.since.len() > HANDED_MOST
+        {
+            return None;
+        }
+        let come = (frame > handed.frame)
+            .then(|| by_due.range((handed.frame + 1, 0)..=(frame, u32::MAX)))
+            .into_iter()
+            .flatten()
+            .map(|&(_, index)| index);
+        let mut new: Vec<(u64, u32)> = handed
+            .since
+            .drain(..)
+            .chain(come)
+            .filter_map(|index| {
+                let w = slots.get(&index)?;
+                (w.due <= frame).then_some((w.write, index))
+            })
+            .collect();
+        new.sort_unstable();
+        new.dedup();
+        let fresh: std::collections::HashSet<u32> = new.iter().map(|v| v.1).collect();
+        handed.order.retain(|&(index, write)| {
+            !fresh.contains(&index)
+                && slots
+                    .get(&index)
+                    .is_some_and(|w| w.write == write && w.due <= frame)
+        });
+        handed
+            .order
+            .splice(0..0, new.iter().rev().map(|&(write, index)| (index, write)));
+        handed.order.truncate(HANDED_MOST);
+        handed.frame = frame;
+        (!handed.order.is_empty()).then(|| handed.order[..handed.order.len().min(max)].to_vec())
     }
 
     /// Slot `index` is up to date: out of the queue until written again.
@@ -2086,8 +2198,12 @@ impl HostHeap {
         max: usize,
         wanted: &[(u32, u64)],
     ) -> (Vec<(u32, u64)>, [u64; 5]) {
+        enum Got {
+            Kept(Vec<(u32, u64)>),
+            Walked(Due, u64),
+        }
         let (due, census, mut priority) = {
-            let textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
+            let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
             let priority: Vec<_> = wanted
                 .iter()
                 .filter_map(|&(slot, stamp)| {
@@ -2096,10 +2212,39 @@ impl HostHeap {
                         .then_some((slot, w.write))
                 })
                 .collect();
-            let (due, census) = textures.due_and_census(frame, max > 0);
-            (due, census, priority)
+            // The order the last walk made, while it is young: no walk.
+            let now = crate::host::now_ms();
+            if let Some(kept) = textures.hand_again(frame, max, now) {
+                (Got::Kept(kept), textures.handed.census, priority)
+            } else {
+                // What changes from here on is put in the order this walk
+                // makes, once it is kept.
+                if max <= HANDED_ASK {
+                    textures.handed.since.clear();
+                }
+                let (due, census) = textures.due_and_census(frame, max > 0);
+                (Got::Walked(due, now), census, priority)
+            }
         };
-        let mut order = TextureQueue::in_order(due, max, frame);
+        let mut order = match due {
+            Got::Kept(kept) => kept,
+            Got::Walked(due, at_ms) => {
+                let order = TextureQueue::in_order(due, max, frame);
+                if max <= HANDED_ASK {
+                    let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
+                    let since = std::mem::take(&mut textures.handed.since);
+                    textures.handed = Handed {
+                        order: order[..order.len().min(HANDED_MOST)].to_vec(),
+                        at_ms,
+                        frame,
+                        max,
+                        census,
+                        since,
+                    };
+                }
+                order
+            }
+        };
         if !priority.is_empty() {
             let mut at = (frame % 4) as usize;
             for item in priority.drain(..) {
