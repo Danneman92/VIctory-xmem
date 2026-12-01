@@ -1,6 +1,6 @@
 # What is left for frame rate, and what each option would take
 
-Status: final, 2026-12-01, branch `perf`. Written at the end of the measurement session recorded in `docs/PERF-PLAN.md` (steps 1 to 16), then revised after six reviews of the draft (issue 1 of the fork). The merged findings, three independent verdicts on each and the tally are in `docs/reviews/issue-1/`; a finding was worked in when at least two of three verdicts found it true. Nothing in this document is built. Where a statement is an inference and not a measurement, it says so.
+Status: final, 2026-12-01, branch `perf`. Written at the end of the measurement session recorded in `docs/PERF-PLAN.md` (steps 1 to 16), then revised after six reviews of the draft (issue 1 of the fork). The merged findings, three independent verdicts on each and the tally are in `docs/reviews/issue-1/`; a finding was worked in when at least two of three verdicts found it true. When it was written nothing in it was built. Built since, the same day: the instrument of section 5 step 2, option A's counters, option G's count and switch, and the floor test with option B's variants; section 8 lists them, and section 6 has the floor's numbers. Where a statement is an inference and not a measurement, it says so.
 
 ## 1. Where we are
 
@@ -83,22 +83,22 @@ Because no pipeline stands out, a fix has to be something every translated dispa
 - What each dispatch and draw sets before it runs: a block of root constants per stage on every draw, not compared with the last values; root views set again on every draw; and in the driver a copy of the push data into an upload buffer whose address the shader then has to load.
 - The floor of the stack itself: what a trivial dispatch followed by a barrier costs through vkd3d-proton and RADV on this card.
 
-Gain: section 6 has the first numbers. The title's small dispatches cost far more than a trivial dispatch on this stack: by the mix used there, about 10 ms of the 18 ms of compute a frame lies above that floor [inference; not calibrated, section 6 names what it rests on]. Whatever the gap turns out to be, it is a ceiling on what this option can gain and not the gain: part of what lies above the floor is the title's own work, which no fix here removes. Mesh draws have not been measured this way yet.
+Gain: section 6 has the numbers. The title's small dispatches cost far more than a trivial dispatch on this stack: about 12 ms of the 18 ms of compute a frame lies above the floor timed on the card [inference; not calibrated, section 6 names what it rests on]. Whatever the gap turns out to be, it is a ceiling on what this option can gain and not the gain: part of what lies above the floor is the title's own work, which no fix here removes. The stand-ins of step 3, stacked on every waiting dispatch, come to about 2 ms of it (section 6) [inference, a rough estimate and not a bound].
 
 First steps, none needs the game:
 1. Done: the floor on the card (section 6).
-2. Make the two sides comparable. The title was timed with a resolve and its wait after every dispatch, the floor without. Run the floor test through `rtstamps` as the game is stamped, then with the resolve put off to the end of the list. And change `rtstamps` to resolve once per list at close, as `host/tiles.rs` does (deep dive, section 5, solution 2), so that the next diagnostics run times the title the way the floor is timed.
-3. Find what lifts a dispatch from the floor to the title's 5 to 8 microseconds, with variants of the same test, one change at a time. Every variant runs with the card's clocks held up: the keep-awake thread of `host/awake.rs` beside it (its own small load is then part of what is measured) or warm-up rounds before the timed ones, and the clock is recorded with the result. The variants:
+2. Done: the two sides made comparable. `rtstamps` resolves once per list at close (section 8), and the floor test is stamped both ways (section 6): a resolve after every dispatch, as the game was stamped, adds 0.83 microseconds to each.
+3. Done for stand-ins (section 6): what lifts a dispatch from the floor, with variants of the same test, one change at a time. Every variant ran with the card's clocks held up and the clock recorded. The variants:
    - a direct `Dispatch(1, 1, 1)` in place of the indirect one: the floor is all indirect, and most of the title's small dispatches are direct (134 of the 976 listed ones a frame take their size from a record);
    - a barrier alone between two dispatches, with no clamp dispatch, in the kinds the title sends and on a list with precise barriers as in the game. No row of the floor test has this: its barriers are legacy ones and come with a clamp;
    - another pipeline for every dispatch;
    - root constants and tables set before every dispatch as `State::bind` does, in front of a shader that reads them. RADV passes the constants a shader reads to it in registers, as many as it has free and 32 at most, and uploads the block only for a shader that reads more than that or reads at a computed place (`radv_shader_info.c`, `radv_shader_args.c`). A shader that ignores its constants, or reads a few, uploads nothing and loads nothing, and the variant would clear a cost it never met. So the shader reads all it is given, at the sizes translated pipelines really get, with one case past the register limit, and the variant runs with `nosam` too, which puts that upload in system memory as in the game;
    - a shader that loads from memory the CPU shares, against card memory;
    - loads that depend on each other, built like the translator's own chain: the record, then a row of the records' table (`record_range` in `crates/victory-shader/src/emit/lower.rs`) or two probes of the places table (`record_slot`), then the data;
-   - last, all of them together in the title's mix. If the single costs do not add up to the combined one, or the combined one not to the title's, something is still missing.
-4. The same test for small indirect mesh draws.
-5. From the run's list, read three pipelines of the small frequent kind in translated form next to the title's original: loads from memory per thread and what depends on what. Then run two or three of them as translated in the harness, with made-up records. That times the real shader alone and not a stand-in. Section 6 says where to pick them: most of the gap is in about 120 listed small pipelines.
-6. Then fix what the variants point at: skip state that did not change, or change how translated shaders reach their data.
+   - last, all of them together in the title's mix. If the single costs do not add up to the combined one, or the combined one not to the title's, something is still missing. They do not: section 6.
+4. Done: the same test for small indirect mesh draws (section 6).
+5. Next. From the run's list, read three pipelines of the small frequent kind in translated form next to the title's original: loads from memory per thread and what depends on what. Then run two or three of them as translated in the harness, with made-up records. That times the real shader alone and not a stand-in. Section 6 says where to pick them: most of the gap is in about 120 listed small pipelines.
+6. Then fix what the variants point at: skip state that did not change, or change how translated shaders reach their data. The floor's first pointer is `nosam` with push data past the register step (section 6).
 
 Effort: days per finding. Risk: low to medium, and of the visual kind.
 
@@ -137,12 +137,12 @@ This is correctness, but it is here and not under F for two reasons. It is hours
 | Option | Possible gain | Effort | Risk | Decided by |
 |---|---|---|---|---|
 | A. Second queue | 0 to 17 ms a frame | Weeks | High, hangs | Form 1: how much work the title's own compute queue carries. Form 2: the share of compute time in long stretches and what reads their results. Stretch length alone does not decide |
-| B. Cheaper pieces | A ceiling of about 10 ms a frame in compute [inference, not calibrated]; the gain is some part of it. Mesh draws not measured | Days per finding | Low to medium | The variants of the floor test, after the two sides are made comparable |
+| B. Cheaper pieces | A ceiling of about 12 ms a frame in compute [inference, not calibrated]; the gain is some part of it. The floor's stand-ins come to about 2 ms of it by a rough estimate; small indirect mesh draws cost twice as much with `nosam` (section 6) | Days per finding | Low to medium | The title's own shaders in the harness (first step 5); the run without `nosam` |
 | C. Native backend | Unknown, not the row itself | Months | High | Not proposed |
 | D. Title settings | Whatever fewer draws give | One run for the console profile; an hour for the menu | None | The `draws` figure with `CONSOLE=series-s`; looking in the menu |
 | E. Frame generation | Shown frames, not real ones | One run to try | Low | One test run. Why it is off is not recorded |
 | F. Correctness | No frame rate | Days | Low | Your priority |
-| G. Clamp rule for mesh records | None: a fuller frame costs more | Hours | Low | The count of zeroed records |
+| G. Clamp rule for mesh records | None: a fuller frame costs more | Hours | Low | The count of such records on the frame line, then `VICTORY_MESH_ONE_DIMENSIONAL=1` (section 8) |
 
 Open between the pieces. None of these is built or measured here; the estimates are the plan's and the deep dive's own:
 
@@ -161,10 +161,10 @@ Open between the pieces. None of these is built or measured here; the estimates 
 ## 5. Proposed order
 
 1. Done: the diagnostics run of step 16 and the floor test are in section 6.
-2. No game needed. First the instrument: `rtstamps` resolves once per list, counts empty dispatches and keeps a small histogram per pipeline (section 6); the floor test stamped both ways. Then option B's variants (first steps 3 and 4), with the card's clocks held up, and with and without `nosam`. This is the lead: the title's small dispatches cost several times a trivial one.
-3. One control run of the normal build with every test switch off. The two runs since the Mesa rebuild were 2 to 3 ms slower at 8,000 draws than the two before it; until that is explained, no new number can be compared with an old one. The run can carry the count of mesh records the clamp zeroes, which changes nothing that is drawn.
-4. Three single runs against that control, in any order: without `nosam`; with `CONSOLE=series-s` (option D); with the clamp's changed rule (option G), which then is the new baseline of the fuller frame.
-5. The next diagnostics run: the resolve once per list, the pipeline list uncut and without the host's own scopes, option A's counters. The gap of section 6 is worked out again from it.
+2. Done (section 8): the instrument (`rtstamps` resolves once per list, counts empty dispatches and keeps a small histogram per pipeline) and the floor test stamped both ways; then option B's variants (first steps 3 and 4), with the card's clocks held up, and with and without `nosam`. Results in section 6. The lead held: the title's small dispatches cost far more than any stand-in, and the next step of B is the title's own shaders (first step 5).
+3. One control run of the normal build with every test switch off. The two runs since the Mesa rebuild were 2 to 3 ms slower at 8,000 draws than the two before it; until that is explained, no new number can be compared with an old one. The runtime changed too: `env.sh` now picks the newest GE-Proton, 11-16 (section 8), so this run is also the first on it. The frame line now carries the count of mesh records with y or z at 0, which changes nothing that is drawn.
+4. Three single runs against that control, in any order: without `nosam`, which the floor test now favours (section 6); with `CONSOLE=series-s` (option D); with the clamp's changed rule (`VICTORY_MESH_ONE_DIMENSIONAL=1`, option G), which then is the new baseline of the fuller frame.
+5. The next diagnostics run, with `VICTORY_RT_STAMPS=1`: the resolve once per list, the pipeline list uncut and without the host's own scopes, option A's counters, all built (section 8). The gap of section 6 is worked out again from it.
 6. Then choose. B as far as the variants carry. A in its first form if the title's own compute queue carries real work, in its second if compute time sits in long stretches whose results are not read at once. The open items of section 4, which now count against a target of a few ms. Otherwise F. E can be tried at any point; it costs one run.
 
 ## 6. Numbers from the diagnostics run of 2026-12-01
@@ -236,6 +236,55 @@ Reading:
 
 The driver setting. `run.sh` adds `nosam` to `RADV_PERFTEST` for every game run (it came with upstream commit `2773fdf`, with no reason given). With it RADV puts its command buffers, and the upload buffer that holds push data, in system memory and not in VRAM (`radv_amdgpu_cs_domain`). A shader that reads push data beyond its inline registers then loads it from there. The floor test ran without `nosam`. So one game run without it, and the floor variants with it, are cheap A/Bs. The deep dive's sentence that the upload buffer is in VRAM on this machine holds only without `nosam` and is corrected there.
 
+### The floor timed on the card, with option B's variants
+
+`indirect::floor::floor_compute` and `indirect::floor::floor_mesh` (`crates/victory-gpu/src/indirect/floor.rs`, ignored tests), run later the same day on the RX 7900 XT, without and with `nosam`. One variant is one list of 2,355 dispatches (or mesh draws) of one thread group, timed on the card by one timestamp pair around the whole list. 32 warm-up lists, then 8 timed ones, all sent back to back; best of the 8. Shaders are DXIL (`deps/dxc`). The numbers below are from the pass with a keep-awake load on a second queue (its own load is in them); the shader clock, read from sysfs while the lists ran, was 2,600 to 2,790 MHz in that pass, at a median of 2,750 or more in every row. Warm-up alone did not hold the clock up for the light rows: they ran at about 1.6 GHz, and the floor read 0.071 microseconds against 0.041. vkd3d-proton puts its upload heap in VRAM in both settings on this machine, so memory the CPU shares is the custom write-back heap, as title memory read in place is.
+
+Microseconds a dispatch, without and with `nosam`:
+
+| Variant | Off | On |
+|---|---|---|
+| Floor: indirect, one pipeline, state set once | 0.041 | 0.041 |
+| Stamp pair around every dispatch, resolved after each (the game until now) | 0.870 | 0.865 |
+| The same pairs resolved at the list's end in runs of 8 to 128, 22 calls (`rtstamps` now) | 0.130 | 0.130 |
+| Direct `Dispatch(1, 1, 1)` | 0.007 | 0.007 |
+| Precise barrier after every dispatch (`waits::after(COMPUTE)`) | 0.438 | 0.417 |
+| Precise barrier after every third | 0.147 | 0.139 |
+| Precise barrier on draws after every dispatch (`waits::after(DRAWS)`), every third | 0.451, 0.166 | 0.439, 0.161 |
+| Precise barrier on every shader after every dispatch (`waits::after(SHADERS)`), every third | 0.506, 0.182 | 0.495, 0.180 |
+| Legacy UAV barrier after every dispatch | 0.747 | 0.821 |
+| Another of 8 pipelines every dispatch | 0.106 | 0.106 |
+| 8 to 40 root constants and views, all read, set every dispatch | 0.054 | 0.054 |
+| 16 or 64 words loaded, any heap; dependent chains | 0.041 | 0.041 |
+| All together: indirect, precise barrier every third, 8 pipelines, 40 constants and views, loads from shared memory, four record chains | 0.729 | 0.866 |
+| Indirect `DispatchMesh` of one group, one small triangle or none | 0.198 | 0.388 |
+| Direct `DispatchMesh` of one group | 0.017 | 0.017 |
+
+Without a wait between them, one-group dispatches overlap and hide what each one loads. So every cost was measured again behind a precise barrier after every dispatch, against that barrier alone (0.438 off, 0.417 on). What each adds:
+
+| Behind a barrier, added to each dispatch | Off | On |
+|---|---|---|
+| Another of 8 pipelines | +0.03 | +0.04 |
+| 4 or 8 root constants alone | 0 to +0.01 | 0 |
+| 16 to 60 root constants alone, set once or every dispatch | +0.01 to +0.12 | +0.56 to +0.59 |
+| Views alone (a constant buffer, two one-view tables, a root SRV and UAV) | +0.13 | +0.13 |
+| 8 to 40 root constants and the views | +0.26 to +0.35 | +0.83 to +0.88 |
+| 16 words from card memory, a new line each | +0.27 | +0.27 |
+| 16 to 64 words from shared write-back memory | +0.60 to +0.83 | +0.58 to +0.79 |
+| Record chain, four times (record, row of the records' table, data) | +0.49 | +0.49 |
+| The same twelve loads, independent | +0.02 | +0.02 |
+
+Reading:
+
+- The floor of section 6 above was the CPU's wall time over whole submissions, without held clocks. On the card a dispatch that waits costs about 0.42 microseconds with its barrier, and one that does not 0.04. Rows 1 to 3 of `batch_costs` (0.2, 2.9, 12 microseconds) measure the clamps and the CPU, not the floor.
+- The game's stamps cost 0.83 microseconds a dispatch by themselves; the resolve once per list costs 0.09. The row of resolves in runs and the `after(DRAWS)` and `after(SHADERS)` rows come from a second pass, `floor_followup`, in which `after(COMPUTE)` read 0.430 and 0.420 and the clock was 2,490 to 2,780 MHz.
+- `nosam` makes push data past a certain size cost about 0.56 microseconds a dispatch that waits, whether it is set once or every time, and about 0.86 with views beside the constants. It is a step, not a slope, and it follows the size of the root signature, not the count of constants: nothing at 10 words (8 constants and a root UAV), the full cost from 16 words on (8 constants with the views, or 16 constants alone), the same up to 62. Without `nosam` the same rows cost 0.01 to 0.35. [Inference: past the step RADV loads the push data from its upload buffer, which `nosam` puts in system memory, and the barrier's cache flush makes every dispatch fetch it again. Where the step sits does not match the 32 words of `radv_shader_info.c`; vkd3d-proton's push layout, or RADV's register budget for this shader, probably moves it. Not checked.]
+- Small indirect mesh draws cost 0.20 microseconds each back to back, and 0.39 with `nosam`; direct ones 0.017 either way. [Inference: if most of the title's 6,400 to 8,150 mesh draws a frame are indirect, as step 15's 7,516 indirect executions suggest, and the rate carries over to the game, `nosam` costs about 1.2 ms a frame in mesh draws alone.]
+- The precise barrier is cheaper than the legacy UAV barrier (0.44 against 0.75), and `nosam` adds 0.08 to each legacy one and nothing to a precise one.
+- The gap of section 6, worked out again [inference]: the floor of the mix is about 830 times 0.42 plus 1,800 times 0.04 microseconds, 0.4 ms a frame. The title's 12.8 ms are sums of intervals stamped the old way; on the floor, that way lengthens an interval by about 0.14 microseconds (a mean of 0.21 against 0.07 resolved once per list), 0.4 ms over 2,600 dispatches. So about 12 ms of compute a frame lies above the floor.
+- The stand-ins come to little of it [inference, a rough estimate]: stacked behind every one of the 830 waits, constants and views with `nosam`, loads from shared memory and a record chain add about 2.1 microseconds each, 1.8 ms a frame. Dispatches without a wait showed no cost from any of them. The rest is the title's own shaders, which first step 5 of option B times.
+- Not covered: the test's shaders run one thread on zeroed data, and the chains read the same cached lines every time.
+
 ## 7. Open questions
 
 - With the resolve once per list: is the shortest dispatch of each pipeline close to its mean? If yes, the cost is the shader's own. If not, is it because its dispatches differ in size (the thread groups column), or does the same work take longer some of the time? Only the second would change option B. Pipelines dispatched from a record have no group count and stay undecided.
@@ -247,3 +296,15 @@ The driver setting. `run.sh` adds `nosam` to `RADV_PERFTEST` for every game run 
 - How many mesh records does the clamp zero a frame, and what does the frame cost with them drawn?
 - Did the rebuilt Mesa driver or its remade pipelines cost 2 to 3 ms, or was it the area?
 - Why did upstream turn frame generation off? The history does not say (commit `2773fdf`); only its author can.
+- Where does the step in the cost of push data under `nosam` sit, between root signatures of 10 and 16 words, and how many of the title's translated pipelines are past it?
+- How much of the 12 ms above the floor do the title's own shaders take, timed alone in the harness (option B, first step 5)?
+
+## 8. What is built
+
+All in the diagnostics build unless said otherwise; none of it changes what is drawn while its switch is off.
+
+- `rtstamps` (`VICTORY_RT_STAMPS=1`, `crates/victory-gpu/src/host/rtstamps.rs`). A list's stamp pairs are resolved once, when the list is closed, in one call for each run of the ring it took, and read back some frames later; no dispatch waits for its pair any more. The frame line gives, per frame: the title's dispatches by kind, the direct ones of no group, those behind a waiting barrier and their time, and pairs not written; the 12 slowest pipelines, each with a histogram of single dispatches by microseconds (under 1, 2, 4, 8, 16, 32, 64, and more). The host's own scopes (`port:` with `VICTORY_PORT_TIMES=1`, the sampled `game:` ones with `VICTORY_PASS_SAMPLE=1`) have a line of their own and are never mixed into the pipelines. Every 12th line gives the session's totals: every title pipeline by time, uncut, with its shortest dispatch, groups, empty and waited dispatches and its histogram.
+- Option A's counters, on the same switch. The compute-only stretches of each list: runs of the title's dispatches with no draw between them, by length (1, 2 to 3, 4 to 7, up to 128 and more), weighted by their stamped time, with how each ends (a barrier naming arguments final, another waiting barrier, none, the list's end) and the stretches and time whose next draw depends on them by the proxy of section 3 A. The title's barrier groups and its legacy barriers both count as barriers here. And the title's queues: runs sent (a submission, or its part between waits for memory values), host lists, dispatches and draws per frame, by queue and its list type.
+- Option G (every build). Both clamps count mesh records of x groups with y or z at 0 and dispatch records of no group: the clamp of one execution each record it bounds (a window clamped ahead of its executions once, its unfilled slots too), a batch once for each execution that reads the record. The frame line of indirect mesh dispatches gives both a frame. `VICTORY_MESH_ONE_DIMENSIONAL=1` runs such mesh records as (x, 1, 1); off by default, so the frame is drawn as before.
+- The floor test with option B's variants: `indirect::floor` above. Run it by name: `PKG=victory-gpu ./build.sh test --lib --no-run` in the build box, then the test executable under wine with `indirect::floor --ignored --nocapture --test-threads=1`, once more with `RADV_PERFTEST=nosam`. It needs `deps/dxc` (`VICTORY_DXCOMPILER` names another directory).
+- The runtime. `env.sh` picks the newest GE-Proton by version, not the first by name: GE-Proton11-16 since this day. [Its release notes](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-16) list a fix for a pointer offset that 11-15 brought under Xwayland while the pointer is held in the window; whether this title met it was not checked. This project uses its own vkd3d-proton, Mesa and DXGI, so 11-16's newer DXVK and vkd3d-proton do not apply. `./setup.sh fsr4` takes the FSR 4 bridge from the Proton in use. After a change of runtime, `./setup.sh prefix fsr4` puts this project's libraries and the new bridge into the prefix again. Tests under wine need the native libraries as `run.sh` asks for them: `WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b"`.
