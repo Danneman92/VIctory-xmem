@@ -441,12 +441,12 @@ Hitches. Every second of the three runs above, set against its frame time (the r
 
 - In the first run the card's idle time correlates with frame time at +0.91, the looks at +0.90, the changed textures found at +0.84, the time our threads take to translate the title's lists at +0.67.
 - The pass runs on a thread that records the frame, and nothing measured how long it took [inference: it is part of what the card waited for]. It now has a time per frame and is measured on the frame line; textures that do not fit come a frame or more later.
-- Correction, found after the runs below: the pass's figures "a frame" (pass, setup, bake and phase times, passes cut, left out and run) are five times too high in every run of this section. Their line comes every 5 s and gathers 5 s of passes, but was divided by the frames of the last second only. Read 52 ms a frame as about 10, 14 as about 3, and so on. Fixed in the build after the last run here.
+- Correction, found after the runs below: the pass's figures "a frame" (pass, setup, bake and phase times, passes cut, left out and run) are five times too high in every run of this section. Their line comes every 5 s and gathers 5 s of passes, but was divided by the frames of the last second only. Read 52 ms a frame as about 10, 14 as about 3, and so on. Fixed in the build after the last run here. The same divisor made these figures follow frame time by construction: the last second's frames are 1,000 / frame time, so each figure was its 5 s total times the frame time. Every correlation of the pass's figures with frame time in this section says nothing about the passes. The other counters on the 1 s lines (card idle, looks, present) are taken every second and are not affected.
 
 The run with the first bound (`play-20261201-201247`, from 19:14:48 UTC; 24 windows, 29.6 fps, 35.1 ms at 8,975 draws; fit 33.3 / 35.1 / 36.9 ms at 8,000 / 9,000 / 10,000 draws, spread 8.8 ms; the slowest second 71.5 ms):
 
 - The passes took 52 ms a frame, summed over the threads that ran them, and the longest single pass 275 ms. The bound held only in the passes without a budget of their own: those before a bake had 1,500 ms a frame, and the time before a pass's slots was not bounded at all.
-- Over the seconds, frame time follows the card's idle time (+0.96), the title's time in present (+0.95), the looks at uploaded textures (+0.90) and the passes' time (+0.84). In the slow seconds the passes took 89 ms a frame and the longest 196 ms; in the fast ones 32 and 38.
+- Over the seconds, frame time follows the card's idle time (+0.96), the title's time in present (+0.95) and the looks at uploaded textures (+0.90). (The passes' time, +0.84, is the divisor's doing: see the correction above.) In the slow seconds the passes took 89 ms a frame and the longest 196 ms; in the fast ones 32 and 38 (the first two five times too high).
 
 The run with the second bound (`play-20261201-202128`, from 19:23:48 UTC; the bound per frame and the bake passes inside it, not yet the allowance): 25 windows, 30.0 fps, 33.7 ms at 9,301 draws; fit 31.5 / 33.2 / 34.8 ms at 8,000 / 9,000 / 10,000 draws, spread 3.2 ms; the slowest second 42.0 ms, the worst window 26.7 fps. The user found it the steadiest run so far, with more visual faults.
 
@@ -456,7 +456,7 @@ The run with the second bound (`play-20261201-202128`, from 19:23:48 UTC; the bo
 The run with the allowance (`play-20261201-203138`, from 19:35:39 UTC): 24 windows, 31.7 fps, 31.9 ms at 9,105 draws (median 30.7 ms); fit 30.0 / 31.7 / 33.3 ms at 8,000 / 9,000 / 10,000 draws, spread 3.0 ms; one second over 42 ms (43.3), the worst window 28.7 fps. The best run of the day, past the target of 33.3 ms at 9,000 to 10,000 draws.
 
 - The passes took 14 ms a frame over all threads, down from 50; a single slot about 2 ms, at most 34 ms once.
-- 11 of the 14 ms were the look at what is due (phase 0, `texture_slots_wanted`: every due slot and the queue's census, under the queue's lock), in about five passes a frame, of which all but one were cut short at once. The pass time still follows frame time over the seconds (+0.97).
+- 11 of the 14 ms were the look at what is due (phase 0, `texture_slots_wanted`: every due slot and the queue's census, under the queue's lock), in about five passes a frame, of which all but one were cut short at once. (The pass time followed frame time over the seconds, +0.97, by the divisor alone.)
 - Built after it: one pass a frame for each heap (`HostHeap::index_pass_frame`, the newest frame kept with `fetch_max`, as frames are recorded overlapping); a second one is left out.
 
 The run with one pass a frame for each heap (`play-20261201-204956`, from 19:53:11 UTC): 25 windows, 33.2 fps by the windows' mean, 31.5 ms a frame (median 30.8 ms) at 9,242 draws; fit 31.8 / 32.2 / 32.6 ms at 8,000 / 9,000 / 10,000 draws, spread 4.7 ms; one second over 42 ms (50.7), the worst window 28.0 fps.
@@ -472,7 +472,7 @@ The run with the cheaper look (`play-20261201-205925`, from 20:03:16 UTC): 26 wi
 The run with the claim (`play-20261201-211407`, from 20:16:57 UTC): 26 windows, 30.1 fps, 34.8 ms a frame (median 32.3 ms) at 9,807 draws; fit 32.8 / 33.9 / 34.9 ms at 8,000 / 9,000 / 10,000 draws, spread 10.1 ms; one 5 s window at 77.8 ms (20:18:47), the worst window 25.4 fps.
 
 - The claim holds: the allowance was as low as −27 ms at a pass's start, and 1.7 passes a frame were left out. Still 4.0 passes ran a frame, 8.2 ms of setup.
-- The queue had 23,700 to 27,000 slots, 22,700 to 25,800 of them due, the oldest written 10,400 frames before. The passes spent the allowance on the walk and served little. The user hit two cars while driving in the run before; textures that late may include traffic or the road [inference, not shown by the log].
+- The queue line showed 23,700 to 27,000 slots, 22,700 to 25,800 of them due, the oldest written 10,400 frames before (the census of whichever heap last ran a pass, so not one queue over time). The passes spent much of the allowance on the walk. The user hit two cars while driving in the run before; textures that late may include traffic or the road [inference, not shown by the log].
 - Textures written by the title, from write to screen, over each run's window (from the `texture_late` lines; the line's own mean is since the start of the game):
 
 | Run | Shown in the window | Mean wait |
@@ -487,7 +487,7 @@ The run with the claim (`play-20261201-211407`, from 20:16:57 UTC): 26 windows, 
 
 The run with the kept order (`play-20261201-213214`, from 20:37:41 UTC): 26 windows, 31.4 fps, 32.0 ms a frame (median 32.0 ms) at 10,063 draws; fit 29.9 / 30.9 / 31.9 ms at 8,000 / 9,000 / 10,000 draws, spread 1.8 ms; no second over 42 ms (the slowest 37.2). The best fit and the smallest spread of the day, at the most draws.
 
-- The look at what is due fell to a third (4.4 against 8.2 in the line's units, five times too high; about 0.9 ms a frame). Due slots at the start were 1,463 of 25,337; by the end 25,624 of 26,164 again, the oldest written 15,765 frames before.
+- The look at what is due fell to a third (4.4 against 8.2 in the line's units, five times too high; about 0.9 ms a frame). The queue line showed 1,463 of 25,337 slots due at the start and 25,624 of 26,164 at the end; it is the census of whichever heap last ran a pass (bake passes included, counted a few frames ahead), so the two are of different queues and say nothing of a backlog growing or shrinking.
 - Title textures came to the screen 2.7 s after their write on average over the window, 104,000 of them (table above); the control showed 172,000 at 25 ms.
 - A single slot still took up to 18 ms (33.7 ms once) inside a pass.
 - Built after it: the pass's figures a frame are divided by the frames of their 5 s.
