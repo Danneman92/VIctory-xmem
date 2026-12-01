@@ -42,8 +42,10 @@ if [ -f "$root/run.conf" ]; then
 fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
 # RADV keeps its command buffers and push-data uploads in system memory
-# (nosam) unless NOSAM=0 (docs/ARCHITECTURE-PERF.md, section 6).
-if [ "${NOSAM:-1}" = 1 ]; then export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"; fi
+# (nosam) only with NOSAM=1: without it small draws and dispatches cost less
+# on the card and the picture flickers less (docs/RESEARCH-FRAME-RATE-HOST.md,
+# section 3.3).
+if [ "${NOSAM:-0}" = 1 ]; then export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"; fi
 if [ "${VICTORY_NATIVE_COMPUTE:-}" = 1 ] && [ -z "${VICTORY_NATIVE_COMPUTE_ONLY:-}" ]; then
   export VICTORY_NATIVE_COMPUTE_ONLY=$(win "$root/config/native-compute.txt")
 fi
