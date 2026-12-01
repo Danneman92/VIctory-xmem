@@ -131,7 +131,7 @@ Two kinds stand apart:
 
 - The large ones are steady: for the 27 with a fixed size the mean is 1.18 times the shortest. That is the shader's own work, on a full card. Nothing to gain there short of changing the shaders.
 - The small ones are not. Of the dispatches whose size the title gives directly, 59 % ask for one thread group and 83 % for 64 or fewer. Among the 14 pipelines with a steady size (609 dispatches a frame) the median mean is 6.2 microseconds and the median shortest 1.9; in 10 of the 14 the shortest is under a third of the mean. The most frequent pipeline of all (`e30970f1727063fd`, 424 times a frame, one group) has a mean of 2.0 microseconds and a shortest near zero.
-- So for the small dispatches the time is mostly not the shader running. A stamped interval ends when the card can go on past the dispatch, and what holds it varies from one dispatch to the next: the step before it still running, or what is set and loaded before the dispatch can start [inference for the cause; the spread is measured].
+- What the swing means: an interval is counted from the end of the work ahead of it (`host/rtstamps.rs`). A small dispatch with no barrier in front runs beside the one before it and finishes no later, so its interval is near zero. One behind a barrier runs alone, and its interval is its whole latency: launch, what the shader loads, done. A pipeline's mean mixes both. So the rows with a shortest near zero say nothing about their shaders, and a small step that runs alone costs more than its pipeline's mean: several microseconds [inference]. `512416d975ace48b` is a clean case: 6 groups, never under 9.6 microseconds, 31.7 on average.
 - 26 small pipelines (134 dispatches a frame) take their size from a record; for those the spread decides nothing.
 
 ### The floor of the stack
@@ -147,7 +147,8 @@ Two kinds stand apart:
 Reading:
 
 - A small dispatch costs 0.2 microseconds when nothing separates it from its neighbours, and about 3 with a second small dispatch and a barrier in front of it.
-- The title's small dispatches cost 5 to 8 microseconds each, with about one waiting barrier per three dispatches (about 830 waits for about 2,600 small dispatches). At the floor that mix would take about 830 times 3 plus 1,800 times 0.2 microseconds, 3 ms a frame. It takes about 12.8 ms (18.4 less the 5.6 of the large ones). So about 10 ms of compute a frame is above the floor [inference].
+- The title's small dispatches cost 5 to 8 microseconds each on average, with about one waiting barrier per three dispatches (about 830 waits for about 2,600 small dispatches). At the floor that mix would take about 830 times 3 plus 1,800 times 0.2 microseconds, 3 ms a frame. It takes about 12.8 ms (18.4 less the 5.6 of the large ones). So about 10 ms of compute a frame is above the floor [inference]. It sits in what a small step of the title does when it runs alone and the test's trivial one does not: what its shader loads and from where (descriptor records, title memory that stays in system RAM), and what is set before it.
+- The floor figures are timed on the CPU over the whole submission, with its sending and the wait for it, so they are upper bounds.
 - The caveats: the floor test repeats one pipeline with a trivial shader and sets nothing between dispatches. The title changes pipeline and bindings before nearly every dispatch (step 15: 4,458 of 7,516 indirect executions follow a binding change, 1,710 a pipeline change), and its shaders load from memory. Which of these makes up the gap is what the variants in option B measure.
 - The third row is a hint in that direction: the same dispatch count costs four times as much when the dispatch in front binds more and reads its input from memory shared with the CPU.
 
