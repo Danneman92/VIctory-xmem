@@ -2374,16 +2374,6 @@ impl HostHeap {
         textures.later(index, write, frame, most);
     }
 
-    /// Title slot `index` waits for its texture's host copy, made on another
-    /// thread (`crate::resource::make_aside`): looked at again from frame
-    /// `due`, as it was otherwise (no look counted).
-    pub(crate) fn texture_slot_wait(&self, index: u32, write: u64, due: u64) {
-        self.textures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .edit_wait(index, write, |w| w.due = w.due.max(due));
-    }
-
     /// See [`TextureQueue::hold`].
     pub(crate) fn texture_slot_held(&self, index: u32, write: u64) {
         self.textures
@@ -3504,7 +3494,12 @@ impl HostHeap {
         {
             return Some(view);
         }
+        let waited = crate::clock::Instant::now();
         let held = self.made.lock(index);
+        crate::texture::action_memory::LOCK_WAIT_LONGEST_US[1].fetch_max(
+            waited.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let shown = self.made.get(index).unwrap_or(0);
         let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
         let Some(view) = view else {

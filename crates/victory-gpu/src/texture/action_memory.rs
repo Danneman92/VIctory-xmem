@@ -93,8 +93,8 @@ pub(crate) struct Pass {
     pub(crate) admitted: [u32; 3],
     #[cfg(feature = "diagnostics")]
     cpu: (u64, u64),
-    ns: [u64; 9],
-    calls: [u32; 9],
+    ns: [u64; PHASES],
+    calls: [u32; PHASES],
 }
 impl Pass {
     pub(crate) fn start() -> Option<Self> {
@@ -107,28 +107,76 @@ impl Pass {
             reused: 0,
             bake: super::BAKING.get(),
             admitted: [0; 3],
-            ns: [0; 9],
-            calls: [0; 9],
+            ns: [0; PHASES],
+            calls: [0; PHASES],
             #[cfg(feature = "diagnostics")]
             cpu: crate::copystat::thread_times(),
         })
     }
 }
+/// The phases of a pass over textures picked by index ([`phase`]).
+pub(crate) const PHASES: usize = 11;
+
 /// Since the last frame line, the microseconds of each phase below over all
 /// passes, and the longest single call of each: always, for the frame line
 /// (`picked_textures`); per pass as well with `VICTORY_ROOM_TIMING`.
-pub(crate) static PHASE_US: [std::sync::atomic::AtomicU64; 9] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
-pub(crate) static PHASE_LONGEST_US: [std::sync::atomic::AtomicU64; 9] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+pub(crate) static PHASE_US: [std::sync::atomic::AtomicU64; PHASES] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; PHASES];
+pub(crate) static PHASE_LONGEST_US: [std::sync::atomic::AtomicU64; PHASES] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; PHASES];
+
+/// Since the last frame line, the longest wait, in microseconds, to take
+/// the locks the view phases (3, 9, 10) take: the map of placed textures
+/// (`crate::resource::texture_at`), a host slot's (`HostHeap::mirror`), a
+/// host copy's (`crate::resource::host_resource`). Their longest calls took
+/// 10 to 25 ms where making a host copy takes some 14 µs (run
+/// `play-20261201-221810`): these say whether the rest is waiting.
+pub(crate) static LOCK_WAIT_LONGEST_US: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// Takes `lock` and notes the wait as [`LOCK_WAIT_LONGEST_US`]`[which]`.
+pub(crate) fn lock_timed<T>(
+    lock: &std::sync::Mutex<T>,
+    which: usize,
+) -> std::sync::MutexGuard<'_, T> {
+    let start = crate::clock::Instant::now();
+    let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    LOCK_WAIT_LONGEST_US[which].fetch_max(start.elapsed().as_micros() as u64, Relaxed);
+    held
+}
+
+/// The longest fingerprint since the last frame line: microseconds, bytes,
+/// and whether any of them lay on the card (read through the bus, a
+/// hundredth or less of the speed of the PC's memory). Phase 1's longest
+/// calls took 13 to 40 ms (run `play-20261201-221810`).
+pub(crate) static FINGERPRINT_LONGEST: std::sync::Mutex<(u64, u64, bool)> =
+    std::sync::Mutex::new((0, 0, false));
+
+/// [`crate::texture::fingerprint_blank`] as phase 1, the longest noted
+/// with its size ([`FINGERPRINT_LONGEST`]).
+pub(crate) fn fingerprint(pass: &mut Option<Pass>, at: u64, len: u64) -> (u64, bool) {
+    let start = crate::clock::Instant::now();
+    let made = phase(pass, 1, || crate::texture::fingerprint_blank(at, len));
+    let us = start.elapsed().as_micros() as u64;
+    if us >= PHASE_LONGEST_US[1].load(Relaxed) {
+        let mut longest = FINGERPRINT_LONGEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if us > longest.0 {
+            *longest = (us, len, crate::um::touches_card(at as usize, len as usize));
+        }
+    }
+    made
+}
 
 /// Times a phase of a pass over textures picked by index:
-/// 0 queue setup, 1 fingerprint, 2 mapped bytes, 3 resolve/create view,
-/// 4 compare entire source, 5 begin copy worker, 6 stage requested read,
-/// 7 update slot/after, 8 check backing range after upload.
+/// 0 queue setup, 1 fingerprint, 2 mapped bytes, 3 the host slot's view
+/// (`HostHeap::mirror`) or the title's, 4 compare entire source, 5 begin copy
+/// worker, 6 stage requested read, 7 update slot/after, 8 check backing range
+/// after upload, 9 the placed texture's resource (`placed_texture`), 10 its
+/// host copy (`crate::resource::host_resource`).
 #[inline]
 pub(crate) fn phase<T>(pass: &mut Option<Pass>, n: usize, f: impl FnOnce() -> T) -> T {
-    use std::sync::atomic::Ordering::Relaxed;
     let start = crate::clock::Instant::now();
     let val = f();
     let ns = start.elapsed().as_nanos() as u64;

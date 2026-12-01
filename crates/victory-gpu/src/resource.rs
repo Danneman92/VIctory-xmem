@@ -1623,7 +1623,7 @@ fn hosted_for(this: This, make: bool, fit: Option<(u32, &std::cell::Cell<bool>)>
     if r.desc.dimension == BUFFER {
         return None;
     }
-    let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    let mut made = crate::texture::action_memory::lock_timed(&r.host.made, 2);
     if let Some((first, new)) = fit {
         new.set(made.is_none());
         if !fills(&r.desc) {
@@ -3375,94 +3375,6 @@ fn trim_placed_later(length: usize) {
     }
 }
 
-/// Host copies made by [`make_aside`] since the last frame line: how many,
-/// their microseconds in all, the longest, and asks left out with the
-/// queue full.
-#[cfg(windows)]
-pub(crate) static MADE_ASIDE: [std::sync::atomic::AtomicU64; 4] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
-
-/// Textures waiting for [`make_aside`]'s thread at most.
-#[cfg(windows)]
-const ASIDE_MOST: usize = 64;
-
-/// The textures handed to [`make_aside`]'s thread and not made yet.
-#[cfg(windows)]
-static ASIDE: std::sync::Mutex<std::collections::BTreeSet<usize>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-/// Whether title texture `this` has no host copy yet, without waiting for
-/// one being made: handed to [`make_aside`], or its copy's lock held (its
-/// making holds it throughout, 20 ms and more) count as none. ([`host_waits`]
-/// waits for that lock: the texture pass, back at a slot a frame after it
-/// handed its texture aside, waited out the making it handed away.)
-#[cfg(windows)]
-pub(crate) fn host_copy_pending(this: This) -> bool {
-    if this.is_null() {
-        return false;
-    }
-    if ASIDE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(&(this as usize))
-    {
-        return true;
-    }
-    let r = resource(this);
-    if r.desc.dimension == BUFFER || r.host.refused.load(std::sync::atomic::Ordering::Relaxed) {
-        return false;
-    }
-    match r.host.made.try_lock() {
-        Ok(made) => made.is_none(),
-        Err(std::sync::TryLockError::WouldBlock) => true,
-        Err(std::sync::TryLockError::Poisoned(made)) => made.into_inner().is_none(),
-    }
-}
-
-/// Makes the host copy of title texture `this` on a thread of its own,
-/// once (asked again while it waits, nothing more). The texture pass made
-/// it on the thread that records a frame, in the pass's phase 3, whose
-/// longest single calls took 20 to 28 ms several times a minute (run
-/// `play-20261201-215941`) [inference: the making of the host copy]. Left
-/// out while [`ASIDE_MOST`] wait: asked again by the next pass.
-#[cfg(windows)]
-pub(crate) fn make_aside(this: This) {
-    use std::sync::atomic::Ordering::Relaxed;
-    use std::sync::mpsc::{SyncSender, sync_channel};
-    static MAKER: std::sync::OnceLock<Option<SyncSender<Placed>>> = std::sync::OnceLock::new();
-    let Some(sender) = MAKER.get_or_init(|| {
-        let (sender, receiver) = sync_channel::<Placed>(ASIDE_MOST);
-        std::thread::Builder::new()
-            .name("host texture maker".into())
-            .spawn(move || {
-                while let Ok(texture) = receiver.recv() {
-                    let began = crate::clock::Instant::now();
-                    let _ = hosted(texture.this(), true);
-                    let took = began.elapsed().as_micros() as u64;
-                    MADE_ASIDE[0].fetch_add(1, Relaxed);
-                    MADE_ASIDE[1].fetch_add(took, Relaxed);
-                    MADE_ASIDE[2].fetch_max(took, Relaxed);
-                    ASIDE
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&(texture.this() as usize));
-                }
-            })
-            .ok()?;
-        Some(sender)
-    }) else {
-        return;
-    };
-    let mut waiting = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
-    if !waiting.insert(this as usize) {
-        return;
-    }
-    if sender.try_send(Placed::retain(this)).is_err() {
-        waiting.remove(&(this as usize));
-        MADE_ASIDE[3].fetch_add(1, Relaxed);
-    }
-}
-
 /// Width, height and format of texture `this` (`None` for a buffer), for
 /// `crate::texback`'s kinds.
 #[cfg(windows)]
@@ -3553,7 +3465,7 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<Placed> {
     key[1] = 0;
     key[13] = 0;
     let desc = &key;
-    let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = crate::texture::action_memory::lock_timed(&PLACED_TEXTURES, 0);
     if let Some(&r) = map.get(&(address, *desc)) {
         return Some(Placed::retain(r as This));
     }

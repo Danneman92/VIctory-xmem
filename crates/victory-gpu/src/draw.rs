@@ -3606,9 +3606,8 @@ impl State {
                 } else if notified {
                     (false, false)
                 } else {
-                    let (now, blank) = phase(&mut measure, 1, || {
-                        crate::texture::fingerprint_blank(at, len)
-                    });
+                    let (now, blank) =
+                        crate::texture::action_memory::fingerprint(&mut measure, at, len);
                     if now == 0 {
                         host.texture_slot_recheck(
                             index,
@@ -3828,7 +3827,7 @@ impl State {
                     let _ = host.mirror(index, handle, true);
                 }
             };
-            let placed = phase(&mut measure, 3, || {
+            let placed = phase(&mut measure, 9, || {
                 view.as_ref()
                     .and_then(crate::descriptor::host::placed_texture)
             });
@@ -3840,18 +3839,9 @@ impl State {
                     continue;
                 }
             };
-            // A texture the title fills with no host copy yet: made on a
-            // thread of its own (`crate::resource::make_aside`), and the slot
-            // looked at again from the next frame. A bake needs it now.
-            if !baking
-                && crate::resource::title_fills(resource)
-                && crate::resource::host_copy_pending(resource)
-            {
-                crate::resource::make_aside(resource);
-                host.texture_slot_wait(index, write, frame + 1);
-                continue;
-            }
-            let texture = phase(&mut measure, 3, || crate::resource::host_resource(resource));
+            let texture = phase(&mut measure, 10, || {
+                crate::resource::host_resource(resource)
+            });
             let title_fills = texture.is_some_and(crate::texture::title_written);
             if !title_fills {
                 at_once();
@@ -3921,9 +3911,8 @@ impl State {
                 };
                 match memory {
                     Some((at, len)) => {
-                        let (print, blank) = phase(&mut measure, 1, || {
-                            crate::texture::fingerprint_blank(at, len)
-                        });
+                        let (print, blank) =
+                            crate::texture::action_memory::fingerprint(&mut measure, at, len);
                         if blank {
                             HEAP_TEXTURES_BLANK[0].fetch_add(1, Ordering::Relaxed);
                         }
@@ -4087,9 +4076,8 @@ impl State {
             match memory {
                 // Whole and uploaded: looked at again (see above).
                 Some((at, len)) => {
-                    let (print, blank) = phase(&mut measure, 1, || {
-                        crate::texture::fingerprint_blank(at, len)
-                    });
+                    let (print, blank) =
+                        crate::texture::action_memory::fingerprint(&mut measure, at, len);
                     if blank {
                         HEAP_TEXTURES_BLANK[0].fetch_add(1, Ordering::Relaxed);
                     }

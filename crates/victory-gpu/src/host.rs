@@ -7559,21 +7559,25 @@ impl Meter {
             let [setup_us, longest_setup_us, longest_slot_us, bake_us] = [0, 1, 2, 3]
                 .map(|i| crate::draw::INDEX_PASS_SPLIT[i].swap(0, Ordering::Relaxed) as f64);
             // By phase of the pass (`crate::texture::action_memory::phase`).
-            let phases = |of: &[std::sync::atomic::AtomicU64; 9], per_frame: bool| {
-                of.each_ref()
+            let phases = |of: &[std::sync::atomic::AtomicU64], per_frame: bool| {
+                of.iter()
                     .map(|c| {
                         let ms = c.swap(0, Ordering::Relaxed) as f64 / 1e3;
                         format!("{:.2}", if per_frame { ms / five_frames } else { ms })
                     })
+                    .collect::<Vec<_>>()
                     .join(",")
             };
             let phase_ms = phases(&crate::texture::action_memory::PHASE_US, true);
             let phase_longest_ms = phases(&crate::texture::action_memory::PHASE_LONGEST_US, false);
-            // Host copies made on their own thread
-            // (`crate::resource::make_aside`), over the 5 s.
-            let made_aside = crate::resource::MADE_ASIDE
-                .each_ref()
-                .map(|c| c.swap(0, Ordering::Relaxed));
+            // The longest waits for the locks of the view phases, and the
+            // longest fingerprint (`crate::texture::action_memory`).
+            let lock_wait_ms = phases(&crate::texture::action_memory::LOCK_WAIT_LONGEST_US, false);
+            let (print_us, print_bytes, print_card) = std::mem::take(
+                &mut *crate::texture::action_memory::FINGERPRINT_LONGEST
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
             tracing::info!(
                 target: "stats",
                 written_under = crate::two(written_under),
@@ -7599,10 +7603,10 @@ impl Meter {
                 bake_ms = crate::two(bake_us / 1e3 / five_frames),
                 phase_ms = %phase_ms,
                 phase_longest_ms = %phase_longest_ms,
-                made_aside = made_aside[0],
-                made_aside_ms = crate::two(made_aside[1] as f64 / 1e3),
-                longest_made_aside_ms = crate::two(made_aside[2] as f64 / 1e3),
-                aside_full = made_aside[3],
+                longest_lock_wait_ms = %lock_wait_ms,
+                longest_print_ms = crate::two(print_us as f64 / 1e3),
+                longest_print_mb = crate::two(print_bytes as f64 / 1e6),
+                longest_print_on_card = print_card,
                 "picked_textures"
             );
             #[cfg(feature = "diagnostics")]
