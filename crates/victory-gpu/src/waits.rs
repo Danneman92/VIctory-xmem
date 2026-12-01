@@ -310,3 +310,47 @@ pub(crate) fn line(frames: f64) {
         top.join("; ")
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What one group of buffer barriers with these scopes asks for.
+    fn asked(scopes: &[[u32; 4]]) -> Asked {
+        let mut bytes = vec![0u8; scopes.len() * 40];
+        for (i, scope) in scopes.iter().enumerate() {
+            for (w, word) in scope.iter().enumerate() {
+                bytes[i * 40 + w * 4..][..4].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        let group = Group {
+            kind: BUFFER,
+            count: scopes.len() as u32,
+            barriers: bytes.as_ptr(),
+        };
+        // SAFETY: one group whose barriers are `bytes`, 40 bytes each.
+        unsafe { Asked::of(1, (&raw const group).cast()) }
+    }
+
+    /// A buffer handed from shader writes to the indirect-argument access
+    /// names arguments final, and still does after the threaded recorder
+    /// carried it as a word; a plain write-after-write barrier does not.
+    #[test]
+    fn a_group_that_names_arguments_final_says_so_through_a_word() {
+        // ALL_SHADING/UNORDERED_ACCESS > EXECUTE_INDIRECT/INDIRECT_ARGUMENT.
+        let finals = asked(&[[0x1000, 0x800, 0x10, 0x200]]);
+        assert!(finals.finals() && finals.named());
+        assert_eq!(finals.stages(), SHADERS);
+        let carried = Asked::from_word(finals.word());
+        assert_eq!(carried, finals);
+        assert!(carried.finals());
+        // ALL_SHADING/UNORDERED_ACCESS > ALL_SHADING/UNORDERED_ACCESS.
+        let plain = asked(&[[0x1000, 0x1000, 0x10, 0x10]]);
+        assert!(!plain.finals() && !Asked::from_word(plain.word()).finals());
+        assert_eq!(plain.stages(), SHADERS);
+        // One final barrier among others makes the group final.
+        assert!(asked(&[[0x1000, 0x1000, 0x10, 0x10], [0x80, 0x800, 0x10, 0x200]]).finals());
+        // A group that cannot be read ends batches as before.
+        assert!(Asked::ALL.finals() && Asked::from_word(Asked::ALL.word()).finals());
+    }
+}

@@ -288,11 +288,15 @@ Why: steps 11 to 14 say a frame is about 12,000 small pieces of work that the ca
 - [ ] You: one run with all three on, same area, with the status sampler.
 - [ ] Me: read how many draws joined and why the others did not, how many batches were kept, and frame time by draws.
 
-Checked and left out, with the numbers that decided it: narrower waits around our own buffer copies (6 placed copies and under 1 texture-alias copy a frame in the last diagnostics run, not the 30 to 84 the deep dive assumed), a higher limit of lists in the air (0.0 waits on that limit a frame), and the reused buffer between copies from dakisback's commit (same 6 copies a frame).
+Not in this run, with the in-play numbers (mid-session lines; a first reading used lines from the menu at the end of a log and was wrong):
+
+- Lighter waits around our own placed buffer copies (step 8). There are 25 to 32 such copies a frame, each between two or three of the heaviest barriers (wait for everything, flush colour and depth). Still open. The barrier before a copy can be narrowed on the host. The one after cannot from the host alone: RADV flushes colour and depth for any barrier after a transfer write that names no image (`radv_src_access_flush`), so that half needs a Mesa change and with it a remake of the prepared pipelines.
+- A higher limit of lists in the air: `VICTORY_LATE_MOST=<n>` exists now, default 256 as before, and is off in this run. In play the sender waits on that limit 3.2 times a frame for 11.7 ms in all, which is the `gpu_wait_ms` of the frame line: the sender is ahead of the card and waits for it. Raising the limit lets it run further ahead; it does not give the card more to do, and it holds more descriptor slots, which ran out before. Worth one A/B on its own, not mixed into this run.
+- The reused buffer between copies from dakisback's commit: saves making a buffer on the CPU side per copy, no card time.
 
 What is expected: honestly unknown, and possibly nothing from the joining. Two mesh draws with exactly the same bindings would draw the same thing twice, so most of the 8,150 mesh draws a frame probably differ in a root constant and cannot join. The counter line says so either way ("after it changed root constants only"), and that number decides whether the larger version (constants carried per record) is worth building.
 
-Risk: none of the three changes how records are clamped, so no hang is expected. Joining draws that did differ would show as wrong or missing objects. Keeping a batch across a write the title did not announce would show as objects that flicker or lag a frame. More reading threads could change the order in which textures appear.
+Risk: none of the three changes how records are clamped, so no hang is expected. Joining draws that did differ would show as wrong or missing objects; so would the shortcut the joining takes, that a joined draw is not bound again and so sees descriptors and refreshed memory as the run's first draw found them. Keeping a batch across a write the title did not announce would show as objects that flicker or lag a frame. More reading threads could change the order in which textures appear.
 
 ## Later
 
