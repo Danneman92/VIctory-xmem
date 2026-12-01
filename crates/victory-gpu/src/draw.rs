@@ -3344,8 +3344,13 @@ impl State {
         }
         // One pass a frame for a heap: another looks at all that is due
         // again (about 2 ms under the queue's lock) to be cut short at once.
+        // Frames are recorded overlapping: a pass of a frame older than one
+        // that has had its pass is left out too.
         if PASS_BUDGET.get().is_none()
-            && host.index_pass_frame.swap(frame, Ordering::Relaxed) == frame
+            && host
+                .index_pass_frame
+                .fetch_max(frame + 1, Ordering::Relaxed)
+                >= frame + 1
         {
             INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
             return;

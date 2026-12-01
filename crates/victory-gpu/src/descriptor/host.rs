@@ -137,10 +137,11 @@ impl Made {
 
 pub(crate) struct HostHeap {
     pub(crate) materials: crate::material_demand::Demand,
-    /// The frame whose pass over textures picked by index has run for this
-    /// heap (`crate::draw`'s `heap_textures`): one a frame. Every list's pass
-    /// looked at all that is due again, about 2 ms under the queue's lock,
-    /// five times a frame (run `play-20261201-203138`).
+    /// One past the newest frame whose pass over textures picked by index
+    /// has run for this heap (`crate::draw`'s `heap_textures`; 0: none): one
+    /// a frame, and none for an older frame. Every list's pass looked at all
+    /// that is due again, about 2 ms under the queue's lock, five times a
+    /// frame (run `play-20261201-203138`).
     pub(crate) index_pass_frame: std::sync::atomic::AtomicU64,
     pub(crate) buffer_sweep: Mutex<crate::draw::BufferSweep>,
     pub(crate) heap: ID3D12DescriptorHeap,
@@ -1762,7 +1763,7 @@ impl HostHeap {
         let queued = std::sync::Arc::new(Queued::new(if sampler { 0 } else { count }));
         let h = HostHeap {
             materials: Default::default(),
-            index_pass_frame: std::sync::atomic::AtomicU64::new(u64::MAX),
+            index_pass_frame: std::sync::atomic::AtomicU64::new(0),
             buffer_sweep: Mutex::default(),
             heap,
             cpu,
