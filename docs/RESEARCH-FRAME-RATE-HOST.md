@@ -281,6 +281,8 @@ Effort: a day.
 
 Switches: `VICTORY_CLAMP_SCAN=0` and `VICTORY_INDIRECT_BATCH_WIDE=0` turn each off (on when unset). Read once, in `batch.rs`, into a `Shape`.
 
+As built: the wide tables are off by default (`VICTORY_INDIRECT_BATCH_WIDE=1` turns them on). `floor_clamp` measured a pass with its wait at 5.4 microseconds as groups of 64, 2.3 in one group over 256 jobs and 3.2 over 1,024, so wide tables pay only if they save about a quarter of the passes; the counters of 4.0 show how many end on a full table or a fifth source. The scan pass charges the budget with one compare-and-exchange by thread 0 and changes the notes with atomics, not plain stores: `waits::CLAMPED` waits for indirect reads, not for the next pass's compute reads, so two passes may overlap or read the budget through a stale cache (found in review). The check runs on a compute queue of its own, not through `Host::execute`, so it takes no host lock.
+
 Data:
 - `batch.rs`: `pub(crate) struct Shape { jobs: u32, sources: usize, scan: bool }`, `Shape::OLD = (256, 4, false)`, `Shape::now()` from the switches. Constants `JOBS = 256`, `WIDE_JOBS = 1024`, `SOURCES = 4`, `MOST_SOURCES = 8`; `fn table_bytes(jobs) = 16 + 16 * jobs`. `Table` keeps its shape; its arrays sized by `MOST_SOURCES` and `WIDE_JOBS`.
 - `host.rs`: `BATCHES` (`host.rs:1107`) becomes `BATCH_SLOTS = 8192` slots a buffer, and `batch_place` (`host.rs:5687-5705`) hands out `shape.jobs` slots at a time, so a buffer stays 256 KiB.
