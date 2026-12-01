@@ -747,8 +747,14 @@ pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 4] = [const { AtomicU64::
 const INDEX_PASS_MS: u64 = 3;
 
 /// Since the last frame line, the passes over textures picked by index:
-/// microseconds in all, the longest pass, passes cut short by the time.
-pub(crate) static INDEX_PASS_TIME: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// microseconds in all, the longest pass, passes cut short by the time,
+/// passes left out because the frame's time was spent.
+pub(crate) static INDEX_PASS_TIME: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Since the last frame line, of the same passes: microseconds before their
+/// slots (what is due, the queue's census), the longest of those, the
+/// longest single slot, and microseconds of passes before a bake.
+pub(crate) static INDEX_PASS_SPLIT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Uploads of textures already on the card made while it had no room for
 /// new ones, since the start.
@@ -3299,6 +3305,15 @@ impl State {
             SPENT.store(0, Ordering::Relaxed);
             SPENT_US.store(0, Ordering::Relaxed);
         }
+        // The frame's time spent (by the passes of other lists, on other
+        // threads): this one waits for the next frame, its looking at what
+        // is due included. A pass with a budget of its own runs within it;
+        // a backlog's longer time is for a pass that begins before that.
+        if PASS_BUDGET.get().is_none() && SPENT_US.load(Ordering::Relaxed) >= INDEX_PASS_MS * 1_000
+        {
+            INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         // No more of them are made while the card has no room
         // (`resource::room`): by what is alive now, not by what was ever
         // staged (4 GB in all, after which later textures stayed empty for
@@ -3418,11 +3433,14 @@ impl State {
             std::time::Duration::from_micros(SPENT_US.load(Ordering::Relaxed)),
         );
         // A run made early (`State::early_textures`) has a budget of its
-        // own: its bytes on top of what the frame has spent so far.
+        // own: its bytes on top of what the frame has spent so far, and its
+        // time within the frame's. A bake's own sources are brought after
+        // the pass whatever it got to (`State::bring_bake_sources`), so its
+        // pass need not upload all that is due first.
         // (Not `most`: that is the longest wait between looks, used below.)
         let (span, bytes_at_most) = match PASS_BUDGET.get() {
             Some((ms, bytes, _)) => (
-                std::time::Duration::from_millis(ms),
+                std::time::Duration::from_millis(ms).min(span),
                 SPENT.load(Ordering::Relaxed).saturating_add(bytes),
             ),
             None => (span, per_frame),
@@ -3438,9 +3456,17 @@ impl State {
             )
         };
         let began = crate::clock::Instant::now();
+        let setup = entered.elapsed().as_micros() as u64;
+        INDEX_PASS_SPLIT[0].fetch_add(setup, Ordering::Relaxed);
+        INDEX_PASS_SPLIT[1].fetch_max(setup, Ordering::Relaxed);
+        // Where the slot before began: the longest slot is told.
+        let mut slot_began = began;
         BAKE_SERVED.store(0, Ordering::Relaxed);
         let mut served = true;
         for (index, write) in due {
+            let slot = slot_began.elapsed().as_micros() as u64;
+            INDEX_PASS_SPLIT[2].fetch_max(slot, Ordering::Relaxed);
+            slot_began = crate::clock::Instant::now();
             if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
                 served = false;
                 if began.elapsed() > span {
@@ -3999,10 +4025,14 @@ impl State {
         if baking && served {
             BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
         }
+        INDEX_PASS_SPLIT[2].fetch_max(slot_began.elapsed().as_micros() as u64, Ordering::Relaxed);
         let took = entered.elapsed().as_micros() as u64;
         SPENT_US.fetch_add(took, Ordering::Relaxed);
         INDEX_PASS_TIME[0].fetch_add(took, Ordering::Relaxed);
         INDEX_PASS_TIME[1].fetch_max(took, Ordering::Relaxed);
+        if baking {
+            INDEX_PASS_SPLIT[3].fetch_add(took, Ordering::Relaxed);
+        }
     }
 
     /// For the frame listing, after a dropped dispatch's line: its group

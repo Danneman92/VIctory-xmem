@@ -7558,8 +7558,10 @@ impl Meter {
                     crate::pool::staged() >> 20
                 );
             }
-            let [pass_us, longest_us, cut] = [0, 1, 2]
+            let [pass_us, longest_us, cut, left_out] = [0, 1, 2, 3]
                 .map(|i| crate::draw::INDEX_PASS_TIME[i].swap(0, Ordering::Relaxed) as f64);
+            let [setup_us, longest_setup_us, longest_slot_us, bake_us] = [0, 1, 2, 3]
+                .map(|i| crate::draw::INDEX_PASS_SPLIT[i].swap(0, Ordering::Relaxed) as f64);
             tracing::info!(
                 target: "stats",
                 written_under = crate::two(written_under),
@@ -7571,6 +7573,11 @@ impl Meter {
                 pass_ms = crate::two(pass_us / 1e3 / frames),
                 longest_pass_ms = crate::two(longest_us / 1e3),
                 cut_for_time = crate::two(cut / frames),
+                left_out = crate::two(left_out / frames),
+                setup_ms = crate::two(setup_us / 1e3 / frames),
+                longest_setup_ms = crate::two(longest_setup_us / 1e3),
+                longest_slot_ms = crate::two(longest_slot_us / 1e3),
+                bake_ms = crate::two(bake_us / 1e3 / frames),
                 "picked_textures"
             );
             #[cfg(feature = "diagnostics")]
