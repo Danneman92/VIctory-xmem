@@ -250,6 +250,19 @@ Result: no gain, and flickering. Reverted (`397466c`).
 
 What this shows: tracking by stage alone finds almost nothing to remove, because a dispatch precedes nearly every barrier. It does not prove every wait is needed. What is left is knowing which resource each barrier names and which work touched it, making each small compute step finish sooner, or running compute beside drawing.
 
+## Step 14: keep the card's L2 cache across barriers on this card (deep dive, barriers option 1)
+
+Why this came back: step 11 timed a barrier's own flush as cheap, and step 13 showed the waits are real steps of the title's compute chains. What neither measured is what the flush leaves behind. On this card (RX 7900 XT: 20 cache blocks, 24 render backends) RADV treats every barrier that names no image as "invalidate the whole L2". So about 1,000 times a frame the next small compute step or draw starts with an empty L2 and reads everything again: descriptor records, tables, title data. On cards where the render backends are coherent with the L2 (the XTX, RDNA4) our Mesa patch already avoids this, and this card was left out.
+
+- [x] Me: `RADV_LAZY_L2_WRITEBACK=2` in `patches/mesa.patch` (`radv_cmd_buffer.c`, `radv_l2_tracks_rb_only`). On a card like this one, a barrier that names no image writes back what shaders stored and keeps the L2's other lines. The L2 is still invalidated when a render backend wrote a pipe-misaligned image, which RADV already tracks (`rb_noncoherent_dirty`) and which is the only case the shader side is not coherent with. Unset, or 1, is as before on every card.
+- [x] Me: Mesa rebuilt; the four on-card shader tests pass with the mode on.
+- [ ] You: one run with the mode on, same area, with the status sampler. Look for wrong colours, missing or stale textures, or wrong shadows and depth.
+- [ ] Me: compare fps by draws, the share of time at a drain, and the shader-busy share.
+
+Check: fps up at the same draw counts with no visual errors. If it works, a diagnostics run can show the time per compute step falling.
+
+Risk: if a render backend path writes a misaligned image without marking it, shaders read stale texels (wrong colours, depth or shadows). No hang is expected: nothing about ordering or indirect arguments changes.
+
 ## Later
 
 - Async compute: run the title's compute work on its own GPU queue. Large and risky, so only once the steps above have shown how much GPU time is still idle.
