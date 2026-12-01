@@ -357,6 +357,24 @@ What this means for the choice of section 5 step 6 [inference]:
   The translation waits for memory about 3.5 times as often as the original [inference: the chains it adds to reach descriptor records and title memory, each a load whose address the next one needs]. How much of that runs, and what it costs, a replay of a captured frame would measure; capturing failed (below). The shaders and their text lie outside the repository (game-derived); `indirect::floor::dxil_listing` makes the text of translated shaders that `victory translate --list` dumps with `VICTORY_EMIT_DUMP`.
 
   Run R, the capture for that replay (`VICTORY_RECORD`, diagnostics build, armed at the test spot by its `go` file), failed twice the same way (`play-20261201-163039`, `play-20261201-163605`). The recorder armed, captured the next frame and wrote about 22 GB (4.6 to 5.8 GB of contents, 16.6 to 17.2 GB of deltas of what the processor wrote); about 30 s later the title stopped with an access violation in its own code, both times at `victory-image+0x23cf683`, a write to address 0. `frame.bin` was never written, so neither capture can be replayed. [Inference: the title fails after the recorder's stall of about 30 s, not from the recorder's own fault; not checked.] A capture of this title was replayed in an earlier session (`replay5`, named in `host/rec.rs`).
+
+  Two existing switches, one diagnostics run each with `VICTORY_RT_STAMPS=1` against run Q, the same routine, every figure over the play window only (the session totals at the end less those at the user's signal):
+
+  | | Run Q | `VICTORY_RECORDS_COPY=1` | `VICTORY_SHADER_OPT=127` |
+  |---|---|---|---|
+  | Log | `play-20261201-161748` | `play-20261201-164231` | `play-20261201-165753` |
+  | Title compute a frame | 12.16 ms in 3,050 | 11.30 ms in 3,060 | 12.37 ms in 3,020 |
+  | Dispatches behind a waiting barrier | 586 at 13.1 µs | 593 at 11.5 µs | 597 at 13.1 µs |
+  | The others | 1.81 µs | 1.81 µs | 1.88 µs |
+  | `3b471c…` | 21.5 a frame at 9.8 µs | 21.4 at 8.7 µs | 21.8 at 9.9 µs |
+  | `764ca63…` | 13.5 at 15.3 µs | 14.5 at 14.6 µs | 13.7 at 16.1 µs |
+  | `6d7fe77…` | 2.8 at 31.8 µs | 2.9 at 22.5 µs | 2.9 at 32.8 µs |
+  | fps (mean of 5 s windows) | 25.7 | 25.7 | 24.5 |
+
+  - Reading the view heap's records from a copy on the card makes the waiting dispatches about 12 % cheaper (0.85 ms of compute a frame), beyond the 3 % that check C and E differed by at one place. The first link of the chain, a record read from system memory, is part of the cost and not most of it: a culling dispatch still takes about 9 µs against the floor's 0.42.
+  - Merging the words of one console load into one read changes nothing.
+  - Both switches change the translation: each run first made all 99,319 pipelines again, about 10 minutes.
+  - Next, by agreement with the user: no more switches; the translator's chain itself is worked on, from the code of these shaders.
 - `nosam`. One more run without it, to settle both the frame time and the flicker.
 - G. Drawing the records costs about 1 ms here and showed nothing new at this spot. Where the missing geometry is (the mangrove bank, the sea of the boat intro) is the place to look before it becomes the baseline.
 
