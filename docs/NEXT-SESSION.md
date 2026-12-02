@@ -33,8 +33,6 @@ Branch `perf`. The full record of the day's runs is `docs/ARCHITECTURE-PERF.md`,
 
 ## How to run and measure
 
-- Builds and tests inside the distrobox only: `distrobox enter development -- bash -c 'cd /var/home/tim/Git/VIctory-xmem; PKG=victory-gpu ./build.sh test --lib --no-run'`, game `PKG=victory ./build.sh build`, Mesa `./setup.sh mesa` after editing `deps/mesa` and saving with `./tools/patch.sh mesa`.
-- Tests under Wine on the host, with `env.sh` sourced and `WINEDLLOVERRIDES` as in `run.sh`: `systemd-run --user --scope -p MemoryMax=20G -- "$WINE_BIN" target/x86_64-pc-windows-msvc/release/deps/victory_gpu-*.exe --test-threads=1 --skip descriptor::tests::views_die_with_their_resource`. That test crashes the whole run on `perf` and `perf-upstream` alike with today's dependencies (it gives a made-up resource address that `records::kind` reads; cause of the change not known). `perf`: 291 passed, 10-11 failed; `perf-upstream`: 308 passed, 11 failed, the same ones (5 in `descriptor::host`, 2 in `indirect::tests::host_list_*`, 4 in `watch`, one of them by the order of the run). The card test `um::tests::pages_move_between_ram_and_card_with_their_bytes` runs with `--ignored`.
-- A run: arm `./local/perf/sample.sh`, the user starts `./run.sh play`, says "go" at the spot, walks about 60 s, drives about 60 s, closes. Analysis: `python3 local/perf/analyze.py <log> <samples.csv> <go UTC>`.
-- The trace (needs the user's sudo): `sudo ./local/perf/wine-trace.sh --check`, then `sudo ./local/perf/wine-trace.sh` before the game. Writes `local/perf/wine-trace-<UTC>.log`. Its offsets are for GE-Proton11-16's ntdll.so.
-- Rules the user set: no switch/flag A/B runs; build a change complete, on by default, check it offline, show it in one run. Wrap heavy runs in a systemd-run memory cap.
+`AGENTS.md` at the repository's root: the build, the tests and their known failures, a measured run and its analysis, the record, other people's changes.
+
+The suites on 2026-12-02, beside the known failures: `victory-gpu` 308 passed on `perf`, 310 on `perf-rdna`; `victory-hle` 152 passed on `perf`, 156 on `perf-rdna`. `descriptor::tests::views_die_with_their_resource` crashes the whole run since the dependencies were rebuilt that day (cause not known), and is skipped.

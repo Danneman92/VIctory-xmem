@@ -1,0 +1,87 @@
+# Working in this repository
+
+Fork of lobomfz/VIctory-xmem (remote `origin`; ours is `fork`). The work is frame rate on one machine (RX 7900 XT 20 GB, 2560x1440): stable fps, more fps, less hitching.
+
+## Start here
+
+- `docs/NEXT-SESSION.md`: where the work stands and what is open, in order. Read it first, update it last.
+- `docs/ARCHITECTURE-PERF.md`: the record. Every change built for frame rate and every measured run has a section there.
+- `docs/tried/`: changes that were built, measured and taken out, each kept as a patch.
+
+## How a change goes
+
+1. Build it complete and on by default. The comparison is the run before it at the same spot: one run for a change. A control run by a switch is the user's to ask for.
+2. Before the run, write down what it should show, beside the figures of the run before.
+3. Check it offline: it builds, the test suites fail only where they are known to, the card test passes.
+4. One measured run (below). Report what it showed against what was expected, also where the expectation was wrong.
+5. Record it (below) and commit.
+6. Nothing got better: take it out, keep its diff as `docs/tried/<name>.patch`, and say so in the record.
+
+Mark every claim that was not measured or read in source as `[inference]`, in the docs and in reports.
+
+## Build
+
+Builds run in the distrobox `development`, from the repository root:
+
+- tests: `PKG=victory-gpu ./build.sh test --lib --no-run` (and `PKG=victory-hle`)
+- game: `PKG=victory ./build.sh build`
+- Mesa or vkd3d-proton: edit under `deps/<name>`, save with `./tools/patch.sh <name>` on the host, build with `./setup.sh <name>`.
+
+A Mesa rebuild changes the pipeline cache key: every pipeline is made again before the game opens (about 10 minutes). Folders of older keys pile up in `local/cache/pipelines/` (7-8 GB each): ask before deleting them, and keep the newest.
+
+## Test
+
+Tests run on the host under Wine: `source ./env.sh`, `WINEDLLOVERRIDES` as `run.sh` sets it, inside `systemd-run --user --scope -p MemoryMax=20G`:
+
+```
+"$WINE_BIN" target/x86_64-pc-windows-msvc/release/deps/victory_gpu-*.exe --test-threads=1 --skip descriptor::tests::views_die_with_their_resource
+```
+
+- The skipped test ends the whole run (it hands in a made-up resource address).
+- Known failures; a change is fine when the failing set is exactly these:
+  - `victory-gpu`, 11: five in `descriptor::host::tests`, the two `indirect::tests::host_list_*`, four in `watch`.
+  - `victory-hle`, 5: three in `gameinput::tests`, `net::tests::only_loopback_is_reachable`, `xgamesave::tests::a_kept_blob_past_the_link_limit_is_copied`.
+- The card test, after any change to page moves or to the RADV patch: `um::tests::pages_move_between_ram_and_card_with_their_bytes --ignored --nocapture --test-threads=1`.
+- A baseline of another commit is built in a detached `git worktree` beside the repository, with `deps` linked into it, and removed after (the link first). The main checkout stays on the branch under test.
+
+## A measured run
+
+The user plays; the agent arms, marks and analyses.
+
+1. Before: the game binary is built from the branch under test, the tree is clean, and nothing else builds, deletes or copies on this disk until the game has closed.
+2. After a change to shaders, the translator or Mesa: `./run.sh shaders`, then `./run.sh warm`.
+3. Arm `./local/perf/sample.sh` as one background job that tells when it prints `SESSION_START` and `SESSION_END`. It waits for `victory.exe run`. One sampler at a time; arm it again when its time limit has passed. Tell the user it is armed.
+4. The user starts `./run.sh play` and says "go" at the spot: take `date -u +%Y-%m-%dT%H:%M:%S` at once, and the newest `local/run/play-*.log`.
+5. The user walks about 60 s, drives about 60 s and closes the game. `SESSION_END` starts the analysis.
+6. Analysis, from the go mark to the end:
+   - `python3 local/perf/analyze.py <log> <samples.csv> <go UTC>`: fps, frame time, draws, the table of 5 s windows.
+   - Frame time against draws: about 1.2 ms for each 1,000 draws. Fps alone moves with the route.
+   - The `page residency:` line at the go mark and at the end: pages up, seen-only, down at a CPU touch, seconds moving, MB of the card free.
+   - The driver's `unified memory page moves in` lines: pages a copy, and where the time went.
+   - The `picked_textures` frame line: `longest_touch_wait_ms`, `longest_settle_ms`, `longest_page_move_ms`, `longest_print_parts_ms`.
+   - Copies of "a second and more", refused copies, gaps over 1.4 s between `stats: clock` lines, windows far under the rest.
+7. Done when the report gives each expected figure beside the run before, names what did not move, and the record is written.
+
+Output of `run.sh shaders`, `warm` and `play` goes to a file. Take the exit code and the summary lines from it with `tail`, `grep` or `awk`; only figures reach the context.
+
+The trace needs the user's sudo: `sudo ./local/perf/wine-trace.sh --check`, then `sudo ./local/perf/wine-trace.sh` before the game. It writes `local/perf/wine-trace-<UTC>.log`; its offsets are for the ntdll.so of GE-Proton11-16.
+
+## Recording
+
+- `docs/ARCHITECTURE-PERF.md`: a section for the change (what changed, how it was checked, what the run should show), then its run (name, go time, figures beside the run before, what the expectation got wrong).
+- `docs/NEXT-SESSION.md`: where things are, and the open items in the order to take them.
+- A new switch gets a row in `README.md`.
+
+## Other people's changes
+
+Upstream (`origin/main`) and other forks are taken by choice:
+
+1. List what is new and test each item alone against `perf`: `git merge-tree --write-tree --merge-base=<commit>^1 perf <commit>`.
+2. Decide with the user what to take, in groups, with a recommendation for each.
+3. Cherry-pick with `-x` onto a branch off `perf`. Port by hand what touches code this fork rewrote (the page mover: frame swap, `docs/DESIGN-UM-PAGE-MOVES.md`).
+4. Build, test, one measured run. `perf` moves on to the branch (fast-forward) when the user says so.
+5. Write what was taken, what was skipped and why into `docs/NEXT-SESSION.md`.
+
+## This machine's settings
+
+`run.conf` (not in git) holds them: `config/profile-20gb.conf`, and the output and FSR lines of this fork. `VICTORY_FRAME_INTERVAL_MS=10` for measured runs, 33 for play.
