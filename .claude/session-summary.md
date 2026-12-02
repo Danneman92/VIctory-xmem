@@ -9,34 +9,29 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
-- 2026-12-02, page moves, upstream and RDNA-proton-line; everything is on `main` and pushed (`fork`, the repository is
-  now `VIctory-xmem-RDNA3`). The branches `perf`, `perf-upstream` and `perf-rdna` are merged and deleted; new work
-  starts on a fresh branch off `main`.
-- Outcome: 30.4 fps, 33.2 ms a frame at 9,354 draws (`play-20261202-150300`, the settings of `run.conf.example`).
-  A batch of page moves goes in one copy submit (25 pages a copy, place calls 5-7 ms where they were 25-37). Seen-only
-  up moves are off by default. The chosen parts of upstream `origin/main` (d044248) and twelve commits of
-  kroeeee-eeee/RDNA-proton-line are in (about 1 ms a frame in one run); their 20 GB profile cost 3.5 ms and was
-  dropped. Tried and taken out: the watch before a move down (`docs/tried/watch-before-down.patch`). What was taken and
-  skipped, and every run: `docs/ARCHITECTURE-PERF.md`, section 9 to the end.
-- The user's next chapter: deeper research and improvements across the stack, off `main`.
+- 2026-12-02, later: research and the counters it asked for, on the branch `pin-and-counters` off `main` (not
+  pushed, not on `main`). `main` is as before: 30.4 fps, 33.2 ms a frame at 9,354 draws (`play-20261202-150300`).
+- Two research reports, read from source and the record, citations not checked line by line:
+  `docs/RESEARCH-VICTORY-PERF.md` and `docs/RESEARCH-UNIFIED-MEMORY-STACK.md`. Both find the card the limit (busy
+  98 %, a serial chain of about 12,000 small pieces a frame) and no single large gain for the mean frame; the memory
+  layer costs hitches, not the mean.
+- RADV's pipeline cache key is pinned (`RADV_BUILD_ID` in `setup.sh`); a Mesa rebuild kept the key and `warm` made
+  nothing.
+- Counters built for one diagnostics run (`docs/ARCHITECTURE-PERF.md`, section 10): first touches by read or write,
+  the audit of card writes to pages that go up (`VICTORY_PAGE_AUDIT=1`), scopes for clamp passes, placed copies and
+  joints. The run:
+  `EXE=target/x86_64-pc-windows-msvc/diag/victory.exe ./run.sh play VICTORY_PORT_TIMES=1 VICTORY_PAGE_AUDIT=1`.
 - Open, in order:
-  1. A title thread that touches a moving page waits 20-42 ms, one wait for the GPU's queue. Reads from the old frame
-     are ruled out (a readback could miss a later submit's writes). Of 4,790 pages that went up in 132 s, 3,740 came
-     down at a CPU touch: the warm pages are mostly pages the CPU uses. Make a page earn its way up by longer than 2 s
-     off the CPU (`PROBATION`), or count CPU touches as the card's reads are counted and leave pages with both down.
-     Whether moves give any frame rate is still not shown; a run with `VICTORY_PAGES=0` is the control, the user's to
-     ask for.
-  2. Pages refused in `move_batch` take the wave's budget again at every wave (the 3 GB room run: 128 refused a
-     second, nothing else planned). A refused page should stand back for a while.
-  3. Moving takes 11 to 17 s of the residency thread in two minutes, nearly all of it the settle's wait, once a tick.
-     `GEM_VA` calls and VRAM frame creates are the other slow parts; make VRAM frames ahead of need.
-  4. Waits for the shared reservation: 121 in two minutes at the last trace (10 ms at the median); the trace's
-     `SLOW-GEM` lines show who holds it.
-  5. A Mesa rebuild changes the pipeline cache key (about 10 minutes of pipelines). Key the driver's cache id on its
-     compiler only, or keep rebuilds few.
-  6. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the
+  1. That diagnostics run and its analysis, if section 10 has no run yet: the `page touches:` line at the go mark and
+     at the end, the `renderer port RT: the host's scopes` line.
+  2. By what it shows, from the reports' lists: a copy in RAM and a copy on the card for pages the card only reads
+     (first a move that does not wait for the queue); the texture cache on the card; resolved records (size it first
+     in the harness with the three named pipelines); the floor test for mesh draws as state-template executions.
+  3. From before: pages refused in `move_batch` take the wave's budget again at every wave; moving takes 11 to 17 s
+     of the residency thread in two minutes; waits for the shared reservation (121 in two minutes at the last trace).
+  4. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the
      measurement-only fields of the `picked_textures` frame line.
-  7. From other trees, undecided: `VICTORY_THIN_ORDER`, the early depth test (b97c80a), the launch guard (17d812f);
+  5. From other trees, undecided: `VICTORY_THIN_ORDER`, the early depth test (b97c80a), the launch guard (17d812f);
      upstream's FSR and interface plane work against ours (the `fsr-output` branch is still on the fork).
 - Gotchas: `descriptor::tests::views_die_with_their_resource` crashes the whole test run and is skipped (cause not
   known). `victory-hle` has five failing tests that predate this session (three in `gameinput`, one in `net`, one in

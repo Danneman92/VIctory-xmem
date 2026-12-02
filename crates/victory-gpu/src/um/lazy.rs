@@ -763,6 +763,7 @@ pub(crate) fn materialize(at: usize) -> bool {
         unlock(page, entry);
         wait_moving(page);
     };
+    super::residency::reaching(at);
     // A retired view gets its access back; one whose mapping a move took
     // ([`moving_begin`]) is made again, as one never touched.
     let made = if entry & KEPT != 0 {

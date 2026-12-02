@@ -717,3 +717,20 @@ Two reports, read from source and from this record, nothing run: `docs/RESEARCH-
 - The guard: beside the id stands a hash of the Mesa version and of the patch outside `winsys/`, `radv_device_memory.c`, `radv_radeon_winsys.h`, `radv_um.h` and `radv_cmd_buffer.[ch]` (today `radv_shader.c` and four files of `src/compiler`). `step_mesa` stops when it differs and prints the hash to set with a new id. That the left-out files cannot change a compiled shader is [inference] from what they hold, not shown by a test.
 - Checked: before the rebuild `pipelineCacheUUID` df1efd88-82ca-9fdc-6751-b5e62ca0d4ba at build id 94a2da49…; after it the same UUID at build id 4c0379fb…; `./run.sh warm`: 99,323 pipelines known, 99,323 made before (c2eb9287206050cc, the key of `play-20261202-150300`), 0 to make, 8 s.
 - No run: not a change to frame time.
+
+### Counters for the diagnostics run the two reports ask for
+
+What changed (nothing that is drawn, and no page's placement):
+
+- First touches by kind, every build (`um/residency.rs` `faulted`, called from the fault handler in `watch.rs`): a fault at a page the CPU is kept off is counted as a read or a write, apart for pages on the card and for watched pages, per pool. The new `page touches:` line stands beside the `page residency:` line, totals since the start. Only a page's first access faults: a page read first may be written after, and the other way round.
+- The audit, `VICTORY_PAGE_AUDIT=1`, every build (`um/residency.rs` `sum`, `going_up`, `compare`, `reaching`): a page is summed in RAM as it goes up, and again from the card through the pool's window when the CPU first reaches it (`lazy::materialize`) or when it comes down unreached. A sum that differs is a write on the card. A write of ours through the window (`safecopy.rs`) takes the page out of the audit and is counted. The reads from the card are timed, pages of even index with plain loads and of odd index with streaming loads: this machine's rate for CPU reads of the card. With it on, a touch of a page on the card waits for a 64 KiB read from the card too, so touch waits are not to be compared with other runs.
+- Scopes of the host's own passes, diagnostics build with `VICTORY_PORT_TIMES=1`: `port: clamp pass` (`indirect.rs`), `port: placed copy` with its full waits (`host/place.rs`), `port: joint` (`host.rs`, whose list is now closed through `rtstamps::close`).
+
+Checked: `victory-gpu` 310 passed and the 11 known failed, `victory-hle` 156 passed and the 5 known failed, the card test passed; the diagnostics binary's `warm` had 0 pipelines to make (key c2eb9287206050cc).
+
+The run: the diagnostics binary with `VICTORY_PORT_TIMES=1 VICTORY_PAGE_AUDIT=1`, the route of `play-20261202-150300`. It is not a frame-time comparison. What it should show, beside that run (4,790 pages up and 3,740 down at a CPU touch in 132 s; about 93 full waits, 172 clamp passes, 30 placed copies and 21 joints a frame):
+
+- First touches of pages on the card: about as many as pages down at a CPU touch [inference]. No figure before for reads against writes; mostly writes would let such pages stay on the card under a write-combined view, mostly reads would not.
+- The audit: no figure before. Pages reached by the CPU that the card changed near 0 would let pages of that pool have a copy in RAM and a copy on the card (`docs/RESEARCH-UNIFIED-MEMORY-STACK.md`, 6.C); a large share rules that out for the pool.
+- CPU reads of the card: VKtory measured 20 MB/s on an RX 9070 XT; not measured here before.
+- Scopes: a clamp pass at about 2.3 microseconds on the floor would be about 0.4 ms a frame for 172 [inference]; no figure before for placed copies and joints.

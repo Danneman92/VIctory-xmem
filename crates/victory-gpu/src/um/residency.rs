@@ -54,6 +54,15 @@ struct Paged {
     /// Per page: [`MOVING`] while a move of it is under way, and below that
     /// how many [`WindowHold`]s read or write it through the pool's window.
     holds: Box<[AtomicU32]>,
+    /// First touches by the CPU of pages kept off it ([`faulted`]): reads
+    /// and writes of pages on the card, reads and writes of watched pages.
+    kinds: [AtomicU64; 4],
+    /// Per page, while it is on the card and the CPU has not reached it:
+    /// what its bytes summed to as it went up; 0 otherwise. Empty unless
+    /// [`audit`].
+    sums: Box<[AtomicU64]>,
+    /// The audit's findings ([`SAME_REACHED`] and on).
+    audits: [AtomicU64; 5],
 }
 
 impl Paged {
@@ -83,6 +92,165 @@ static SAMPLING: AtomicBool = AtomicBool::new(false);
 static SEEN: [AtomicU64; 1 << 13] = [const { AtomicU64::new(0) }; 1 << 13];
 static ROUND: AtomicU64 = AtomicU64::new(0);
 static BUSY_TICKS: AtomicU64 = AtomicU64::new(0);
+
+const SAME_REACHED: usize = 0;
+const CHANGED_REACHED: usize = 1;
+const SAME_DOWN: usize = 2;
+const CHANGED_DOWN: usize = 3;
+const OURS: usize = 4;
+
+/// Bytes and nanoseconds of the audit's reads of pages on the card through
+/// the pool windows: with plain loads, then with streaming loads.
+static CARD_READ: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Whether pages that go up are checked for writes of the card
+/// (`VICTORY_PAGE_AUDIT=1`): a page's bytes are summed as it goes up, and
+/// again from the card when the CPU first reaches it or it comes down
+/// unreached. A sum that differs is a write on the card: nothing of the
+/// CPU's reaches the page between the two but a write of ours through the
+/// window, which takes the page out of the audit ([`wrote_window`]). The
+/// second read is from the card (64 KiB through the window), on the thread
+/// that touched the page: touch waits are longer with this on.
+fn audit() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGE_AUDIT").is_some_and(|v| v == "1"))
+}
+
+/// What the page's bytes sum to, read through the pool's window; never 0.
+/// `None` if a read failed. The caller keeps the page from moving. Reads of
+/// a page on the card are timed, pages of odd index with streaming loads.
+fn sum(paged: &Paged, index: usize, card: bool) -> Option<u64> {
+    let (at, len) = (paged.window + index * K64, paged.page_bytes(index) as usize);
+    let streamed = index % 2 == 1;
+    let mut piece = [0u64; 512];
+    let mut sum = 0u64;
+    let mut nanos = 0;
+    for done in (0..len).step_by(size_of_val(&piece)) {
+        let n = (len - done).min(size_of_val(&piece));
+        if !n.is_multiple_of(8) {
+            piece[n / 8] = 0;
+        }
+        let (to, from) = (piece.as_mut_ptr().cast::<u8>(), (at + done) as *const u8);
+        let started = Instant::now();
+        // SAFETY: the window's page, of that many bytes; a fault there
+        // fails the read.
+        let read = unsafe {
+            if streamed {
+                crate::safecopy::read_wc(to, from, n)
+            } else {
+                crate::safecopy::copy(to, from, n)
+            }
+        };
+        nanos += started.elapsed().as_nanos() as u64;
+        if !read {
+            return None;
+        }
+        for &word in &piece[..n.div_ceil(8)] {
+            sum = (sum ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            sum ^= sum >> 29;
+        }
+    }
+    if card {
+        let which = 2 * usize::from(streamed);
+        CARD_READ[which].fetch_add(len as u64, Ordering::Relaxed);
+        CARD_READ[which + 1].fetch_add(nanos, Ordering::Relaxed);
+    }
+    Some(sum | 1)
+}
+
+/// The audit, for a page about to go up (claimed, in RAM).
+fn going_up(paged: &Paged, index: usize) {
+    if let Some(cell) = paged.sums.get(index) {
+        cell.store(sum(paged, index, false).unwrap_or(0), Ordering::Release);
+    }
+}
+
+/// The audit, for a page on the card that the CPU is about to reach
+/// (`reached`), or that is about to come down (claimed): whether its bytes
+/// are those it went up with.
+fn compare(paged: &Paged, index: usize, reached: bool) {
+    let Some(cell) = paged.sums.get(index) else {
+        return;
+    };
+    let was = cell.swap(0, Ordering::AcqRel);
+    if was == 0 {
+        return;
+    }
+    if let Some(now) = sum(paged, index, true) {
+        let what = match (reached, now == was) {
+            (true, true) => SAME_REACHED,
+            (true, false) => CHANGED_REACHED,
+            (false, true) => SAME_DOWN,
+            (false, false) => CHANGED_DOWN,
+        };
+        paged.audits[what].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The CPU is about to get the view at `at` (`lazy::materialize`, which
+/// keeps a move of the page from beginning meanwhile).
+pub(super) fn reaching(at: usize) {
+    if !audit() {
+        return;
+    }
+    let Some((id, index)) = forward(at >> 16) else {
+        return;
+    };
+    if let Some(paged) = pool(id).filter(|p| index < p.pages())
+        && paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0
+    {
+        compare(&paged, index, true);
+    }
+}
+
+/// A write of ours through the pool window at `[window, window + len)`,
+/// its pages held: those on the card leave the audit.
+pub(crate) fn wrote_window(window: usize, len: usize) {
+    if !audit() {
+        return;
+    }
+    let pools = POOLS.read().unwrap_or_else(|e| e.into_inner());
+    let Some(paged) = pools
+        .iter()
+        .flatten()
+        .find(|p| (p.window..p.window + p.bytes as usize).contains(&window))
+    else {
+        return;
+    };
+    let first = (window - paged.window) / K64;
+    let end = (window + len.max(1) - paged.window).div_ceil(K64);
+    for (index, cell) in paged.sums.iter().enumerate().take(end).skip(first) {
+        if paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0
+            && cell.swap(0, Ordering::AcqRel) != 0
+        {
+            paged.audits[OURS].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A fault at `at`, a page the CPU is kept off: counted by what the access
+/// was and where the page is. Only the first access of a page faults: one
+/// read first may be written after, and the other way round.
+pub(crate) fn faulted(at: usize, write: bool) {
+    let Some((id, index)) = forward(at >> 16) else {
+        return;
+    };
+    let Some(paged) = pool(id).filter(|p| index < p.pages()) else {
+        return;
+    };
+    if paged.combined.load(Ordering::Relaxed) {
+        return;
+    }
+    let flags = paged.flags[index].load(Ordering::Relaxed);
+    let class = if flags & ON_CARD != 0 {
+        0
+    } else if flags & RETIRED != 0 {
+        2
+    } else {
+        return;
+    };
+    paged.kinds[class + usize::from(write)].fetch_add(1, Ordering::Relaxed);
+}
 
 fn count(what: usize, n: u64) {
     COUNTS[what].fetch_add(n, Ordering::Relaxed);
@@ -230,6 +398,13 @@ pub(super) fn opened(id: usize, window: usize, bytes: u64, card: bool, combined:
         quiet: bytes_of(pages),
         views: (0..pages * VIEWS).map(|_| AtomicU32::new(0)).collect(),
         holds: (0..pages).map(|_| AtomicU32::new(0)).collect(),
+        kinds: Default::default(),
+        sums: if audit() {
+            (0..pages).map(|_| AtomicU64::new(0)).collect()
+        } else {
+            Box::default()
+        },
+        audits: Default::default(),
     });
     let mut pools = POOLS.write().unwrap_or_else(|e| e.into_inner());
     if pools.len() <= id {
@@ -363,6 +538,9 @@ fn placed(paged: &Paged, index: usize, card: bool) {
     };
     if (was & ON_CARD != 0) == card {
         return;
+    }
+    if !card && let Some(cell) = paged.sums.get(index) {
+        cell.store(0, Ordering::Release);
     }
     let bytes = paged.page_bytes(index);
     if card {
@@ -857,6 +1035,17 @@ fn move_batch(
             count(KEPT_ON, 1);
         }
     }
+    // Ahead of the lock below: the audit's reads of pages on the card are
+    // slow, and a first touch of any page waits for that lock.
+    if audit() {
+        for &(id, index, card, _) in &begun {
+            match by_id(id) {
+                Some(paged) if card => going_up(paged, index),
+                Some(paged) => compare(paged, index, false),
+                None => {}
+            }
+        }
+    }
     let mut placing = false;
     for card in [false, true] {
         // `map` holds this while it makes a view: none is made of these
@@ -943,6 +1132,59 @@ fn seen_untouched(paged: &Paged, index: usize) -> bool {
         }
     }
     any_seen
+}
+
+/// First touches by kind, and the audit's findings if it is on: totals
+/// since the start, then each pool with any.
+pub(super) fn touches_line() -> Option<String> {
+    use std::fmt::Write;
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let pools = POOLS.read().unwrap_or_else(|e| e.into_inner());
+    let (mut kinds, mut audits) = ([0u64; 4], [0u64; 5]);
+    let (mut by_kind, mut by_audit) = (String::new(), String::new());
+    for (id, paged) in pools.iter().enumerate() {
+        let Some(paged) = paged else {
+            continue;
+        };
+        let k = paged.kinds.each_ref().map(|n| n.load(Ordering::Relaxed));
+        let a = paged.audits.each_ref().map(|n| n.load(Ordering::Relaxed));
+        if k != [0; 4] {
+            let _ = write!(by_kind, " {id}:{}/{}/{}/{}", k[0], k[1], k[2], k[3]);
+        }
+        if a != [0; 5] {
+            let _ = write!(by_audit, " {id}:{}/{}/{}/{}/{}", a[0], a[1], a[2], a[3], a[4]);
+        }
+        for (sum, n) in kinds.iter_mut().zip(k) {
+            *sum += n;
+        }
+        for (sum, n) in audits.iter_mut().zip(a) {
+            *sum += n;
+        }
+    }
+    let mut line = format!(
+        "page touches: since the start, first touches by the processor of pages on the card {} reads and {} writes, of watched pages {} reads and {} writes; pools (card read/card written/watched read/watched written):{by_kind}",
+        kinds[0], kinds[1], kinds[2], kinds[3],
+    );
+    if audit() {
+        let r: Vec<u64> = CARD_READ.iter().map(|n| n.load(Ordering::Relaxed)).collect();
+        let rate = |bytes: u64, nanos: u64| bytes as f64 * 1e3 / nanos.max(1) as f64;
+        let _ = write!(
+            line,
+            "; page audit: of pages on the card the processor reached {} held what they went up with and {} were changed on the card, of pages that came down unreached {} and {}, {} left out as written by us through the window; read from the card {} MB with plain loads at {:.0} MB/s, {} MB with streaming loads at {:.0} MB/s; pools (reached same/reached changed/down same/down changed/ours):{by_audit}",
+            audits[SAME_REACHED],
+            audits[CHANGED_REACHED],
+            audits[SAME_DOWN],
+            audits[CHANGED_DOWN],
+            audits[OURS],
+            r[0] >> 20,
+            rate(r[0], r[1]),
+            r[2] >> 20,
+            rate(r[2], r[3]),
+        );
+    }
+    Some(line)
 }
 
 fn moves() -> bool {

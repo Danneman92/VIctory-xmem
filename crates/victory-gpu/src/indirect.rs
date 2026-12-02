@@ -793,6 +793,8 @@ pub(crate) fn open_batch(
     }
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::IndirectBounded, 1);
+    #[cfg(feature = "diagnostics")]
+    let _port = crate::host::rtstamps::port(|| &list.list, "port: clamp pass");
     batch::record_sized(
         c,
         &list.list,

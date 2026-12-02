@@ -168,7 +168,11 @@ unsafe fn through(dst: *mut u8, src: *const u8, len: usize) -> bool {
         };
         let (to, written) = match to {
             Piece::Plain => (at, None),
-            Piece::Through(window) => (window, Some(crate::um::hold_window(window, n))),
+            Piece::Through(window) => {
+                let held = crate::um::hold_window(window, n);
+                crate::um::residency::wrote_window(window, n);
+                (window, Some(held))
+            }
             Piece::Hole => {
                 refused();
                 return false;

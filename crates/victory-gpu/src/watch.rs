@@ -3021,7 +3021,13 @@ pub(crate) fn install() {
         if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
             && r.NumberParameters >= 2
             && crate::um::lazy::pending(r.ExceptionInformation[1])
-            && touched(r.ExceptionInformation[1], r.ExceptionAddress as usize)
+            && {
+                crate::um::residency::faulted(
+                    r.ExceptionInformation[1],
+                    r.ExceptionInformation[0] == WRITE,
+                );
+                touched(r.ExceptionInformation[1], r.ExceptionAddress as usize)
+            }
         {
             return EXCEPTION_CONTINUE_EXECUTION;
         }

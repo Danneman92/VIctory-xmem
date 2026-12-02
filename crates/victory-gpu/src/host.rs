@@ -1487,7 +1487,13 @@ fn joint(host: &Host, pooled: &mut Vec<Pooled>) -> Option<ID3D12CommandList> {
     // (`take_prelude`), reset on its own allocator.
     let recorded = unsafe {
         taken.list.Reset(&taken.allocator.0, None).and_then(|()| {
-            place::wait_for_all(host, &taken.list);
+            {
+                #[cfg(feature = "diagnostics")]
+                let _port = rtstamps::port(|| &taken.list, "port: joint");
+                place::wait_for_all(host, &taken.list);
+            }
+            #[cfg(feature = "diagnostics")]
+            rtstamps::close(&taken.list);
             taken.list.Close()
         })
     };

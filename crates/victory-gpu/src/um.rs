@@ -1827,6 +1827,9 @@ pub(crate) fn line() -> Option<String> {
     if let Some(line) = residency::line() {
         tracing::info!("{line}");
     }
+    if let Some(line) = residency::touches_line() {
+        tracing::info!("{line}");
+    }
     Some(format!(
         "unified memory: {} MB in RAM, {} MB in VRAM in {pools} pools shown at {views} places; {} maps, {} unmaps; on the card {} ({} refused); {} title buffers and windows in place, {} of 64 KiB or more left to copies; {} MiB streamed from VRAM; texture versions: {} MiB skipped, {} MiB read, {partial} partial updates, {misses} audit misses",
         s[0] >> 20,

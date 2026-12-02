@@ -249,6 +249,8 @@ impl HostList {
             None => return false,
         };
         let at = to.offset(dst as u64);
+        #[cfg(feature = "diagnostics")]
+        let _port = super::rtstamps::port(|| &self.list, "port: placed copy");
         // What the title's CPU wrote around and under it so far goes first.
         if !card_only {
             to.refresh(self, dst as u64, len as u64);
