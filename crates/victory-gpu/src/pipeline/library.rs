@@ -699,18 +699,17 @@ fn writer() -> Option<&'static SyncSender<Write>> {
 }
 
 pub(crate) fn save(now: bool) {
+    let timeout = Duration::from_secs(10);
     if now {
         // The native pipelines made during play are written by a thread of
         // their own: before the process ends.
-        super::prepared::flush(Duration::from_secs(10));
+        super::prepared::flush(timeout);
     }
     if let Some(writer) = writer()
         && now
+        && let Err(error) = super::flush::queue(writer, Write::Flush, timeout)
     {
-        let (tx, rx) = mpsc::channel();
-        if writer.send(Write::Flush(tx)).is_ok() {
-            let _ = rx.recv();
-        }
+        tracing::warn!(%error, "pipeline library flush incomplete");
     }
 }
 
