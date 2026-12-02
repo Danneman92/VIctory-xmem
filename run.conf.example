@@ -1,10 +1,11 @@
-# Settings for ./run.sh, as used on the machine this fork is measured on:
-# RX 7900 XT 20 GB (RDNA 3), Ryzen 7 7800X3D, 2560x1440. About 30 fps in the
-# open world with these (README.md, "How it runs here").
+# Settings for ./run.sh, from the machine this fork is measured on: RX 7900 XT
+# 20 GB (RDNA 3), Ryzen 7 7800X3D, 2560x1440. The measured runs (README.md,
+# "How it runs here": about 30 fps in the open world) use FSR quality; this
+# file starts you on FSR performance, which renders fewer pixels.
 #
 # run.sh reads this file as shell: one NAME=value a line. A setting can also go
 # after the mode for one run: ./run.sh play VICTORY_FSR=balanced
-# Every setting and what it does: README.md, "Run".
+# Every setting and what it does: README.md, "All settings".
 #
 # To use it: cp run.conf.example run.conf, then set GAME. git ignores run.conf.
 
@@ -19,7 +20,7 @@ CONSOLE=series-x
 VICTORY_OUTPUT=2560x1440
 VICTORY_FULLSCREEN=1
 VICTORY_FULLSCREEN_RES=2560x1440
-VICTORY_FSR=quality
+VICTORY_FSR=performance
 
 # Ray tracing off.
 VICTORY_BVH_BUILDER=0

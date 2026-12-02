@@ -93,7 +93,8 @@ Most of this fork's own commits are measurement and record.
 | `VICTORY_RECORDS_COPY` (records read from a copy on the card) | on | does not exist |
 | F1 menu | not present | on |
 
-The settings in `run.conf.example` are the ones this fork is measured with.
+The settings in `run.conf.example` are the ones this fork is measured with,
+except FSR, which the example sets to `performance` and the runs to `quality`.
 Upstream ships a `run.conf.default`, which this fork does not have.
 
 ## What upstream has that this fork does not

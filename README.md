@@ -86,7 +86,8 @@ cp run.conf.example run.conf
 ```
 
 Open `run.conf` in a text editor and change the `GAME=` line to the folder of
-your dump. The other lines are the settings of the test machine. Change
+your dump. The other lines are the test machine's settings, with FSR set to
+`performance` (the measured figures below use `quality`). Change
 `VICTORY_OUTPUT` and `VICTORY_FULLSCREEN_RES` to your screen's size.
 
 If you want FSR 4 upscaling, which the example settings use, run this once:
