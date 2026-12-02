@@ -885,6 +885,24 @@ What the two threads have in common, from counters both diagnostics logs already
   - `written_to_shown` stays near 74 ms on average. Above it: textures the title writes without telling, which the guard told of at once, now wait for their next look.
   - Seen: as the last run, no texture later than there.
 
+The run (`play-20261202-194149`, go at 18:44:56 UTC, the release binary of d5fcf1b; 118 s, 24 windows): 29.6 fps, 34.1 ms a frame at 9,742 draws, the card busy 98.0 %. Beside the run before it (`play-20261202-191006`, the thread without this change) and the run of `main` (`play-20261202-150300`):
+
+| | `main` | The thread | With this change |
+|---|---|---|---|
+| Frame at 9,000 draws, the walk | 31.3 ms | 31.1 ms | 31.5 ms |
+| Frame at 9,000 draws, the drive | 34.2 ms | 36.7 ms | 35.5 ms |
+| Preparing submissions a frame, walk / drive | 4.2 / 4.3 ms | 5.1 / 7.2 ms | 5.8 / 7.1 ms |
+| `copy_ms` a frame, walk / drive | 1.4 / 1.5 ms | 1.7 / 2.5 ms | 1.9 / 2.7 ms |
+| The host's wait for the card a frame, walk / drive | 14.9 / 13.2 ms | 15.4 / 12.3 ms | 14.5 / 14.2 ms |
+| Texture bytes brought up a frame, walk / drive | 4.4 / 5.7 MB | 5.1 / 14.0 MB | 7.6 / 14.6 MB |
+| `written_to_shown`, the session's mean | 1,613 ms | 74 ms | 71 ms |
+| Looks that found a change, a frame, on the drive | 0.2 | 1.9 | 4.1 |
+
+- The expectation was wrong where it was exact: preparing a submission on the drive did not come back (7.1 ms against 7.2), nor did `copy_ms` (2.7 against 2.5).
+- The drive's frame at 9,000 draws is 1.2 ms shorter than in the run before and 1.3 ms longer than on `main`; the windows of a drive lie 9 ms apart around their fit, so 1.2 ms from one run is not shown to be the change's.
+- Textures are as on time as before (71 ms). More changes are found by looks (4.1 a frame against 1.9), as expected when fewer guards tell of them.
+- Not known from this run: whether guards are set less often now. The release build does not count them. If they are and the preparing stayed, the guards are not what the preparing waits for, and the reading of the diagnostics run was wrong; if they are not, the change does not do what it says (a look that finds a change sets the guard at once, and so does the refresh of a texture read through a table). A diagnostics run of this build tells which.
+
 The audit, with every write through a window told (27a9c8f):
 
 - From the go mark to the end: of 1,473 pages on the card the CPU reached, none was changed on the card. In the whole session: 1 of 2,799 (title address 0xfe6380000, no buffer the card uses in place there).

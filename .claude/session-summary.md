@@ -26,11 +26,12 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. The measured run of the guard change (`inplace::follow_texture`, `GUARD_AGAIN`): a look leaves a broken guard
-     open for 8 to 256 frames. It is to take back the drive's 2.5 ms a frame that came with the texture thread
-     (bdde1c2): its looks set the guards again 30 to 57 times a frame where 1 was (section 10). Expected figures are
-     in the record. Nothing better: take it out, keep `docs/tried/guard-again.patch`, and bound the looks instead.
-     Whether the branch goes to `main` is the user's to say.
+  1. The guard change (d5fcf1b, `inplace::follow_texture`) had its run (`play-20261202-194149`): preparing on the
+     drive stayed (7.1 ms a frame against 7.2; 4.3 on `main`), the drive's frame is 35.5 ms at 9,000 draws (36.7
+     before it, 34.2 on `main`), textures 71 ms late. Whether guards are set less often is not known: the release
+     build does not count them. Next: a diagnostics run of this build (the line `asking about title memory per
+     frame`, beside `play-20261202-192011`), then keep the change, or take it out as
+     `docs/tried/guard-again.patch` and bound the looks. Whether the branch goes to `main` is the user's to say.
   2. The audit is done: with every window write told, the card changed none of 1,473 pages the CPU reached. The
      writers through the window are DirectStorage's.
   3. Then: the move that does not wait for the queue for pages the card only reads, toward a copy in RAM plus a copy

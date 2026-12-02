@@ -39,7 +39,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | Guards set by the texture thread's looks: a look set the write guard of a followed texture again every time (30 to 57 blocks a frame made read-only where 1 was, 4.5 ms a frame of all threads waiting for the guards). Now a look leaves a broken guard open for 8 to 256 frames | the drive's 2.5 ms a frame | none: an open block's texture is still looked at by its fingerprint | built (`inplace::follow_texture`); waits for its measured run |
+| 1 | The drive's preparing since the texture thread (7.1 ms a frame against 4.3). A look now leaves a broken guard open for 8 to 256 frames (`inplace::follow_texture`); its run (`play-20261202-194149`) did not bring the preparing back, the drive's frame is 35.5 ms at 9,000 draws (36.7 before it, 34.2 on `main`), textures as on time (71 ms) | the drive's 1.3 to 2.5 ms a frame | none | a diagnostics run of this build says whether guards are set less often; then keep the change or take it out and bound the looks |
 | 2 | (done) A short run with `VICTORY_PAGE_AUDIT=1` | whether the card writes any page that bounces | none | done: it writes none |
 | 3 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue. The copy on the card is told of DirectStorage's writes | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | its condition held in the audit; not designed |
 | 4 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |
