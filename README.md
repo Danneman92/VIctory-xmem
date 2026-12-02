@@ -1,20 +1,201 @@
 # VIctory xmem for RDNA 3
 
-[VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD card.
-A patched RADV maps the title's memory straight into the GPU, the way the
-console shares it, so nothing is copied back and forth every frame.
+This runs [VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD
+graphics card. VIctory lets a PC run a game made for the Xbox Series consoles.
+This fork changes the graphics driver so that the game's memory is shared with
+the card the way the console shares it, which saves copying it back and forth
+every frame.
 
-This is a fork of [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem),
-developed and measured on an RDNA 3 card (RX 7900 XT). Upstream is developed on
-RDNA 4 (RX 9070 XT), so the two `main` branches differ. Changes from upstream
-and from other forks are cherry-picked here, each batch after a measured run on
-this card.
+It is a fork of [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem). That
+project is developed on an RX 9070 XT (the RDNA 4 generation). This one is
+developed and measured on an RX 7900 XT (RDNA 3), so the two differ on
+purpose. Changes from there and from other forks are picked in batches, each
+after a measured run on this card.
 
-No game files in here. Bring your own dump.
+There are no game files here. You need your own dump of the game.
+
+## What to expect
+
+It is playable and it is not finished. On the one machine it is tested on, the
+open world runs at about 30 fps at 2560x1440. Textures arrive on time, and
+there are still short hitches while driving. Details are under
+[How it runs here](#how-it-runs-here-2026-12-02).
+
+It has only been tested on that one machine. If you have a different AMD
+card, a report from you is worth a lot, whether it works or not. See
+[Helping out](#helping-out).
+
+## What you need
+
+| | |
+|---|---|
+| Graphics card | An AMD card. Tested only on an RX 7900 XT with 20 GB. Other RX 7000 cards may work and are untested. For an RX 9000 card, upstream is the better starting point. This fork does not run on NVIDIA or Intel cards: the driver patch is for AMD's RADV driver. |
+| Resizable BAR | On, in the PC's firmware settings (often called "Resizable BAR" or "Above 4G decoding"). Without it the game's memory stays in RAM, which is slower. |
+| RAM | 32 GB is what it is tested with. With 16 GB it will probably not have enough; that has not been tried here. |
+| Disk | About 20 GB free: 9 GB for what gets built, and 8 GB for prepared shaders, on top of the game dump. |
+| Linux | Any recent distribution. Tested on Bazzite 45 with kernel 7.3.5. |
+| Steam with Proton | GE-Proton or Proton Experimental installed through Steam. The scripts find it by themselves. Tested with GE-Proton11-16. If no Proton is found, the system's Wine is used; that is untested here. |
+| The game | Your own dump, in a folder on your disk. |
+
+You do not need to install a special driver system-wide. The patched driver is
+built into this folder and only used for this game.
+
+## Getting it running
+
+All of this happens in a terminal. Every command is run from inside the
+folder you download in the first step.
+
+### 1. Get the code
+
+```sh
+git clone https://github.com/Tim-van-Oudheusden/VIctory-xmem-RDNA3.git
+cd VIctory-xmem-RDNA3
+```
+
+### 2. Build everything
+
+```sh
+./setup.sh
+```
+
+This downloads and builds the graphics driver (Mesa), the Direct3D 12 layer
+(vkd3d-proton), a Windows toolkit and VIctory itself. Expect it to take a
+while the first time.
+
+It will most likely stop early and print a line starting with `install first:`
+followed by names of programs or libraries. That is normal. Install what it
+lists with your distribution's package manager and run `./setup.sh` again.
+Repeat until it runs through. For the driver's own libraries it also prints
+the package names for Fedora, Ubuntu and Arch.
+
+On a distribution where you cannot install packages the usual way (Bazzite,
+Silverblue, SteamOS), do the build inside a
+[distrobox](https://distrobox.it/) container. Create one, install the listed
+packages in it, and run `./setup.sh` from inside it. Playing still happens
+outside the container.
+
+### 3. Tell it where the game is
+
+```sh
+cp run.conf.example run.conf
+```
+
+Open `run.conf` in a text editor and change the `GAME=` line to the folder of
+your dump. The other lines are the settings of the test machine. Change
+`VICTORY_OUTPUT` and `VICTORY_FULLSCREEN_RES` to your screen's size.
+
+If you want FSR 4 upscaling, which the example settings use, run this once:
+
+```sh
+./setup.sh fsr4
+```
+
+Or remove the `VICTORY_FSR` line from `run.conf` to play without it.
+
+### 4. Translate the game's shaders
+
+```sh
+./run.sh shaders
+```
+
+### 5. Play
+
+```sh
+./run.sh play
+```
+
+The first start does not open the game right away. It first prepares every
+graphics pipeline from your dump: about 100,000 of them, which took ten
+minutes and 8 GB of disk on the test machine. If you stop it, the next
+`./run.sh play` continues where it left off. Later starts skip this step.
+
+Saves, caches and logs all stay in the `local/` folder inside this one.
+
+## Settings you will probably want
+
+A setting goes in `run.conf`, one per line, or after the command for a single
+start:
+
+```sh
+./run.sh play VICTORY_FSR=balanced VICTORY_FRAME_INTERVAL_MS=33
+```
+
+| Setting | What it does |
+|---|---|
+| `VICTORY_OUTPUT=1920x1080` | The size the picture is shown at |
+| `VICTORY_FULLSCREEN_RES=1920x1080` | The full-screen size, if it should differ from your screen's |
+| `VICTORY_FSR=quality` | FSR 4 upscaling: `quality`, `balanced` or `performance`. A lower setting renders fewer pixels and runs faster |
+| `VICTORY_FRAME_INTERVAL_MS=33` | `33` holds the game at about 30 fps, which feels steadier. `10` lets it run as fast as it can |
+| `CONSOLE=series-s` | Run the game with the Series S profile instead of Series X |
+| `VICTORY_BVH_BUILDER=0` | Ray tracing off. The example settings have it off |
+| `VICTORY_SKIP_INTRO=1` | Skip the intro movie |
+| `MUTE=1` | No sound |
+
+Every other setting is listed under [All settings](#all-settings).
+
+## When something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `install first: ...` | Install the listed programs or libraries, then run `./setup.sh` again |
+| `not built yet: run .../setup.sh` | The build did not finish. Run `./setup.sh` and read its last lines |
+| `no game: write GAME=...` | `run.conf` is missing or its `GAME=` line does not point at a folder |
+| A build step fails | The last 30 lines of that step's log are printed. The full log is `deps/<name>.log` |
+| The log says the CPU reaches too little of the card's memory | Resizable BAR is off. Turn it on in the firmware settings |
+| The game is very slow or closes | Look at the newest file in `local/run/`. `local/run/last.log` always points at it |
+
+If you are stuck, open an issue and attach that log file. See below for what
+else to include.
+
+## Helping out
+
+### Testing
+
+The most useful thing you can do is run it on your machine and say what
+happened. Open an
+[issue](https://github.com/Tim-van-Oudheusden/VIctory-xmem-RDNA3/issues) with:
+
+- your graphics card, CPU and amount of RAM,
+- your distribution, kernel version (`uname -r`) and Proton version,
+- your `run.conf` without the `GAME=` line,
+- what you did and what you saw,
+- the log of that session from `local/run/`. It is large, so compress it
+  first.
+
+To get frame rates out of a log without sending all of it:
+
+```sh
+grep 'stats: frame' local/run/last.log | tail -20
+```
+
+Each line is an average over five seconds. `fps` and `frame_ms` are what you
+would expect, and `draws` tells how busy the scene was. Frame time follows the
+scene: about 1.2 ms more for every 1,000 draws on the test machine. Two
+numbers from different places in the game therefore say little, so name the
+place.
+
+### Working on the code
+
+Open questions that someone could pick up are filed as
+[issues with the label `investigate`](https://github.com/Tim-van-Oudheusden/VIctory-xmem-RDNA3/issues?q=is%3Aissue+is%3Aopen+label%3Ainvestigate).
+Each starts with a short explanation in plain words and continues with what is
+known, which files to read and what result would settle it.
+
+Three files describe how the work is done here:
+
+- `AGENTS.md`: how a change is built, tested and measured, and how commits are
+  written. It is written for coding agents and is just as valid for people.
+- `docs/PLAN.md`: one screen of what is done, what was tried and dropped, and
+  what might be worth a look.
+- `docs/ARCHITECTURE-PERF.md`: the full record. Every change made for frame
+  rate and every measured run has a section, including the ones that failed.
+
+The habit this project keeps: before a run, write down what it should show.
+After it, report what it did show, also where the guess was wrong. A change
+that does not improve anything is taken out and kept as a patch in
+`docs/tried/`, so nobody builds it twice.
 
 ## How it runs here (2026-12-02)
-
-About 30 fps at 2560x1440 on the one machine tested:
 
 | | |
 |---|---|
@@ -24,13 +205,11 @@ About 30 fps at 2560x1440 on the one machine tested:
 | Settings | Series X profile, 2560x1440 full screen, FSR 4 `quality`, ray tracing off, no frame cap |
 
 The figure comes from one run of two minutes in the open world, a minute on
-foot and a minute driving: 30.4 fps on average, 33.2 ms a frame at about 9,350
-draws a frame. Averages over five seconds ranged from 24 to 34 fps. The card
-was busy 98 % of the time, and about 2.5 GB of its 20 GB stayed free. Frame
-time follows the scene, at about 1.2 ms more for every 1,000 draws.
+foot and a minute driving: 29.3 fps on average, 34.5 ms a frame at about 9,840
+draws a frame. Averages over five seconds ranged from 22.5 to 34.9 fps. The
+card was busy 98.6 % of the time, and about 2.2 GB of its 20 GB stayed free.
 
-The `run.conf` behind that figure, besides `GAME` (`run.conf.example` is the
-same file with comments: copy it to `run.conf` and set `GAME`):
+The `run.conf` behind that figure, besides `GAME`:
 
 ```sh
 CONSOLE=series-x
@@ -44,51 +223,26 @@ VICTORY_FRAME_INTERVAL_MS=10
 
 ## What has been measured on this card
 
-Every change and every run is written up in `docs/ARCHITECTURE-PERF.md`. The
-results so far:
-
-- Title memory moves between RAM and the card by the driver's own copies
-  between fixed frames (`docs/DESIGN-UM-PAGE-MOVES.md`), a batch of pages in one
-  copy. The kernel's moves used to stall every thread for 20 to 47 ms. Now only
-  a thread that touches a page while it moves waits, 20 to 42 ms at the longest.
-- Memory the card was shown and the processor never touched stays in RAM
-  unless `VICTORY_PAGES_SEEN=1`. With those moves on, about half as many pages
-  came back down as went up.
+- A page of game memory that the card reads gets a copy on the card and keeps
+  its place in RAM (`docs/DESIGN-UM-COPIES.md`). A thread that touched such a
+  page used to wait 20 to 42 ms for it to move back. Now the longest such wait
+  in five seconds is 3 to 14 ms on average, and in many stretches there is
+  none.
+- Textures are brought up to date on a thread of their own
+  (`docs/DESIGN-TEXTURE-PASS.md`). Averaged over a session they used to appear
+  1.6 s after the game wrote them. In the measured two minutes it is now 25 to
+  45 ms. Driving costs about 1.3 ms a frame more for it.
+- Game memory that the card reads has to be on the card. With one large pool
+  kept in RAM as a trial, every frame took 6 to 7 ms longer.
 - Twelve commits from
   [RDNA-proton-line](https://github.com/kroeeee-eeee/RDNA-proton-line), aimed at
   the threads that record and submit a frame, took about 1 ms off a frame in
   the one run that compared them.
-- The same fork's settings profile for a 20 GB card cost 3.5 ms a frame here
-  (36.7 ms against 33.2 ms at the same draws). It kept 5.6 GB of the card free
-  where our settings leave 2.5 GB. It is not used.
+- Still open: textures arrive 60 to 300 ms late for a few seconds at a time
+  while driving, when the card fills up and copies are thrown away to make
+  room.
 
-`.claude/session-summary.md` says where the work stands and what is open.
-`AGENTS.md` describes how changes are built, tested and measured.
-
-## Run
-
-```sh
-./setup.sh
-echo 'GAME=/path/to/your/dump' > run.conf
-./run.sh shaders
-./run.sh play
-```
-
-`setup.sh` fetches and builds Mesa, vkd3d-proton, a wineserver for your Wine,
-the Windows SDK and VIctory itself. It names any tool it misses.
-Saves, caches and logs stay in `local/`.
-
-Resizable BAR has to be on. If the processor reaches less than 4 GiB of the
-card's memory, title memory stays in RAM.
-
-The first `play` prepares every pipeline from your dump before the game opens:
-about 100,000 pipelines, ten minutes and 8 GiB of cache here. If you interrupt
-it, run `play` again and it resumes. `./run.sh warm` prepares them without
-opening the game. With `VICTORY_WARM=0` the game opens at once and each
-pipeline is made the first time it is drawn: missing geometry and stutter at
-first, less each run as the cache fills.
-
-Settings go after the mode, or in `run.conf`:
+## All settings
 
 | Setting | Effect |
 |---------|--------|
