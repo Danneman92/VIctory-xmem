@@ -585,3 +585,14 @@ The run (`play-20261201-235539`, go at 22:58:10 UTC, trace `local/perf/wine-trac
 - The chain: a CPU fault on a GPU-driver page waits for the move (or for a submit holding the shared reservation) while it holds `mmap_lock` for read. A `munmap` or `mprotect` queues behind it for write, and every fault that needs `mmap_lock` queues behind that. The title's `NtAllocateVirtualMemory` waits for `mmap_lock` (its kernel stack: `lock_mm_and_find_vma` in a page fault) with Wine's `virtual_mutex` held, so every Wine fault of every title thread waits for it too: several title threads at once for 22 ms in one example (22:58:20.354).
 - In the same two minutes the residency moved 13,568 pages up (9,464 of them only seen by the card, never touched by the CPU) and 6,147 down because the CPU touched them.
 - The earlier runs with page moves on and off (`docs/PERF-PLAN.md`, results step 2) showed no fps gain from the moves: 27.0 fps on against 28.8 off, at fewer draws off.
+
+### Built after it: page moves by frame swap
+
+Design: `docs/DESIGN-UM-PAGE-MOVES.md`, chosen by the user over turning moves off or making them rarer. Commit adb0438.
+
+- A page no longer moves by `GEM_OP SET_PLACEMENT`. Each page points at a 64 KiB frame that stays in VRAM or in RAM; a move takes a frame of the other kind, switches the page's GPU addresses, copies the 64 KiB with a submit of our own, and gives the old frame back after the copy. No move fence lands on the reservation all unified memory shares.
+- Every submit waits for the last pending copy; the copy waits for earlier GPU work.
+- A page being moved is held off the CPU on its own: a first touch, a copy through its window or a DirectStorage write waits for that page alone (a per-page bit, in place of the lock all first touches shared). Waits log after a second and go on.
+- Checked: the card test moves 128 MiB of patterned pages up and back down and checks the bytes from the CPU and the card; reads of four other pages during the moves took 138 µs while the copies ran some 20 ms more. Suite: 290 passed, the 11 known failures.
+- Some pages no longer move (a view that cannot be kept off the CPU, a write-watched view); the residency line counts them.
+- The next run: the same trace (`local/perf/wine-trace.bt`, its probes moved to the new place, settle and copy calls). `FAULT-IDLE` should fall to about none, waits for the shared reservation and slow submits should fall, and the 20-47 ms first touches and reads with them [inference until measured].
