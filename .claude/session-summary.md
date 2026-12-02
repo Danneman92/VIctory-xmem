@@ -11,8 +11,9 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 - 2026-12-02, later: research, counters and the texture passes on a thread of their own, on the branch
   `pin-and-counters` off `main` (not pushed, not on `main`). `main` is as before: 30.4 fps, 33.2 ms a frame at 9,354
-  draws (`play-20261202-150300`). The branch: 30.2 fps, 33.8 ms at 9,539 draws, title textures 74 ms late on average
-  where they were 1.6 s (`play-20261202-191006`); the walk's frame time the same, the drive's 2.5 ms more.
+  draws (`play-20261202-150300`). The branch: 29.6 fps, 34.1 ms at 9,742 draws, title textures 71 ms late on average
+  where they were 1.6 s (`play-20261202-194149`); the walk's frame time the same, the drive's 1.3 ms more at 9,000
+  draws.
 - Two research reports, read from source and the record, citations not checked line by line:
   `docs/RESEARCH-VICTORY-PERF.md` and `docs/RESEARCH-UNIFIED-MEMORY-STACK.md`. Both find the card the limit (busy
   98 %, a serial chain of about 12,000 small pieces a frame) and no single large gain for the mean frame; the memory
@@ -26,12 +27,11 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. The guard change (d5fcf1b, `inplace::follow_texture`) had its run (`play-20261202-194149`): preparing on the
-     drive stayed (7.1 ms a frame against 7.2; 4.3 on `main`), the drive's frame is 35.5 ms at 9,000 draws (36.7
-     before it, 34.2 on `main`), textures 71 ms late. Whether guards are set less often is not known: the release
-     build does not count them. Next: a diagnostics run of this build (the line `asking about title memory per
-     frame`, beside `play-20261202-192011`), then keep the change, or take it out as
-     `docs/tried/guard-again.patch` and bound the looks. Whether the branch goes to `main` is the user's to say.
+  1. The drive's preparing is 7.2 ms a frame against 4.3 on `main`. The guard change (d5fcf1b) is kept: guards are
+     set 27 times less often on the walk and the walk's preparing is back (diagnostics run `play-20261202-195019`).
+     On the drive the cost follows the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves,
+     6.3 ms a frame of all threads waiting for the guards. Next: read which step of an upload opens the blocks and
+     waits. Whether the branch goes to `main` is the user's to say.
   2. The audit is done: with every window write told, the card changed none of 1,473 pages the CPU reached. The
      writers through the window are DirectStorage's.
   3. Then: the move that does not wait for the queue for pages the card only reads, toward a copy in RAM plus a copy

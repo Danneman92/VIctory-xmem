@@ -25,6 +25,7 @@ The figures and the reasoning are in `docs/ARCHITECTURE-PERF.md` (section 10), `
 | Who writes pages on the card through the window | read in source: DirectStorage, and one fill of zeros | the same section |
 | The audit's gap (writes it was not told of) | closed and run (`play-20261202-192011`): of 1,473 pages on the card the CPU reached, the card changed none | `um::window_written` |
 | The passes over textures picked by index on a thread of their own (in place of the texture cache on the card, which the record does not carry) | built, one run (`play-20261202-191006`): textures 74 ms late where they were 1.6 s; the walk's frame time the same, the drive's 2.5 ms more | `docs/DESIGN-TEXTURE-PASS.md`, `crates/victory-gpu/src/texture/pass.rs` |
+| A look leaves a broken write guard open for a while (`inplace::follow_texture`) | built, two runs (`play-20261202-194149`, diagnostics `play-20261202-195019`): guards set 27 times less often on the walk and 3 times less on the drive; the walk's preparing back to 4.7 ms a frame from 5.9; the drive's unchanged | `docs/ARCHITECTURE-PERF.md` section 10 |
 
 What the run showed:
 
@@ -39,7 +40,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The drive's preparing since the texture thread (7.1 ms a frame against 4.3). A look now leaves a broken guard open for 8 to 256 frames (`inplace::follow_texture`); its run (`play-20261202-194149`) did not bring the preparing back, the drive's frame is 35.5 ms at 9,000 draws (36.7 before it, 34.2 on `main`), textures as on time (71 ms) | the drive's 1.3 to 2.5 ms a frame | none | a diagnostics run of this build says whether guards are set less often; then keep the change or take it out and bound the looks |
+| 1 | The drive's preparing (7.2 ms a frame against 4.3 on `main`): it follows the uploads, 138 a frame where 57 were, each with blocks opened by ourselves (26 a frame against 2) and a wait for the guards (6.3 ms a frame, all threads). Read which step of an upload opens the blocks and waits, then make it cheaper | the drive's 1.3 to 2.5 ms a frame | none | not read yet |
 | 2 | (done) A short run with `VICTORY_PAGE_AUDIT=1` | whether the card writes any page that bounces | none | done: it writes none |
 | 3 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue. The copy on the card is told of DirectStorage's writes | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | its condition held in the audit; not designed |
 | 4 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |

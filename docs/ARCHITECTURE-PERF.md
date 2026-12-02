@@ -903,6 +903,26 @@ The run (`play-20261202-194149`, go at 18:44:56 UTC, the release binary of d5fcf
 - Textures are as on time as before (71 ms). More changes are found by looks (4.1 a frame against 1.9), as expected when fewer guards tell of them.
 - Not known from this run: whether guards are set less often now. The release build does not count them. If they are and the preparing stayed, the guards are not what the preparing waits for, and the reading of the diagnostics run was wrong; if they are not, the change does not do what it says (a look that finds a change sets the guard at once, and so does the refresh of a texture read through a table). A diagnostics run of this build tells which.
 
+The diagnostics run of the same build (`play-20261202-195019`, go at 18:52:17 UTC, the diagnostics binary of 4fde9af with `VICTORY_PAGE_AUDIT=1`; 121 s, 24 windows, 29.9 fps, 33.7 ms a frame at 9,653 draws), beside the diagnostics run of the thread without the change (`play-20261202-192011`), a frame:
+
+| | Thread, walk | Thread, drive | With the change, walk | With the change, drive |
+|---|---|---|---|---|
+| Blocks of view memory made read-only | 56.6 | 29.8 | 2.1 | 8.9 |
+| Guard faults | 55.8 | 27.0 | 1.8 | 6.1 |
+| Changing protections, all threads | 2.58 ms | 1.47 ms | 0.13 ms | 0.56 ms |
+| Blocks opened by ourselves | 7.3 | 23.6 | 4.8 | 25.9 |
+| Waiting for the guards, all threads | 0.65 ms | 4.53 ms | 0.09 ms | 6.29 ms |
+| Write-watch askings and their time | 20.0, 1.33 ms | 31.4, 1.30 ms | 7.2, 0.15 ms | 22.9, 1.10 ms |
+| Preparing a submission | 5.87 ms | 7.08 ms | 4.68 ms | 7.21 ms |
+| of it the lists' steps / their refreshes | 4.22 / 2.06 ms | 5.46 / 2.62 ms | 3.51 / 1.47 ms | 5.54 / 2.53 ms |
+| Guards in the recording threads | 1.28 ms | 1.24 ms | 0.09 ms | 1.05 ms |
+| Texture uploads | 72 | 124 | 71 | 138 |
+
+- The change does what it says: guards are set 27 times less often on the walk and 3 times less on the drive, and the title's writes fault as much less.
+- On the walk that is what the thread had cost: preparing is back from 5.9 to 4.7 ms a frame (4.5 before the thread), the refreshes from 2.1 to 1.5 ms.
+- On the drive the preparing did not move, and neither did what goes with it: 26 blocks a frame opened by ourselves (2 before the thread), 6.3 ms a frame of all threads waiting for the guards. Those follow the uploads, which the drive has 2.4 times as many of as before the thread (138 a frame against 57), not the looks. So the reading of the first diagnostics run was half right: the looks' guards were the walk's cost and part of the drive's faults; the drive's preparing is the price of bringing up, when they are written, the textures that waited before [inference for the cause: the counters move with the uploads; which step of an upload opens the blocks and waits was not read].
+- Kept. What is left of the drive's cost has its own figure now: blocks opened by ourselves and the wait for the guards at the uploads.
+
 The audit, with every write through a window told (27a9c8f):
 
 - From the go mark to the end: of 1,473 pages on the card the CPU reached, none was changed on the card. In the whole session: 1 of 2,799 (title address 0xfe6380000, no buffer the card uses in place there).
