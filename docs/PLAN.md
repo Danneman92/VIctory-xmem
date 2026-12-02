@@ -41,7 +41,6 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | the premise holds on the floor (`floor_queues`): two chains on two queues take as long as one. Every part of the submit path assumes one queue (read in source): weeks, highest risk. The title orders its queues on the card, with waits for memory values in its lists (read in source; queue waits and fence events both read 0 in a run). Before a design: the `values` counts of the `sender` line, in whatever run comes next |
 | later | The drive's preparing (7.2 ms a frame against 4.3 before the texture thread): it follows the uploads, 138 a frame where 57 were, each with blocks opened by ourselves and a wait for the guards. Read which step of an upload opens the blocks and waits | the drive's 1.3 ms a frame | none | accepted for now by the user: the price of textures on time |
 
 ## Dropped
@@ -50,6 +49,7 @@ What the run showed:
 |---|---|
 | Resolved records in the card's copy of the descriptor heap | sized on the floor (`floor_records`): 0.18 microseconds a waiting dispatch with the skipped lines cached, 0.81 if both probes miss; 0.1 to 0.67 ms a frame for one to two weeks, a retranslation of every pipeline and the risk of a wrong texture |
 | Indirect mesh draws as state-template executions | tried on the floor (`floor_mesh`): a template execution costs 0.55 microseconds and 0.04 a record, today's 0.195; it wins from 3.5 records on, and the game's runs are 2.25 long on average. Open again only if a count of runs by length shows most in runs of 8 and more |
+| The title's compute queues on a host compute queue | two queues overlap in full on the floor (`floor_queues`), but the title's queues take turns: 13 compute runs a frame, each started by the direct queue and 12 of them waited for by it (`play-20261202-213857`). Weeks of work on the whole submit path for what is left of 2.7 ms |
 | Fewer full waits of our own | the run: 0.13 ms a frame |
 | Pages kept on the card by touch kind | fits pool 7 only; pool 15's pages are read first, at 27 MB/s |
 | All title memory in VRAM, or all in RAM | about 5 GB too much for the card; or the card pays PCIe latency after every barrier |

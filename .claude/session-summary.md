@@ -36,11 +36,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
      now in `AGENTS.md`); without such lines the runs read 23.5 to 45.9 ms, 33.0 before the copies.
   2. Resolved records are sized on the floor and dropped (0.1 to 0.67 ms a frame; section 10 of the record).
      Mesh draws as state-template executions are tried on the floor and dropped too (the game's runs are 2.25
-     executions long, a template wins from 3.5). Next: the title's compute queues on a host compute queue
-     (`docs/RESEARCH-VICTORY-PERF.md`, 4.B), the plan's last and riskiest item. Two queues overlap in full on the
-     floor (`floor_queues`). Not designed: the title orders its queues with waits for memory values in its
-     lists (`list.rs` `wait_for`), not with queue waits or fence events (both read 0). Read `values` of the
-     `sender` line in the next run, whatever it is for; do not ask for a session for it alone.
+     executions long, a template wins from 3.5). The title's compute queues on a host compute queue
+     are dropped as well: the title's queues take turns 13 times a frame through value waits in its lists
+     (`play-20261202-213857`), so little is left to overlap. The numbered plan is done; what is left is the
+     "later" row and what was never measured (`docs/PLAN.md`).
   3. Later, accepted for now: the drive's preparing, 7.2 ms a frame against 4.3 before the texture thread. It follows
      the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves, 6.3 ms a frame of all threads
      waiting for the guards (`play-20261202-195019`). Not read: which step of an upload opens the blocks and waits.

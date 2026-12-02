@@ -1182,3 +1182,31 @@ The 71 ms given for `main` before was the session's mean with the loading in it;
   last, a compute list, no list known; the same three for waits in compute lists; values written by direct lists
   and by compute lists. A wait in a direct list for a compute list's value is work the draws stand behind. Not
   measured yet; it is in every run from here on.
+
+### The title's queues take turns: the `values` count (run `play-20261202-213857`, no route)
+
+263 lines of 5 s in play (37.8 submissions a frame). A frame:
+
+| | A frame | Least and most of a line |
+|---|---|---|
+| Waits in compute lists for a value a direct list wrote last | 13.15 | 10.35 to 15.58 |
+| Waits in compute lists for a value a compute list wrote last | 1.00 | 0.74 to 1.04 |
+| Waits in direct lists for a value a compute list wrote last | 12.15 | 9.53 to 14.54 |
+| Waits in direct lists for a value no list wrote | 1.00 | 0.96 to 1.06 |
+| Waits in direct lists for a value a direct list wrote last | 0 | |
+| Values written by compute lists | 13.15 | 10.35 to 15.58 |
+| Values written by direct lists | 68.07 | 52.13 to 72.69 |
+
+- The queues take turns about 13 times a frame. Compute lists write 13 values a frame and the direct queue stands
+  at 12 waits for a value a compute list wrote; compute lists stand at 13 waits for a value of the direct queue.
+  Nearly every compute run is started by the direct queue and waited for by it in the same frame.
+- A host compute queue could then overlap only what the direct queue records between the write that starts a
+  compute run and its own wait for that run. That stretch is not measured. The bound is no longer the compute
+  queues' 2.7 ms a frame but the smaller of it and those stretches.
+- Who wrote a value last is taken at recording, by address; lists are recorded on several threads, so a single
+  pairing may be wrong. The counts by kind of list do not depend on it: 13 waits in compute lists, 13 in direct
+  lists, 13 writes by compute lists.
+
+Not built, and off the list of things to do: weeks of work on every part of the submit path, for a part of 2.7 ms
+that the title's own order mostly rules out [inference for the judgment]. What would open it again: a count that
+shows the direct queue recording a large share of its draws between starting a compute run and waiting for it.
