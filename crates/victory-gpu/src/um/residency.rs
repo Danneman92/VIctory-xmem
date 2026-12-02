@@ -396,27 +396,35 @@ fn settle() {
 pub(crate) static SETTLE_LONGEST_US: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-fn place(paged: &Paged, first: usize, n: usize, card: bool, later: bool) -> bool {
-    let Some(um) = get() else {
-        return false;
-    };
-    let len = (n * K64).min((paged.bytes - (first * K64) as u64) as usize);
+/// Moves `pages` (pool and page, in the order given) to the card or off it
+/// in one call of the driver: one copy submit for them all.
+fn place(um: &Um, pages: &[(&Paged, usize)], card: bool) -> bool {
+    let mut runs: Vec<[u64; 3]> = Vec::new();
+    let mut next: Option<(*const Paged, usize)> = None;
+    for &(paged, index) in pages {
+        let bytes = paged.page_bytes(index);
+        match runs.last_mut() {
+            Some(run) if next == Some((std::ptr::from_ref(paged), index)) => run[2] += bytes,
+            _ => runs.push([paged.window as u64, (index * K64) as u64, bytes]),
+        }
+        next = Some((std::ptr::from_ref(paged), index + 1));
+    }
     let started = Instant::now();
-    let moved = um.place(paged.window, (first * K64) as u64, len, card, later);
+    let moved = um.place_runs(&runs, card, true);
     let took = started.elapsed().as_micros() as u64;
     count(MOVE_MICROS, took);
     PLACE_LONGEST_US.fetch_max(took, Ordering::Relaxed);
     if !moved {
-        count(NOT_PLACED, n as u64);
+        count(NOT_PLACED, pages.len() as u64);
         return false;
     }
-    for index in first..first + n {
+    for &(paged, index) in pages {
         placed(paged, index, card);
     }
     true
 }
 
-/// Since the last frame line, the longest single move of a run of pages
+/// Since the last frame line, the longest move of a batch's pages one way
 /// ([`place`]), in microseconds.
 pub(crate) static PLACE_LONGEST_US: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
@@ -850,54 +858,59 @@ fn move_batch(
         }
     }
     let mut placing = false;
-    let mut k = 0;
-    while k < begun.len() {
-        let (id, first, card, what) = begun[k];
-        let mut n = 1;
-        while k + n < begun.len() && n < RUN && begun[k + n] == (id, first + n, card, what) {
-            n += 1;
-        }
-        k += n;
-        let Some(paged) = by_id(id) else {
-            continue;
-        };
+    for card in [false, true] {
         // `map` holds this while it makes a view: none is made of these
         // pages between the check that all their views are marked and their
-        // move. Held for one run at a time: a first touch (`make`) takes it
-        // too. The pool is still the one planned for (not a new one at the
-        // same window).
+        // move. Held for the batch's moves one way: a first touch (`make`)
+        // takes it too. The pool is still the one planned for (not a new
+        // one at the same window).
         let maps = um.state();
-        let same = pool(id).is_some_and(|now| Arc::ptr_eq(&now, paged));
-        let fine = |index: usize| {
-            same && paged.flags[index].load(Ordering::Acquire) & CROWDED == 0
-                && paged.views_of(index).all(lazy::is_moving)
-        };
-        let mut at = first;
-        while at < first + n {
-            if !fine(at) {
-                count(KEPT_ON, 1);
-                at += 1;
+        let mut fine: Vec<(&Paged, usize)> = Vec::new();
+        let mut whats: Vec<usize> = Vec::new();
+        for &(id, index, to_card, what) in &begun {
+            if to_card != card {
                 continue;
             }
-            let mut m = 1;
-            while at + m < first + n && fine(at + m) {
-                m += 1;
+            let Some(paged) = by_id(id) else {
+                continue;
+            };
+            if pool(id).is_some_and(|now| Arc::ptr_eq(&now, paged))
+                && paged.flags[index].load(Ordering::Acquire) & CROWDED == 0
+                && paged.views_of(index).all(lazy::is_moving)
+            {
+                fine.push((&**paged, index));
+                whats.push(what);
+            } else {
+                count(KEPT_ON, 1);
             }
-            placing = true;
-            if place(paged, at, m, card, true) {
-                count(what, m as u64);
-                if card && !paged.combined.load(Ordering::Relaxed) {
-                    for index in at..at + m {
-                        paged.flags[index].fetch_and(!RETIRED, Ordering::AcqRel);
-                        if touched_by_processor(paged, index) && place(paged, index, 1, false, true)
-                        {
-                            count(DOWN_TOUCHED, 1);
-                            strike(paged, index);
+        }
+        if fine.is_empty() {
+            continue;
+        }
+        placing = true;
+        if place(um, &fine, card) {
+            for what in whats {
+                count(what, 1);
+            }
+            if card {
+                // Pages the CPU reached all the same go back at once.
+                let back: Vec<(&Paged, usize)> = fine
+                    .iter()
+                    .copied()
+                    .filter(|&(paged, index)| {
+                        !paged.combined.load(Ordering::Relaxed) && {
+                            paged.flags[index].fetch_and(!RETIRED, Ordering::AcqRel);
+                            touched_by_processor(paged, index)
                         }
+                    })
+                    .collect();
+                if !back.is_empty() && place(um, &back, false) {
+                    for (paged, index) in back {
+                        count(DOWN_TOUCHED, 1);
+                        strike(paged, index);
                     }
                 }
             }
-            at += m;
         }
         drop(maps);
     }

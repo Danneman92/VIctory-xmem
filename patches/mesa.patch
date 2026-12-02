@@ -308,7 +308,7 @@ index 0000000..ec14814
 +
 +#endif
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
-index ea78270..8b24360 100644
+index ea78270..f9b2ea2 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
 @@ -14,6 +14,7 @@
@@ -340,7 +340,7 @@ index ea78270..8b24360 100644
  
        if ((bo_flags & RADEON_FLAG_GL2_BYPASS) && ws->info.gfx_level >= GFX9)
           flags |= AMDGPU_VM_MTYPE_UC;
-@@ -348,6 +352,1936 @@ radv_amdgpu_global_bo_list_del(struct radv_amdgpu_winsys *ws, struct radv_amdgpu
+@@ -348,6 +352,1977 @@ radv_amdgpu_global_bo_list_del(struct radv_amdgpu_winsys *ws, struct radv_amdgpu
     u_rwlock_wrunlock(&ws->global_bo_list.lock);
  }
  
@@ -1495,7 +1495,15 @@ index ea78270..8b24360 100644
 +   return false;
 +}
 +
++/* A run of pages to move, as the caller of VK_MEMORY_ALIAS_PLACE_BIT_RADV gives them: the pool by its window. */
++struct radv_amdgpu_um_run {
++   uint64_t pool;
++   uint64_t offset;
++   uint64_t size;
++};
++
 +struct radv_amdgpu_um_move {
++   struct radv_amdgpu_winsys_bo *pool;
 +   uint32_t page;
 +   struct radv_amdgpu_um_frame from;
 +   struct radv_amdgpu_um_frame to;
@@ -1556,16 +1564,21 @@ index ea78270..8b24360 100644
 +   return seq;
 +}
 +
-+/* Points the GPU addresses that show the moving pages (arena, mirrors) at their slots' frames now. Not delayed: each
-+ * GEM_VA updates the page tables itself, a short hold of the shared reservation each. Delayed, all the updates of a
-+ * batch ran in the copy submit, which held the reservation (and every CPU fault on a page) for 5-23 ms. Called with
-+ * um->lock held. */
++/* Points the GPU addresses that show the moving pages of `pool` (arena, mirrors) at their slots' frames now. Not
++ * delayed: each GEM_VA updates the page tables itself, a short hold of the shared reservation each. Delayed, all the
++ * updates of a batch ran in the copy submit, which held the reservation (and every CPU fault on a page) for 5-23 ms.
++ * Called with um->lock held. */
 +static void
-+radv_amdgpu_um_reshow(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, struct radv_amdgpu_winsys_bo *pool,
-+                      const struct radv_amdgpu_um_move *moves, unsigned n)
++radv_amdgpu_um_reshow_pool(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um,
++                           struct radv_amdgpu_winsys_bo *pool, const struct radv_amdgpu_um_move *moves, unsigned n)
 +{
-+   const uint64_t low = (uint64_t)moves[0].page << pool->um_grain;
-+   const uint64_t high = ((uint64_t)moves[n - 1].page << pool->um_grain) + moves[n - 1].to.size;
++   uint64_t low = UINT64_MAX, high = 0;
++
++   for (unsigned k = 0; k < n; k++) {
++      const uint64_t page = (uint64_t)moves[k].page << pool->um_grain;
++      low = MIN2(low, page);
++      high = MAX2(high, page + moves[k].to.size);
++   }
 +
 +   if (!pool->um_shown && um->keep)
 +      return;
@@ -1584,12 +1597,27 @@ index ea78270..8b24360 100644
 +   }
 +}
 +
++/* radv_amdgpu_um_reshow_pool for each stretch of moves of one pool. */
 +static void
-+radv_amdgpu_um_window_protect(struct radv_amdgpu_winsys_bo *pool, const struct radv_amdgpu_um_move *moves, unsigned n,
-+                              int prot)
++radv_amdgpu_um_reshow(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um,
++                      const struct radv_amdgpu_um_move *moves, unsigned n)
 +{
-+   for (unsigned k = 0; k < n; k++)
++   for (unsigned k = 0; k < n;) {
++      unsigned m = 1;
++      while (k + m < n && moves[k + m].pool == moves[k].pool)
++         m++;
++      radv_amdgpu_um_reshow_pool(ws, um, moves[k].pool, moves + k, m);
++      k += m;
++   }
++}
++
++static void
++radv_amdgpu_um_window_protect(const struct radv_amdgpu_um_move *moves, unsigned n, int prot)
++{
++   for (unsigned k = 0; k < n; k++) {
++      const struct radv_amdgpu_winsys_bo *pool = moves[k].pool;
 +      mprotect((char *)pool->um_window + ((uint64_t)moves[k].page << pool->um_grain), moves[k].from.size, prot);
++   }
 +}
 +
 +static int64_t
@@ -1613,8 +1641,8 @@ index ea78270..8b24360 100644
 + * moving page are the caller's to keep off it (retired or never mapped); an alias map with CPU access waits for the
 + * page's copy. Called with um->move_lock held. */
 +static VkResult
-+radv_amdgpu_um_swap(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, struct radv_amdgpu_winsys_bo *pool,
-+                    struct radv_amdgpu_um_move *moves, unsigned n)
++radv_amdgpu_um_swap(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, struct radv_amdgpu_um_move *moves,
++                    unsigned n)
 +{
 +   const unsigned slot = um->move_slot;
 +   int64_t t = os_time_get_nano();
@@ -1642,6 +1670,7 @@ index ea78270..8b24360 100644
 +   /* Aperture addresses first, before title submits are held off: only the copies use them. */
 +   for (unsigned k = 0; k < n && !r; k++) {
 +      struct radv_amdgpu_um_move *m = &moves[k];
++      struct radv_amdgpu_winsys_bo *pool = m->pool;
 +      m->from = (struct radv_amdgpu_um_frame){
 +         .handle = pool->um_page_handles[m->page],
 +         .size = m->to.size,
@@ -1666,18 +1695,19 @@ index ea78270..8b24360 100644
 +   t = radv_amdgpu_um_lap(um, 3, t);
 +   for (unsigned k = 0; k < n; k++) {
 +      const struct radv_amdgpu_um_move *m = &moves[k];
++      struct radv_amdgpu_winsys_bo *pool = m->pool;
 +      pool->um_page_handles[m->page] = m->to.handle;
 +      pool->um_page_maps[m->page] = m->to.map;
 +      pool->um_page_va[m->page] = m->to.va;
 +      pool->um_page_card[m->page] = m->to.card;
 +   }
-+   radv_amdgpu_um_reshow(ws, um, pool, moves, n);
++   radv_amdgpu_um_reshow(ws, um, moves, n);
 +   t = radv_amdgpu_um_lap(um, 4, t);
 +   const uint32_t zero = radv_amdgpu_winsys_bo(um->zero_bo)->bo_handle;
 +   r = radv_amdgpu_bo_va_op(ws, zero, 0, 65536, um->anchor_va, RADEON_FLAG_READ_ONLY, AMDGPU_VM_DELAY_UPDATE,
 +                            AMDGPU_VA_OP_REPLACE);
 +   um->move_va_calls++;
-+   radv_amdgpu_um_window_protect(pool, moves, n, PROT_READ);
++   radv_amdgpu_um_window_protect(moves, n, PROT_READ);
 +   if (!r)
 +      seq = radv_amdgpu_um_copy_submit(ws, um, slot, moves, n);
 +   t = radv_amdgpu_um_lap(um, 5, t);
@@ -1686,13 +1716,14 @@ index ea78270..8b24360 100644
 +      if (r)
 +         fprintf(stderr, "radv/amdgpu: Failed to map unified memory pages for their copy (%d).\n", r);
 +      for (unsigned k = 0; k < n; k++) {
++         struct radv_amdgpu_winsys_bo *pool = moves[k].pool;
 +         pool->um_page_handles[moves[k].page] = moves[k].from.handle;
 +         pool->um_page_maps[moves[k].page] = moves[k].from.map;
 +         pool->um_page_va[moves[k].page] = moves[k].from.va;
 +         pool->um_page_card[moves[k].page] = moves[k].from.card;
 +      }
-+      radv_amdgpu_um_reshow(ws, um, pool, moves, n);
-+      radv_amdgpu_um_window_protect(pool, moves, n, PROT_READ | PROT_WRITE);
++      radv_amdgpu_um_reshow(ws, um, moves, n);
++      radv_amdgpu_um_window_protect(moves, n, PROT_READ | PROT_WRITE);
 +      u_rwlock_wrunlock(&um->bo_lock);
 +      for (unsigned k = 0; k < n; k++)
 +         radv_amdgpu_um_frame_put(ws, um, &moves[k].to);
@@ -1702,6 +1733,7 @@ index ea78270..8b24360 100644
 +
 +   for (unsigned k = 0; k < n; k++) {
 +      const struct radv_amdgpu_um_move *m = &moves[k];
++      struct radv_amdgpu_winsys_bo *pool = m->pool;
 +      pool->um_page_seq[m->page] = seq;
 +      if (m->to.card)
 +         um->card_bytes += m->to.size;
@@ -1724,36 +1756,50 @@ index ea78270..8b24360 100644
 +   return VK_SUCCESS;
 +}
 +
-+/* Moves the pages of [offset, offset + size) of `pool` that are not where `card` asks to frames there. All their
-+ * frames are taken first: with one missing, none moves. The copies are submitted, not waited for
-+ * (radv_amdgpu_um_settle). Called with um->move_lock held. */
++/* Moves the pages of `count` runs, of any pools, that are not where `card` asks to frames there, in as few copy
++ * submits as hold them (one for a batch of the residency's). All their frames are taken first: with one missing, or
++ * a run outside its pool, none moves. The copies are submitted, not waited for (radv_amdgpu_um_settle). Called with
++ * um->move_lock held: no pool goes meanwhile. */
 +static VkResult __attribute__((noinline))
-+radv_amdgpu_um_pool_place(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, struct radv_amdgpu_winsys_bo *bo,
-+                          uint64_t offset, uint64_t size, bool card)
++radv_amdgpu_um_place(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, const struct radv_amdgpu_um_run *runs,
++                     uint64_t run_count, bool card)
 +{
-+   const uint64_t first = offset >> bo->um_grain;
-+   const uint64_t last = (offset + size - 1) >> bo->um_grain;
 +   VkResult result = VK_SUCCESS;
++   uint64_t pages = 0;
 +   unsigned count = 0;
 +
 +   if (!radv_amdgpu_um_mover(ws, um))
 +      return VK_ERROR_FEATURE_NOT_PRESENT;
 +
-+   struct radv_amdgpu_um_move *moves = malloc((last - first + 1) * sizeof(*moves));
-+   if (!moves)
-+      return VK_ERROR_OUT_OF_HOST_MEMORY;
-+
 +   int64_t t = os_time_get_nano();
 +   simple_mtx_lock(&um->lock);
-+   for (uint64_t page = first; page <= last; page++) {
-+      if (bo->um_page_card[page] == card)
-+         continue;
-+      moves[count].page = page;
-+      if (!radv_amdgpu_um_frame_take(ws, um, card, radv_amdgpu_um_page_size(bo, page), &moves[count].to)) {
-+         result = card ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_ERROR_OUT_OF_HOST_MEMORY;
-+         break;
++   for (uint64_t i = 0; i < run_count; i++) {
++      const struct radv_amdgpu_winsys_bo *bo = radv_amdgpu_um_pool_find(um, runs[i].pool);
++      if (!bo || !runs[i].size || runs[i].offset + runs[i].size > bo->base.size) {
++         simple_mtx_unlock(&um->lock);
++         return VK_ERROR_MEMORY_MAP_FAILED;
 +      }
-+      count++;
++      pages += ((runs[i].offset + runs[i].size - 1) >> bo->um_grain) - (runs[i].offset >> bo->um_grain) + 1;
++   }
++   struct radv_amdgpu_um_move *moves = malloc(MAX2(pages, 1) * sizeof(*moves));
++   if (!moves) {
++      simple_mtx_unlock(&um->lock);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   for (uint64_t i = 0; i < run_count && result == VK_SUCCESS; i++) {
++      struct radv_amdgpu_winsys_bo *bo = radv_amdgpu_um_pool_find(um, runs[i].pool);
++      const uint64_t last = (runs[i].offset + runs[i].size - 1) >> bo->um_grain;
++      for (uint64_t page = runs[i].offset >> bo->um_grain; page <= last; page++) {
++         if (bo->um_page_card[page] == card)
++            continue;
++         moves[count].pool = bo;
++         moves[count].page = page;
++         if (!radv_amdgpu_um_frame_take(ws, um, card, radv_amdgpu_um_page_size(bo, page), &moves[count].to)) {
++            result = card ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_ERROR_OUT_OF_HOST_MEMORY;
++            break;
++         }
++         count++;
++      }
 +   }
 +   if (result != VK_SUCCESS) {
 +      for (unsigned k = 0; k < count; k++)
@@ -1772,7 +1818,7 @@ index ea78270..8b24360 100644
 +         dwords += dw;
 +         n++;
 +      }
-+      result = radv_amdgpu_um_swap(ws, um, bo, moves + done, n);
++      result = radv_amdgpu_um_swap(ws, um, moves + done, n);
 +      done += n;
 +      if (result != VK_SUCCESS) {
 +         simple_mtx_lock(&um->lock);
@@ -1906,19 +1952,14 @@ index ea78270..8b24360 100644
 +   if (um && (prot & VK_MEMORY_ALIAS_PLACE_BIT_RADV)) {
 +      VkResult result = VK_SUCCESS;
 +
++      /* The alias's size is the count of runs at its address; none ends the moves submitted so far. */
 +      simple_mtx_lock(&um->move_lock);
-+      if (!pool) {
++      if (!pool || !addr) {
 +         radv_amdgpu_um_settle(ws, um, !(prot & VK_MEMORY_ALIAS_HIDDEN_BIT_RADV));
 +         simple_mtx_unlock(&um->move_lock);
 +         return VK_SUCCESS;
 +      }
-+      simple_mtx_lock(&um->lock);
-+      bo = radv_amdgpu_um_pool_find(um, pool);
-+      simple_mtx_unlock(&um->lock);
-+      if (!bo || !size || offset + size > bo->base.size)
-+         result = VK_ERROR_MEMORY_MAP_FAILED;
-+      else
-+         result = radv_amdgpu_um_pool_place(ws, um, bo, offset, size, prot & VK_MEMORY_ALIAS_CARD_BIT_RADV);
++      result = radv_amdgpu_um_place(ws, um, addr, pool, prot & VK_MEMORY_ALIAS_CARD_BIT_RADV);
 +      if (result == VK_SUCCESS && !(prot & VK_MEMORY_ALIAS_HIDDEN_BIT_RADV))
 +         radv_amdgpu_um_settle(ws, um, true);
 +      simple_mtx_unlock(&um->move_lock);
@@ -2277,7 +2318,7 @@ index ea78270..8b24360 100644
  static void
  radv_amdgpu_winsys_virtual_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo *_bo)
  {
-@@ -355,6 +2289,11 @@ radv_amdgpu_winsys_virtual_bo_destroy(struct radeon_winsys *_ws, struct radeon_w
+@@ -355,6 +2330,11 @@ radv_amdgpu_winsys_virtual_bo_destroy(struct radeon_winsys *_ws, struct radeon_w
     struct radv_amdgpu_winsys_bo *bo = radv_amdgpu_winsys_bo(_bo);
     int r;
  
@@ -2289,7 +2330,7 @@ index ea78270..8b24360 100644
     r = radv_amdgpu_virtual_bo_clear_mapping(ws, bo);
     if (r) {
        fprintf(stderr, "radv/amdgpu: Failed to clear a PRT VA region (%d).\n", r);
-@@ -377,6 +2316,8 @@ radv_amdgpu_winsys_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo
+@@ -377,6 +2357,8 @@ radv_amdgpu_winsys_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo
        return;
     }
  
@@ -2298,7 +2339,7 @@ index ea78270..8b24360 100644
     if (bo->cpu_map)
        munmap(bo->cpu_map, bo->base.size);
  
-@@ -815,6 +2756,11 @@ radv_amdgpu_winsys_bo_from_ptr(struct radeon_winsys *_ws, void *pointer, uint64_
+@@ -815,6 +2797,11 @@ radv_amdgpu_winsys_bo_from_ptr(struct radeon_winsys *_ws, void *pointer, uint64_
      */
     *out_bo = NULL;
  
@@ -2310,7 +2351,7 @@ index ea78270..8b24360 100644
     bo = CALLOC_STRUCT(radv_amdgpu_winsys_bo);
     if (!bo)
        return VK_ERROR_OUT_OF_HOST_MEMORY;
-@@ -1212,7 +3158,7 @@ radv_amdgpu_winsys_bo_make_resident(struct radeon_winsys *_ws, struct radeon_win
+@@ -1212,7 +3199,7 @@ radv_amdgpu_winsys_bo_make_resident(struct radeon_winsys *_ws, struct radeon_win
     /* Do not add the BO to the global list if it's a local BO because the
      * kernel maintains a list for us.
      */
@@ -2319,7 +2360,7 @@ index ea78270..8b24360 100644
        return VK_SUCCESS;
  
     /* Do not add the BO twice to the global list if the allbos debug
-@@ -1324,6 +3270,8 @@ radv_amdgpu_bo_init_functions(struct radv_amdgpu_winsys *ws)
+@@ -1324,6 +3311,8 @@ radv_amdgpu_bo_init_functions(struct radv_amdgpu_winsys *ws)
     ws->base.buffer_virtual_bind = radv_amdgpu_winsys_bo_virtual_bind;
     ws->base.buffer_get_flags_from_fd = radv_amdgpu_bo_get_flags_from_fd;
     ws->base.buffer_make_resident = radv_amdgpu_winsys_bo_make_resident;

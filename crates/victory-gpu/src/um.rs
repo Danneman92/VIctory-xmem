@@ -757,12 +757,15 @@ impl Um {
         unsafe { (self.unmap2)(self.device, &info) };
     }
 
-    fn place(&self, window: usize, offset: u64, len: usize, card: bool, later: bool) -> bool {
+    /// Moves the pages of `runs` (a pool's window, the offset in it, the
+    /// length) to the card or off it, their copies in one submit of the
+    /// driver; no run ends the moves placed so far ([`Um::settle`]).
+    fn place_runs(&self, runs: &[[u64; 3]], card: bool, later: bool) -> bool {
         let alias = AliasInfo {
             kind: MEMORY_ALIAS_INFO_RADV,
             next: std::ptr::null(),
-            address: std::ptr::null_mut(),
-            size: window as u64,
+            address: runs.as_ptr().cast_mut().cast(),
+            size: runs.len() as u64,
             protection: PLACE | if card { ON_CARD } else { 0 } | if later { HIDDEN } else { 0 },
         };
         let info = MapInfo {
@@ -770,17 +773,21 @@ impl Um {
             next: (&raw const alias).cast(),
             flags: 0,
             memory: self.anchor,
-            offset,
-            size: len as u64,
+            offset: 0,
+            size: 0,
         };
         let mut out = std::ptr::null_mut();
         unsafe { (self.map2)(self.device, &info, &mut out) == 0 }
     }
 
+    fn place(&self, window: usize, offset: u64, len: usize, card: bool, later: bool) -> bool {
+        self.place_runs(&[[window as u64, offset, len as u64]], card, later)
+    }
+
     /// Ends the page moves placed so far ([`Um::place`] with `later`): waits
     /// for their copies and gives the pool windows the pages' new frames.
     fn settle(&self) -> bool {
-        self.place(0, 0, 0, false, false)
+        self.place_runs(&[], false, false)
     }
 
     fn usage(&self) -> Option<(u64, u64)> {
@@ -2119,6 +2126,30 @@ mod tests {
             first_us < 5000 && first_us < during_us,
             "down: the first pages waited for the other pages' copies"
         );
+
+        // Scattered runs of two pools in one call: one copy submit for all,
+        // up and down again.
+        const OTHER: usize = 8;
+        let (other_id, other) = pool((OTHER * K64) as u64, false, true).expect("a second pool");
+        fill(other, 0..OTHER, 3);
+        let k = K64 as u64;
+        let runs = [
+            [window as u64, k, k],
+            [other as u64, 0, 2 * k],
+            [window as u64, 3 * k, 2 * k],
+            [other as u64, 5 * k, k],
+        ];
+        for (to_card, when) in [(true, "scattered up"), (false, "scattered down")] {
+            assert!(um.place_runs(&runs, to_card, true), "{when}: placed");
+            assert!(um.settle(), "{when}: settled");
+            check(2, when);
+            assert_eq!(
+                wrong(&cpu(other, 0..OTHER), 0, 3),
+                Vec::<usize>::new(),
+                "{when}: the second pool's window"
+            );
+        }
+        pool_gone(other_id);
 
         assert!(unalias(at, bytes));
         pool_gone(id);

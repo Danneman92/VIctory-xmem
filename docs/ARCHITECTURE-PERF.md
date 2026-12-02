@@ -615,3 +615,40 @@ The run (`play-20261202-021016`, go at 01:24:31 UTC, trace `local/perf/wine-trac
 - A title thread touching a moving page still waits 26-65 ms at the longest in each window (one batch: place, copy after the GPU queue, settle; settle 29 ms at the median, 53 at the longest). The fingerprint's read waited as long in about half of the windows.
 - Moving costs much: 19.3 s of the residency thread's two minutes, 9,500 pages up (6,300 of them only seen by the card) and 4,450 down because the CPU touched them. `GEM_VA` calls over 1 ms: 247 (5.8 ms at the median, 37 at the longest); buffer creates over 1 ms: 151.
 - So the frame swap removed the stall that held up every thread, and made the moves themselves and a touch of a moving page the cost. No fps gain yet. Where to go from here: `docs/NEXT-SESSION.md`.
+
+### Built after it: a touched page on the card is watched before it moves down
+
+Why not let reads of a moving page go to its old frame: the title's submits made after the address switch write the new frame, and each ends after the copy. A read-only view of the old frame that is still mapped then (between the copy's end and the residency thread taking it away) misses those writes: a readback after its fence could read the bytes of before. Nothing of ours can order "view taken away" before "a later submit is done" without holding submits back. So the page's CPU views stay off it for the whole move, and the moves that meet a touch are cut instead.
+
+- A page on the card that the CPU touches no longer goes down at the next wave. Its views are taken from the CPU and it stays (`um/residency.rs` `watch_up`). A touch within the next 2 s (`PROBATION` ticks) sends it down as before; with none the watch ends, and a later touch starts a new one. A page the title fills once and leaves to the card is not moved at all, down or up again [inference: most of the 4,450 down moves were such pages; the run will tell].
+- A page seen by the card and never touched by the CPU goes up only after three waves (3 s) in that state (`SEEN_HOLD`): a page the title fills soon after the card first sees it is not caught by its first touch in a move.
+- A page the CPU uses on still goes down once, and a touch during that move waits for its batch as before.
+- The residency line counts the pages watched up at a first touch; the frame line gives how many touches waited for a move (`touch_waits`) beside the longest (`longest_touch_wait_ms`).
+- Rust only: no Mesa rebuild, the pipeline cache stays valid.
+- Checked: builds; the card test (`um::tests::pages_move_between_ram_and_card_with_their_bytes`) passes. No test drives the residency's plan; the run has to show it.
+- The run should show: far fewer pages "down when the processor touched them again" than 4,450, fewer seen-only up moves than 6,300, seconds moving well under 19, `touch_waits` few, and the fingerprint's long reads rarer (fewer moves to meet).
+
+The run (`play-20261202-131010`, go at 12:11:47 UTC, no trace): 24 windows, 28.9 fps, 35.0 ms a frame (median 33.8 ms) at 10,272 draws. No copy waited a second.
+
+- It did not do what was expected. In the two minutes: 11,900 pages up (7,300 of them only seen by the card; 9,500 and 6,300 before), 3,240 down when the CPU touched them again (4,450 before), 5,480 watched up at a first touch, 19.9 s moving (19.3 before).
+- So about 2,200 pages stayed up after one touch, and 3,240 were touched again within the 2 s and went down: most touched pages are used on by the CPU, not filled once (the inference above was wrong for those). The 3 s hold did not cut the seen-only up moves.
+- Touches that waited for a move: 279 in the two minutes (3 to 30 a window), 32-62 ms at the longest in each window. The fingerprint's read took 17-31 ms in 4 of 24 windows (about half before).
+- The seconds moving do not follow the demand: the plan is never empty, and a tick moves one batch whatever it holds (a settle of 28-49 ms against a budget of 8 ms). The driver's line gives about 1,300 pages in 950 copies each 10 s: 1.4 pages a copy, with 0.7-1.0 s waiting for a copy slot and 0.5-0.75 s pointing GPU addresses.
+- Frame rate as before (29.4 fps at 9,707 draws in the run before; more draws here).
+- Taken out again (the user's choice: nothing got better). The change is kept as `docs/tried/watch-before-down.patch` (applies to commit 7c8ef33), with the `touch_waits` count of the frame line in it.
+
+### Built after it: a batch's pages in one copy
+
+- The residency gave the driver one call for each run of neighbouring pages, and each call made a copy submit of its own: 1.4 pages a copy in the runs. The 17th copy of a batch waited for the first to end (16 copy slots), the settle then for the last: two waits for the GPU's queue in a batch.
+- Now a batch's pages go to the driver in one call for each way (down, then up), as a list of runs of any pools (`Um::place_runs`, RADV `radv_amdgpu_um_place`), and the driver makes one copy submit for the list (up to 73 pages a submit). Title submits are held off once for the list, not once for each run.
+- The lock that keeps new views off the pages (`Um::state`) is held for the whole call one way, where it was held run by run: a first touch of any lazy page can wait for it that long [inference: about the time of pointing the GPU addresses, 0.5 ms a page; the frame line's `longest_page_move_ms` gives it].
+- Checked: the card test passes, with scattered runs of two pools moved up and down in one call each and their bytes compared.
+- The run should show, in the driver's line: pages a copy near 30, the wait for a copy slot near none; in the frame line: `longest_touch_wait_ms` and `longest_settle_ms` nearer one wait for the GPU's queue; in the residency line: fewer seconds moving for as many pages, or more pages moved. The pipelines compile again before it (Mesa rebuilt).
+
+The run (`play-20261202-132409`, go at 12:38:51 UTC, no trace): 24 windows, 29.6 fps, 34.6 ms a frame (median 33.7 ms) at 9,658 draws. No copy waited a second, none was refused. One window at 16.1 fps: the frame clock stood still for about 0.7 s at 12:40:04 (the two runs before have one and two such gaps; cause not known).
+
+- The driver's line: about 1,300 pages in 51 copies each 10 s, 25 pages a copy (1.4 before). No wait for a copy slot (0.7-1.0 s before); pointing GPU addresses 0.1-0.24 s (0.5-0.75 s); waiting in settle 0.9-1.3 s (0.25-0.5 s): 1.1-1.5 s in all, against 1.6-2.1 s.
+- The longest place call one way: 4.5-7.5 ms in 19 of 24 windows, 30 ms at the worst (25-37 ms in every window before). So the lock that first touches share is held far shorter, though it is held for a whole call.
+- A touch of a moving page waited 22-49 ms at the longest in each window (32-62 ms); the settle 35-49 ms (28-49 ms). The fingerprint's read took 12-35 ms in 8 of 24 windows.
+- In the two minutes: 10,900 pages up (6,800 of them only seen by the card), 5,550 down when the CPU touched them, 16.8 s moving (19.3 and 19.9 before). As many pages as before: a tick still moves one batch, and the plan is never empty.
+- Frame rate as before (29.4 fps at 9,707 draws).
