@@ -29,12 +29,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. A copy on the card beside a page's own memory (`docs/DESIGN-UM-COPIES.md`), on the branch `um-replica` off
-     `main`. Stage 1 ran (`play-20261202-203523`): most pages up get a copy and moving time fell, but touch waits
-     only fell from 30.7 to 19.7 ms, since pages the card writes still move whole. Stage 2 (such a page stays in RAM
-     once the CPU came back to it) ran (`play-20261202-204700`): no touch wait in 22 of 25 windows, but the drive's
-     frame is 2.0 ms above stage 1 at the same draws. Not decided: keep stage 2, or stage 1 alone (6ceacea is the
-     rule). One run of the item is left.
+  1. Done, on the branch `um-replica` (not on `main` yet): a copy on the card beside a page's own memory
+     (`docs/DESIGN-UM-COPIES.md`), and a page the card writes stays in RAM once the CPU came back to it. The longest
+     touch wait is 3.4 ms on average where 30.7 was. The drive's frame was 36.8 ms at 9,000 draws in the last run
+     (35.4 on `main`); the user takes it as variance: look at it in the next run.
   2. Resolved records (size it first in the harness); the floor test for mesh draws as state-template executions.
   3. Later, accepted for now: the drive's preparing, 7.2 ms a frame against 4.3 before the texture thread. It follows
      the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves, 6.3 ms a frame of all threads

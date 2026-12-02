@@ -1012,3 +1012,7 @@ Not built: a CPU read that leaves the copy. With no wait at a touch it would onl
   card reads and writes those 15 MB in RAM now, over the bus, and the drive pays for it; one run does not tell that
   from the route.
 - `written_to_shown` is 12 ms later than on `main` in both runs of the copies. Cause not known.
+
+Kept, the user's decision: what the stage was built for improved (the longest touch wait, 19.7 to 3.4 ms; pages up
+whole, 553 to 64). The drive's 36.8 ms is taken as the variance of one run and was not run again; it is the figure to
+look at in the next run on this spot, whatever that run is for.
