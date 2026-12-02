@@ -77,7 +77,20 @@ Thumbs.db
 
 # Fetched, built or written by setup.sh and run.sh
 /deps/
-/local/
+/local/*
+# The folder saves go in is kept, empty, so a save can be put there before the
+# first start (README.md, "Saves"). Nothing else under local/ is.
+!/local/data/
+/local/data/*
+!/local/data/7952987A/
+/local/data/7952987A/*
+!/local/data/7952987A/saves/
+/local/data/7952987A/saves/*
+!/local/data/7952987A/saves/0009000000000001/
+/local/data/7952987A/saves/0009000000000001/*
+!/local/data/7952987A/saves/0009000000000001/00000000-0000-0000-0000-00007952987a/
+/local/data/7952987A/saves/0009000000000001/00000000-0000-0000-0000-00007952987a/*
+!/local/data/7952987A/saves/0009000000000001/00000000-0000-0000-0000-00007952987a/.gitkeep
 /run.conf
 /probe/
 /bisect/

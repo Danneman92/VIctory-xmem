@@ -116,6 +116,32 @@ minutes and 8 GB of disk on the test machine. If you stop it, the next
 
 Saves, caches and logs all stay in the `local/` folder inside this one.
 
+## Saves
+
+The game saves by itself as you play. You do not have to set anything up. Its
+saves land in this folder:
+
+```
+local/data/7952987A/saves/0009000000000001/00000000-0000-0000-0000-00007952987a/
+```
+
+The folder comes with the repository, empty, so it is there as soon as you
+have cloned it. On a copy from before that, `./run.sh` makes `local/data` at
+its first start and the game makes the rest the first time it opens its
+saves.
+
+To use a save you already have, copy it into that folder while the game is
+closed. You can do that at any point after cloning, also before `./setup.sh`
+or the first `./run.sh play`. A save is several folders, each with a `~` in
+its name (`Player~...`, `SARC0000~...` and so on), and inside each a folder
+per version. Copy all of them, as they are, from the same place in the other
+installation. Folders from an older VIctory, without the `~`, are converted
+the next time the game starts.
+
+To back up your saves, copy that folder somewhere else. `git pull` and
+`./setup.sh` never touch it: git ignores everything under `local/` except the
+empty folder itself.
+
 ## Settings you will probably want
 
 A setting goes in `run.conf`, one per line, or after the command for a single
