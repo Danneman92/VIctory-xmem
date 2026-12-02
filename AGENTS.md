@@ -54,11 +54,11 @@ The user plays; the agent arms, marks and analyses.
 
 1. Before: the game binary is built from the branch under test, the tree is clean, and nothing else builds, deletes or copies on this disk until the game has closed.
 2. After a change to shaders, the translator or Mesa: `./run.sh shaders`, then `./run.sh warm`.
-3. Arm `./local/perf/sample.sh` as one background job that tells when it prints `SESSION_START` and `SESSION_END`. It waits for `victory.exe run`. One sampler at a time; arm it again when its time limit has passed. Tell the user it is armed.
+3. Arm `./tools/sample.sh` as one background job that tells when it prints `SESSION_START` and `SESSION_END`. It waits for `victory.exe run`. One sampler at a time; arm it again when its time limit has passed. Tell the user it is armed.
 4. The user starts `./run.sh play` and says "go" at the spot: take `date -u +%Y-%m-%dT%H:%M:%S` at once, and the newest `local/run/play-*.log`.
 5. The user walks about 60 s, drives about 60 s and closes the game. `SESSION_END` starts the analysis.
 6. Analysis, from the go mark to the end:
-   - `python3 local/perf/analyze.py <log> <samples.csv> <go UTC>`: fps, frame time, draws, the table of 5 s windows.
+   - `python3 tools/analyze.py <log> <samples.csv> <go UTC>`: fps, frame time, draws, the table of 5 s windows.
    - Frame time against draws: about 1.2 ms for each 1,000 draws. Fps alone moves with the route.
    - The `page residency:` line at the go mark and at the end: pages up, seen-only, down at a CPU touch, seconds moving, MB of the card free.
    - The driver's `unified memory page moves in` lines: pages a copy, and where the time went.

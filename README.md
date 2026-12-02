@@ -174,6 +174,28 @@ scene: about 1.2 ms more for every 1,000 draws on the test machine. Two
 numbers from different places in the game therefore say little, so name the
 place.
 
+For a proper measurement there are two scripts. Start the sampler in a second
+terminal before the game; it waits for the game and records the card's load,
+power and clocks twice a second until the game closes:
+
+```sh
+./tools/sample.sh
+```
+
+Play, and note the time when you reach the place you want to measure
+(`date -u +%Y-%m-%dT%H:%M:%S`). After you close the game, the sampler prints
+the name of its file. Give that, the log and your noted time to the second
+script:
+
+```sh
+python3 tools/analyze.py local/run/last.log local/perf/samples-<time>.csv <your noted time>
+```
+
+It prints the average frame rate and frame time from that moment on, how busy
+the card was, and one line for every five seconds. That output is short
+enough to paste into an issue. The runs in this project's record are a minute
+on foot and a minute driving, measured this way.
+
 ### Working on the code
 
 Open questions that someone could pick up are filed as
