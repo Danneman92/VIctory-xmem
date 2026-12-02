@@ -45,7 +45,7 @@ Tests run on the host under Wine: `source ./env.sh`, `WINEDLLOVERRIDES` as `run.
   - `victory-gpu`, 11: five in `descriptor::host::tests`, the two `indirect::tests::host_list_*`, four in `watch`.
   - `victory-hle`, 5: three in `gameinput::tests`, `net::tests::only_loopback_is_reachable`, `xgamesave::tests::a_kept_blob_past_the_link_limit_is_copied`.
 - The card test, after any change to page moves or to the RADV patch: `um::tests::pages_move_between_ram_and_card_with_their_bytes --ignored --nocapture --test-threads=1`.
-- A baseline of another commit is built in a detached `git worktree` beside the repository, with `deps` linked into it, and removed after (the link first). The main checkout stays on the branch under test.
+- A baseline of another commit is built in a detached `git worktree` beside the repository, with `deps` linked into it, and removed after (the link first). The main checkout stays on the branch under test. The baseline is the commit before every batch in question; until it has run, report a failure as "not from this change", and as known only once the baseline shows it.
 
 ## A measured run
 
