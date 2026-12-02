@@ -791,6 +791,7 @@ pub(crate) fn write_physical(pages: &[usize], offset: usize, data: &[u8]) -> boo
         // The run's pages held: a move of them waits for the copy, and one
         // under way is waited out (their window is read-only meanwhile).
         let _held = victory_gpu::um::hold_window(at + within, k);
+        victory_gpu::um::window_written(at + within, k);
         // SAFETY: bytes of the pool's view, which `runs` holds; the title's
         // other uses of them race as on the console.
         unsafe {
@@ -819,6 +820,7 @@ impl PageWindow {
     }
 
     pub(crate) fn bytes(&mut self) -> &mut [u8] {
+        victory_gpu::um::window_written(self.at, self.len);
         // SAFETY: bytes of the pool's view, which the section holds, ours
         // alone as far as the runtime goes (other views alias them, as the
         // console's do).

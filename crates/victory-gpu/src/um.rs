@@ -12,7 +12,7 @@ use crate::inplace::Placed;
 mod cpu_reservation;
 pub mod lazy;
 pub(crate) mod residency;
-pub use residency::{WindowHold, hold_window, window_on_card};
+pub use residency::{WindowHold, hold_window, window_on_card, window_written};
 pub(crate) use cpu_reservation::{cpu_ask, cpu_pointer};
 
 const K64: usize = 64 << 10;

@@ -1736,6 +1736,7 @@ fn into_bound(
             // The window's pages held while written: a move of them waits,
             // and one under way is waited out (read-only meanwhile).
             let _held = victory_gpu::um::hold_window(window, len);
+            victory_gpu::um::window_written(window, len);
             fill(unsafe { std::slice::from_raw_parts_mut(window as *mut u8, len) })
         }
         None => {

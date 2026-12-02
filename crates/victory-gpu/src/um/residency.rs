@@ -103,6 +103,11 @@ const OURS: usize = 4;
 /// the pool windows: with plain loads, then with streaming loads.
 static CARD_READ: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+/// The first pages the audit found changed on the card, by a title address
+/// that shows them (0: none yet), and how many were found.
+static CHANGED_AT: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+static CHANGED: AtomicUsize = AtomicUsize::new(0);
+
 /// Whether pages that go up are checked for writes of the card
 /// (`VICTORY_PAGE_AUDIT=1`): a page's bytes are summed as it goes up, and
 /// again from the card when the CPU first reaches it or it comes down
@@ -184,6 +189,12 @@ fn compare(paged: &Paged, index: usize, reached: bool) {
             (false, false) => CHANGED_DOWN,
         };
         paged.audits[what].fetch_add(1, Ordering::Relaxed);
+        if now != was
+            && let Some(view) = paged.views_of(index).next()
+            && let Some(cell) = CHANGED_AT.get(CHANGED.fetch_add(1, Ordering::Relaxed))
+        {
+            cell.store(view, Ordering::Relaxed);
+        }
     }
 }
 
@@ -204,8 +215,8 @@ pub(super) fn reaching(at: usize) {
 }
 
 /// A write of ours through the pool window at `[window, window + len)`,
-/// its pages held: those on the card leave the audit.
-pub(crate) fn wrote_window(window: usize, len: usize) {
+/// its pages held ([`hold_window`]): those on the card leave the audit.
+pub fn window_written(window: usize, len: usize) {
     if !audit() {
         return;
     }
@@ -1163,6 +1174,7 @@ pub(super) fn touches_line() -> Option<String> {
             *sum += n;
         }
     }
+    drop(pools);
     let mut line = format!(
         "page touches: since the start, first touches by the processor of pages on the card {} reads and {} writes, of watched pages {} reads and {} writes; pools (card read/card written/watched read/watched written):{by_kind}",
         kinds[0], kinds[1], kinds[2], kinds[3],
@@ -1183,6 +1195,24 @@ pub(super) fn touches_line() -> Option<String> {
             r[2] >> 20,
             rate(r[2], r[3]),
         );
+        // Whether a title buffer the card uses in place holds the page's
+        // first byte, now.
+        let changed: Vec<String> = CHANGED_AT
+            .iter()
+            .map(|at| at.load(Ordering::Relaxed))
+            .take_while(|&at| at != 0)
+            .map(|at| {
+                let placed = crate::shadow::peek(at as u64, 1).is_some_and(|s| s.in_place());
+                format!("{at:#x}{}", if placed { " in place" } else { "" })
+            })
+            .collect();
+        if !changed.is_empty() {
+            let _ = write!(
+                line,
+                "; the first changed pages, by title address (in place: a buffer the card uses in place is there now): {}",
+                changed.join(", ")
+            );
+        }
     }
     Some(line)
 }

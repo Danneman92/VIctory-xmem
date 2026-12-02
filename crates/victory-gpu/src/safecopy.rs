@@ -170,7 +170,7 @@ unsafe fn through(dst: *mut u8, src: *const u8, len: usize) -> bool {
             Piece::Plain => (at, None),
             Piece::Through(window) => {
                 let held = crate::um::hold_window(window, n);
-                crate::um::residency::wrote_window(window, n);
+                crate::um::window_written(window, n);
                 (window, Some(held))
             }
             Piece::Hole => {

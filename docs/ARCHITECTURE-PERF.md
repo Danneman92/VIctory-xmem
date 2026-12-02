@@ -757,3 +757,14 @@ What it decides:
 - Fewer full waits of our own (`docs/RESEARCH-VICTORY-PERF.md`, F): the scopes hold 0.13 ms a frame for placed copies and joints together. Not worth building on this evidence.
 - Pages by touch kind (the same report, E): for pool 7 only; pool 15's pages are read first, at 27 MB/s from the card.
 - A copy in RAM and a copy on the card (`docs/RESEARCH-UNIFIED-MEMORY-STACK.md`, 6.C and 6.G): its condition held for 99.6 % of the audited pages. Open before it is built: what the 8 changed pages are, and who writes the 3,396 pages through the window (a copy on the card would have to be told of those writes).
+
+### Who writes pages on the card through the window, and the 8 changed pages (read in source, no run)
+
+- The writers of title memory through a pool window are DirectStorage's, and one fill of zeros:
+  - `dstorage.rs` `into_bound`, when the destination's window is on the card: the decoded bytes go by `lazy::put`, which is `safecopy::copy` through the window. This is the path the run counted (3,396 pages).
+  - `dstorage.rs` `into_pages`, when the destination's pages are on the card: `xmem::write_physical` copies into the window directly.
+  - Both, when the window is not on the card: written in place through the window (`into_bound`, `PageWindow::bytes`).
+  - `host.rs` `zero`: zeros for what a title copy's source could not give, at most two 4 KiB pages a call.
+  So the 3,396 pages are DirectStorage requests landing in pages the card already reads [inference for the share: the run did not count by caller]. They are writes we make, at a known place and length: a copy on the card can be told of each.
+- The audit of 2fa6df9 had a gap: it took a page out only in `safecopy::copy`. `write_physical` wrote pages on the card without telling it, and the in-place paths check "on the card" before they hold the pages, so a page that went up in between was written untold as well. A page written so shows as "changed on the card". The 8 changed pages can be these; the run cannot tell them from writes of the card [inference].
+- Closed in the commit after: every write through a window tells the audit (`um::window_written`, called in `safecopy.rs`, `xmem::write_physical`, `PageWindow::bytes`, `dstorage.rs` `into_bound`), and the `page touches:` line names the first 16 changed pages by title address, each with whether a title buffer the card uses in place is there. With that, a page still found changed was written by the card. It needs a run with `VICTORY_PAGE_AUDIT=1` to show; none was made yet.
