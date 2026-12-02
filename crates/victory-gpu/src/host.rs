@@ -165,6 +165,35 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
 /// on: 61,000 of them in the first 300 s of session play-1125-0203, at 78 to
 /// 80 %, of which 13,000 were made and uploaded again.)
 pub(crate) fn vram_keep(budget: u64, used: u64) -> (u64, u64) {
+    vram_keep_at(budget, used, keep_line())
+}
+
+/// The line [`vram_keep`]'s thresholds hang on: 86, the code's own line for
+/// new textures (`resource::ROOM_PERCENT`); with `VICTORY_TEXTURE_KEEP=line`
+/// (off; local trial of 2026-12-02) the line as it is set
+/// (`resource::room_percent`).
+///
+/// The rule's numbers (80, 86, 92; down to 76, 78, 80) fit a line of 86. A
+/// start script that sets `VICTORY_TEXTURE_ROOM_PERCENT=72` to keep 4 GB of a
+/// 20 GB card free stops new textures at 72 %, so the 80 % at which anything
+/// idle would go are never reached: nothing is let go for ten minutes, the
+/// card "has no room", and what the title streams in next reads zeros.
+fn keep_line() -> u64 {
+    static LINE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LINE.get_or_init(|| {
+        if std::env::var("VICTORY_TEXTURE_KEEP").is_ok_and(|v| v.trim() == "line") {
+            crate::resource::room_percent()
+        } else {
+            86
+        }
+    })
+}
+
+/// [`vram_keep`] for a card on which new textures are made up to `line`
+/// percent of the budget: gentle from 6 under the line (down to 10 under it),
+/// active from the line (down to 8 under it), urgent from 6 over it (down to
+/// 6 under it). At 86 these are the rule's own numbers.
+pub(crate) fn vram_keep_at(budget: u64, used: u64, line: u64) -> (u64, u64) {
     const KEPT_MS: u64 = 600_000;
     const GENTLE_MS: u64 = 4_000;
     const ACTIVE_MS: u64 = 2_000;
@@ -176,14 +205,14 @@ pub(crate) fn vram_keep(budget: u64, used: u64) -> (u64, u64) {
         return (5_000, u64::MAX);
     }
     let share = |percent: u64| budget / 100 * percent;
-    if used < share(80) {
+    if used < share(line.saturating_sub(6)) {
         (KEPT_MS, u64::MAX)
-    } else if used < share(86) {
-        (GENTLE_MS, (used - share(76)).min(GENTLE_CAP))
-    } else if used < share(92) {
-        (ACTIVE_MS, (used - share(78)).min(ACTIVE_CAP))
+    } else if used < share(line) {
+        (GENTLE_MS, (used - share(line.saturating_sub(10))).min(GENTLE_CAP))
+    } else if used < share(line + 6) {
+        (ACTIVE_MS, (used - share(line.saturating_sub(8))).min(ACTIVE_CAP))
     } else {
-        (URGENT_MS, (used - share(80)).min(URGENT_CAP))
+        (URGENT_MS, (used - share(line.saturating_sub(6))).min(URGENT_CAP))
     }
 }
 
@@ -9123,6 +9152,15 @@ mod batch {
         assert_eq!(vram_keep(100 * gib, 88 * gib), (2_000, 384 << 20));
         assert_eq!(vram_keep(100 * gib, 95 * gib), (1_200, 512 << 20));
         assert_eq!(vram_keep(0, 7).0, 5_000);
+        // By the line (`VICTORY_TEXTURE_KEEP=line`): at 86 the rule as it is, at 72 all of it
+        // 14 lower.
+        for used in [0, 79, 80, 82, 86, 88, 92, 95, 120] {
+            assert_eq!(super::vram_keep_at(100 * gib, used * gib, 86), vram_keep(100 * gib, used * gib));
+        }
+        assert_eq!(super::vram_keep_at(100 * gib, 65 * gib, 72).0, 600_000);
+        assert_eq!(super::vram_keep_at(100 * gib, 66 * gib, 72), (4_000, 192 << 20));
+        assert_eq!(super::vram_keep_at(100 * gib, 72 * gib, 72), (2_000, 384 << 20));
+        assert_eq!(super::vram_keep_at(100 * gib, 78 * gib, 72), (1_200, 512 << 20));
     }
 
     #[test]
