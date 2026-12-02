@@ -84,4 +84,4 @@ Upstream (`origin/main`) and other forks are taken by choice:
 
 ## This machine's settings
 
-`run.conf` (not in git) holds them: `config/profile-20gb.conf`, and the output and FSR lines of this fork. `VICTORY_FRAME_INTERVAL_MS=10` for measured runs, 33 for play.
+`run.conf` (not in git) holds them. `VICTORY_FRAME_INTERVAL_MS=10` for measured runs, 33 for play.
