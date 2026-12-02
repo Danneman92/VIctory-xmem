@@ -30,7 +30,7 @@ Builds run in the distrobox `development`, from the repository root:
 - game: `PKG=victory ./build.sh build`
 - Mesa or vkd3d-proton: edit under `deps/<name>`, save with `./tools/patch.sh <name>` on the host, build with `./setup.sh <name>`.
 
-A Mesa rebuild changes the pipeline cache key: every pipeline is made again before the game opens (about 10 minutes). Folders of older keys pile up in `local/cache/pipelines/` (7-8 GB each): ask before deleting them, and keep the newest.
+RADV's pipeline cache key is pinned (`RADV_BUILD_ID` in `setup.sh`): a Mesa rebuild keeps the pipelines. `./setup.sh mesa` stops when the Mesa version or the patch's compiler part changed (`src/compiler`, `radv_shader.c`, anything outside the winsys, the memory calls and the command buffer): give it a new id with the hash it prints, and every pipeline is made again before the game opens (about 10 minutes). Folders of older keys pile up in `local/cache/pipelines/` (7-8 GB each): ask before deleting them, and keep the newest.
 
 ## Test
 

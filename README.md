@@ -129,8 +129,10 @@ with warm pipelines and check both the resulting image and GPU frame time.
 `patches/` holds what changes in Mesa, vkd3d-proton and Wine
 (`<name>.<submodule>.patch`: in a submodule of it). Edit under
 `deps/<name>`, rebuild with `./setup.sh <name>`, save with
-`tools/patch.sh <name>`. A Mesa rebuild changes the pipeline cache key, so the
-pipelines are prepared again at the next `play`.
+`tools/patch.sh <name>`. RADV's pipeline cache key is pinned (`RADV_BUILD_ID`
+in `setup.sh`), so a Mesa rebuild keeps the pipelines unless the Mesa version
+or the patch's compiler part changed: `./setup.sh mesa` then stops and asks
+for a new id, and the pipelines are prepared again at the next `play`.
 
 ## Credits
 

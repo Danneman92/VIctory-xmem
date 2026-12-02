@@ -706,3 +706,14 @@ From https://github.com/kroeeee-eeee/RDNA-proton-line (a fork of PRBC's RDNA2-pr
 - Two switches of theirs, off unless set: `VICTORY_TITLE_VRAM_MB` (the `um.rs` part of 1fbd812) and `VICTORY_TEXTURE_KEEP=line` (f00684a). Their profile for a 20 GB card was run and dropped (above).
 - Not taken: `VICTORY_THIN_ORDER` (ca76822, vegetation at its farthest detail for a frame, about 1.5 ms), b97c80a (the early depth test wherever asked; changes the shader cache key), 17d812f (launches of no group not sent). The map of all 161 commits against the tree of that day (clean, 3-way, conflict): `local/research/rdna-proton-line-map.txt`.
 - Their figures that bear on ours: seen-only pages cost them about 3 fps on an RX 6700 XT; 3 GB of title room on the card measured as 4 GB there (ours is 8 GB).
+
+## 10. The research of 2026-12-02 and what was built from it
+
+Two reports, read from source and from this record, nothing run: `docs/RESEARCH-VICTORY-PERF.md` (large changes in VIctory itself) and `docs/RESEARCH-UNIFIED-MEMORY-STACK.md` (what RADV, vkd3d-proton, Wine and the kernel allow for title memory on a card apart from RAM). Their citations were not checked line by line.
+
+### RADV's pipeline cache key pinned
+
+- What changed: `setup.sh` builds Mesa with `-Dradv-build-id` (`RADV_BUILD_ID`), so RADV hashes that id into its cache UUID in place of the build id of each build (`deps/mesa/src/amd/vulkan/radv_physical_device.c`, `radv_device_get_cache_uuid`). The id is the build id of the driver built at 13:49 that day, so the key of that build stays.
+- The guard: beside the id stands a hash of the Mesa version and of the patch outside `winsys/`, `radv_device_memory.c`, `radv_radeon_winsys.h`, `radv_um.h` and `radv_cmd_buffer.[ch]` (today `radv_shader.c` and four files of `src/compiler`). `step_mesa` stops when it differs and prints the hash to set with a new id. That the left-out files cannot change a compiled shader is [inference] from what they hold, not shown by a test.
+- Checked: before the rebuild `pipelineCacheUUID` df1efd88-82ca-9fdc-6751-b5e62ca0d4ba at build id 94a2da49…; after it the same UUID at build id 4c0379fb…; `./run.sh warm`: 99,323 pipelines known, 99,323 made before (c2eb9287206050cc, the key of `play-20261202-150300`), 0 to make, 8 s.
+- No run: not a change to frame time.
