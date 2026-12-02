@@ -1252,3 +1252,28 @@ What the run should show, beside `play-20261202-211919` (walk / drive):
 | frame time at 9,000 draws | 31.4 / 34.8 ms | not above |
 | `written_to_shown` from the go mark, menu lines left out | 23.5 ms (23.5 to 45.9 over four runs) | in that range; a slot left for a stream counts with those that waited for their memory (`after_memory`) |
 | seen | | no texture stays blurred or empty longer than before; fewer flashes of a wrong texture |
+
+### The run of `stream-uploads` (`play-20261202-215841`, go 21:00:23 UTC): taken out
+
+30.5 fps, 33.2 ms a frame at 9,592 draws. Beside `play-20261202-211919`, walk / drive:
+
+| Figure | That run | This run | Expected |
+|---|---|---|---|
+| `left_for_stream`, slots a frame | | 7.6 / 13.0 | tens on the drive: at the low end |
+| `written_uploaded_again`, slots a frame | 51.5 / 77.7 | 46.1 / 65.0 | the drive toward 30 to 40: wrong |
+| slots with content written under them, a frame | 55.0 / 86.6 | 49.4 / 75.6 | |
+| `texture_mb`, a frame | 4.1 / 10.7 | 4.0 / 9.5 | the drive toward 6 to 7: wrong |
+| preparing a frame | 5.1 / 6.4 ms | 4.7 / 6.5 ms | the drive toward 5: wrong, it did not move |
+| frame time at 9,000 draws | 31.4 / 34.8 ms | 30.2 / 34.9 ms | not above: held, and not below on the drive |
+| `written_to_shown` from the go mark | 23.5 ms (intervals over 50 ms: 88, 97) | 37.5 ms (122, 66, 235) | in 23.5 to 45.9: held |
+
+- The change did what it says for 13 slots a frame on the drive, and that is all there was for it: 12 fewer
+  slots uploaded again and 1.2 MB a frame less, of 78 and 10.7. The preparing and the frame did not move.
+- So the expectation was wrong in its size. Most slots uploaded before a write are not waiting for a request the
+  title has asked for when the pass looks. What they are was not read: slots the title writes before it asks for
+  the bytes, or textures it rewrites itself (the walk has 46 to 52 a frame without streaming) [inference].
+- Taken out, as nothing of the frame got better; the diff is `docs/tried/stream-uploads.patch`. What it has for
+  it apart from frame time: for those 13 slots a frame nothing is shown of what their memory held before. That was
+  not looked at on the screen.
+- The drive's preparing (6.4 ms a frame against 4.3 before the texture thread) is where it was. What is known of
+  it now: it is not the bytes (`texture_ms` 0.2 ms), and not uploads ahead of a stream.

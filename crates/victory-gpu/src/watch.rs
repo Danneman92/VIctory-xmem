@@ -2717,84 +2717,12 @@ pub(crate) fn card_wrote(at: usize, len: usize) {
     crate::descriptor::host::remapped(at, len);
 }
 
-/// Title memory a request of the title's streaming will fill and has not
-/// yet: start, end, and when it was asked for (`crate::host::now_ms`).
-static STREAMS: std::sync::Mutex<Vec<(usize, usize, u64)>> = std::sync::Mutex::new(Vec::new());
-
-/// How many [`STREAMS`] there are (the pass asks for every slot).
-static STREAMS_NOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// How long a range counts as about to be filled. A request the title
-/// cancels or never submits ends nowhere: its textures wait this long at
-/// most.
-const STREAM_MOST_MS: u64 = 2000;
-
-/// The title asked its streaming to fill `[at, at + len)`: a texture there
-/// is not uploaded before the bytes are in ([`streaming`]). The pass over
-/// textures picked by index comes within a frame of a slot's write now, and
-/// uploaded what the memory held before its bytes arrived, then again with
-/// them: on the drive 77 of 87 slots a frame with content written under
-/// them had been uploaded before, where 29 of 82 had while the pass was
-/// late (runs `play-20261202-211919` and `play-20261202-150300`).
-pub fn stream_expected(at: usize, len: usize) {
-    if len == 0 {
-        return;
-    }
-    let now = crate::host::now_ms();
-    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
-    streams.retain(|&(_, _, since)| now < since + STREAM_MOST_MS);
-    streams.push((at, at.saturating_add(len), now));
-    STREAMS_NOW.store(streams.len(), std::sync::atomic::Ordering::Release);
-}
-
-/// The request for `[at, at + len)` is over, filled or failed.
-pub fn stream_ended(at: usize, len: usize) {
-    if STREAMS_NOW.load(std::sync::atomic::Ordering::Acquire) == 0 {
-        return;
-    }
-    let end = at.saturating_add(len);
-    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
-    streams.retain(|&(from, to, _)| to <= at || from >= end);
-    STREAMS_NOW.store(streams.len(), std::sync::atomic::Ordering::Release);
-}
-
-/// Whether the title's streaming is about to fill any of `[at, at + len)`.
-pub(crate) fn streaming(at: usize, len: usize) -> bool {
-    if STREAMS_NOW.load(std::sync::atomic::Ordering::Acquire) == 0 {
-        return false;
-    }
-    let end = at.saturating_add(len);
-    let now = crate::host::now_ms();
-    STREAMS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|&(from, to, since)| from < end && to > at && now < since + STREAM_MOST_MS)
-}
-
 pub fn stream_completed(at: usize, len: usize) {
     if len == 0 {
         return;
     }
-    // First: the slots this makes due are looked at from now on.
-    stream_ended(at, len);
     writing(at, len);
     crate::inplace::texture_write(at, len, "storage");
-}
-
-#[cfg(test)]
-mod stream_tests {
-    #[test]
-    fn memory_about_to_be_filled_is_streaming_until_its_request_ends() {
-        let at = 0x7f12_3400_0000_usize;
-        super::stream_expected(at, 0x30000);
-        assert!(super::streaming(at + 0x2ffff, 1));
-        assert!(super::streaming(at - 0x10, 0x20));
-        assert!(!super::streaming(at + 0x30000, 0x1000));
-        // The end of any part of it ends the request.
-        super::stream_ended(at + 0x100, 0x100);
-        assert!(!super::streaming(at, 0x30000));
-    }
 }
 
 /// The runtime mapped a view of the physical bytes `[offset, offset + len)`

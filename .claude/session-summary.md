@@ -40,10 +40,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
      are dropped as well: the title's queues take turns 13 times a frame through value waits in its lists
      (`play-20261202-213857`), so little is left to overlap. The numbered plan is done; what is left is the
      "later" row and what was never measured (`docs/PLAN.md`).
-  3. The drive's uploads, on the branch `stream-uploads` off `main`: a slot is not uploaded while a DirectStorage
-     request is on its way to its texture's memory (`watch::streaming`). Built and checked offline; its measured
-     run is not done. What it should show is in section 10 of `docs/ARCHITECTURE-PERF.md`; `left_for_stream` near
-     0 means it does nothing and comes out.
+  3. The drive's preparing, accepted by the user: 6.4 ms a frame against 4.3 before the texture thread. Tried and
+     taken out (`docs/tried/stream-uploads.patch`, branch `stream-uploads`): a slot left alone while a
+     DirectStorage request is on its way to its texture; 13 slots a frame, no figure of the frame moved. Not read:
+     what the other 65 slots a frame that are uploaded before a write are.
   4. From before: pages refused in `move_batch` take the wave's budget again at every wave; moving takes 11 to 17 s
      of the residency thread in two minutes; waits for the shared reservation (121 in two minutes at the last trace).
   5. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the

@@ -41,7 +41,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The drive's uploads. Read: the pass uploads a texture from what its memory held before its stream filled it, and again with its bytes (77 of 87 written slots a frame had been uploaded before, 29 of 82 while the pass was late) | the drive's 1.3 ms a frame; 10.6 MB of texture bytes a frame against 5.7 | better if anything: no upload of bytes that are not the texture's | built on `stream-uploads`: a slot waits while a DirectStorage request is on its way to its texture. Its run is next |
+| later | The drive's preparing (6.4 ms a frame against 4.3 before the texture thread) | the drive's 1.3 ms a frame | none | accepted by the user. Read and tried: it is not the bytes (0.2 ms), and holding a slot back while a DirectStorage request is on its way to its texture moved 13 slots a frame and no figure of the frame (`docs/tried/stream-uploads.patch`). Not read: what the other 65 slots a frame uploaded before a write are |
 
 ## Dropped
 

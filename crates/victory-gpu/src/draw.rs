@@ -852,9 +852,6 @@ pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
 /// mapped.
 pub(crate) static HEAP_TEXTURES_SAME: AtomicU64 = AtomicU64::new(0);
 pub(crate) static HEAP_TEXTURES_AWAY: AtomicU64 = AtomicU64::new(0);
-/// Slots the pass left for later because the title's streaming is about to
-/// fill their texture's memory (`crate::watch::streaming`).
-pub(crate) static HEAP_TEXTURES_STREAMING: AtomicU64 = AtomicU64::new(0);
 /// Slots the pass found up to date already: their texture is uploaded by
 /// the draws that read it through a table (it has a staging buffer).
 pub(crate) static HEAP_TEXTURES_TABLED: AtomicU64 = AtomicU64::new(0);
@@ -3757,13 +3754,6 @@ impl State {
                     HEAP_TEXTURES_AWAY.fetch_add(1, Ordering::Relaxed);
                     // Streamed out: what the slot showed is let go.
                     host.texture_slot_gone(index);
-                    host.texture_slot_later(index, write, frame, most);
-                    continue;
-                }
-                // Bytes on their way: what lies there now is not the
-                // texture's. The request's end makes the slot due.
-                if crate::watch::streaming(address as usize, len as usize) {
-                    HEAP_TEXTURES_STREAMING.fetch_add(1, Ordering::Relaxed);
                     host.texture_slot_later(index, write, frame, most);
                     continue;
                 }

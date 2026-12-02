@@ -7700,9 +7700,6 @@ impl Meter {
                 target: "stats",
                 written_under = crate::two(written_under),
                 written_uploaded_again = crate::two(written_again),
-                left_for_stream = crate::two(
-                    crate::draw::HEAP_TEXTURES_STREAMING.swap(0, Ordering::Relaxed) as f64 / frames
-                ),
                 looks_same = crate::two(looks_same),
                 looks_changed = crate::two(looks_changed),
                 looks_told = crate::two(looks_told),
