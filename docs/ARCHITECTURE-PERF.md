@@ -1318,3 +1318,37 @@ What the run should show, beside `play-20261202-215841` (walk / drive):
 | frame time at 9,000 draws | 30.2 / 34.9 ms | not above by more than the 1 ms the route moves; the risk is the card reading title memory in RAM (0.7 to 2.6 ms for all of it, section 9) |
 | `pages wait for room` | 0 | may be above 0: the warm 1,150 MB have to fit |
 | `longest_touch_wait_ms` | 3.4 to 14.0 | higher before the go mark (pages of the two pools move down whole), not after |
+
+### The trial with `VICTORY_TITLE_VRAM_MB=1536` (`play-20261202-221522`, go 21:20:39 UTC): failed, nothing kept
+
+25.2 fps, 39.9 ms a frame at 10,021 draws. Beside `play-20261202-215841`, walk / drive:
+
+| Figure | That run | This run | Expected |
+|---|---|---|---|
+| title memory on the card | 3,112 to 3,139 MB | 711 MB (pool 1, 2,199 MB, all in RAM from the start) | about 1,536: wrong |
+| `down for room` | 0 | 0 | about 25,000 pages: wrong, the pool never went up |
+| frame time at 9,000 draws | 30.2 / 34.9 ms | 37.2 / 40.9 ms | not above by more than 1 ms: wrong by 6 to 7 ms |
+| the host's wait for the card a frame | 14.9 / 14.4 ms | 21.3 / 20.2 ms | |
+| card memory in use by us: go mark / middle / end | 76.6 / 82.7 / 87.0 % | 69.5 / 84.5 / 88.3 % | about 78 % at the end: wrong |
+| the texture pool at the end | 7,808 MB | 10,368 MB | |
+| host copies let go, go mark to end | 8,644 MB, 95,076 copies | 7,360 MB, 77,757 copies | a small part: wrong |
+| "although the card has no room" lines | 188 | 81 | none or few: wrong |
+| `written_to_shown`; intervals over 50 ms | 37.5 ms; 122, 66, 235 | 42.0 ms; 162, 174, 94 | under 20 ms, none over 100: wrong |
+| `texture_mb` a frame | 4.0 / 9.5 | 5.6 / 13.5 | the drive lower: wrong |
+| `longest_touch_wait_ms`, mean | 11.5 / 13.3 | 0 / 0 | |
+
+- The textures took the 2.5 GB and were at the line again before the drive's end: the pool grew to 10.4 GB where
+  it had 7.8. The route asks for more texture copies than any room this card can give them; room moves the first
+  wave by a minute and takes away none.
+- Title memory in RAM is far dearer than the record had it (0.7 to 2.6 ms for all of it, section 9). With pool 1
+  in RAM the card waits 6 ms a frame more, and of that pool the card reads about 230 MB. What the card reads of
+  title memory wants to be on the card.
+- With the smaller room pool 1 never went up: nothing moved in the run, and no touch waited.
+- Nothing kept. No code was changed for the trial.
+
+What this leaves for the bursts [inference, not built]: they are the price of the rule for letting copies go
+(`host::vram_keep_at`), not of too little room. From 80 % of the budget on it lets go what was idle for 4 s, up to
+192 MB a look, down to 76 %; from 86 % what was idle for 2 s, up to 384 MB, down to 78 %. A drive holds the card
+between 80 and 87 % all the time, so copies go by the gigabyte while 1 GB of the room before the line is still
+free, and what comes back into view is made again. How much of what goes is made again is not counted in a normal
+run (`VICTORY_TEXTURE_LEDGER=1` classifies it).

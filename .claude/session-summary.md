@@ -44,10 +44,11 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
      taken out (`docs/tried/stream-uploads.patch`, branch `stream-uploads`): a slot left alone while a
      DirectStorage request is on its way to its texture; 13 slots a frame, no figure of the frame moved. Not read:
      what the other 65 slots a frame that are uploaded before a write are.
-  3b. The bursts of late textures on the drive, branch `texture-bursts`: they are waves of host copies let go as
-     the card fills to the textures' line. A trial run with `VICTORY_TITLE_VRAM_MB=1536` (title memory gives the
-     textures 1.6 GB; no code) is not done; what it should show is in section 10 of the record. If it holds, make
-     the residency give way to the textures by itself instead of by a setting.
+  3b. The bursts of late textures on the drive, branch `texture-bursts`: waves of host copies let go as the card
+     fills to the textures' line. The trial with `VICTORY_TITLE_VRAM_MB=1536` failed (`play-20261202-221522`: 6 to
+     7 ms a frame more, the textures at their line again within the drive); do not repeat it. Learned from it:
+     title memory the card reads costs far more in RAM than the record said. Next to look at, not built: the rule
+     that lets copies go from 80 % of the budget on (`host::vram_keep_at`).
   4. From before: pages refused in `move_batch` take the wave's budget again at every wave; moving takes 11 to 17 s
      of the residency thread in two minutes; waits for the shared reservation (121 in two minutes at the last trace).
   5. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the

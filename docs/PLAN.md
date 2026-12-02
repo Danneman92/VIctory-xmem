@@ -41,7 +41,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The bursts of late textures on the drive. Read: they are waves of host copies let go as the card fills to its line for textures (86 % of the budget in the drive's last 20 s); 2.4 GB of the title memory on the card was not read by it lately | intervals of 5 s with textures 60 to 235 ms late; copies made again | none | a trial by `VICTORY_TITLE_VRAM_MB=1536` (no code) is next, on `texture-bursts` |
+| 1 | The bursts of late textures on the drive. They are waves of host copies let go as the card fills to its line for textures; more room does not remove them (below) | intervals of 5 s with textures 60 to 235 ms late; copies made again | none | read; the rule that lets copies go from 80 % of the budget on is the next thing to look at, not built |
 | later | The drive's preparing (6.4 ms a frame against 4.3 before the texture thread) | the drive's 1.3 ms a frame | none | accepted by the user. Read and tried: it is not the bytes (0.2 ms), and holding a slot back while a DirectStorage request is on its way to its texture moved 13 slots a frame and no figure of the frame (`docs/tried/stream-uploads.patch`). Not read: what the other 65 slots a frame uploaded before a write are |
 
 ## Dropped
@@ -52,6 +52,7 @@ What the run showed:
 | Indirect mesh draws as state-template executions | tried on the floor (`floor_mesh`): a template execution costs 0.55 microseconds and 0.04 a record, today's 0.195; it wins from 3.5 records on, and the game's runs are 2.25 long on average. Open again only if a count of runs by length shows most in runs of 8 and more |
 | The title's compute queues on a host compute queue | two queues overlap in full on the floor (`floor_queues`), but the title's queues take turns: 13 compute runs a frame, each started by the direct queue and 12 of them waited for by it (`play-20261202-213857`). Weeks of work on the whole submit path for what is left of 2.7 ms |
 | Holding a texture's upload back while a DirectStorage request is on its way to its memory (failed attempt, do not build again) | run `play-20261202-215841`: 13 slots a frame on the drive, 12 fewer repeat uploads of 78, preparing and frame time unchanged. Kept as `docs/tried/stream-uploads.patch` |
+| Title memory off the card to give the textures room (`VICTORY_TITLE_VRAM_MB=1536`; failed trial, do not repeat) | run `play-20261202-221522`: 6 to 7 ms a frame more (the card read pool 1 from RAM), and the textures filled the 2.5 GB and hit their line again within the drive |
 | Fewer full waits of our own | the run: 0.13 ms a frame |
 | Pages kept on the card by touch kind | fits pool 7 only; pool 15's pages are read first, at 27 MB/s |
 | All title memory in VRAM, or all in RAM | about 5 GB too much for the card; or the card pays PCIe latency after every barrier |
