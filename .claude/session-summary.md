@@ -22,13 +22,17 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   diagnostics build): of 1,986 pages on the card the CPU reached, the card had changed 8; pool 15's bouncing pages
   are first read (2,252 of 3,095), pool 7's first written (806 of 811); CPU reads of the card run at 27 MB/s plain
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
+- `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. Before a copy in RAM plus a copy on the card is built (`docs/RESEARCH-UNIFIED-MEMORY-STACK.md`, 6.C, first step
-     6.G): which code writes pool 15's pages through the pool window while they are on the card (3,396 pages in
-     122 s, left out of the audit), and what the 8 changed pages are.
-  2. Then, from the reports' lists: the move that does not wait for the queue for pages the card only reads; the
-     texture cache on the card; resolved records (size it first in the harness with the three named pipelines); the
-     floor test for mesh draws as state-template executions. Dropped by the run: fewer full waits of our own.
+  1. Build `docs/DESIGN-TEXTURE-PASS.md` once the user has said go: the passes over textures picked by index on a
+     thread of their own, their list riding with the next title submission. It replaced the texture cache on the
+     card, which the record does not carry (a shader could take 1.5 ms of the pass's 5.0; section 10). First step:
+     read the submission path in `host.rs`.
+  2. A short run with `VICTORY_PAGE_AUDIT=1` (27a9c8f closed the audit's gap): the pages still found changed are the
+     card's, and the line names them. The writers through the window are DirectStorage's (read in source).
+  3. Then: the move that does not wait for the queue for pages the card only reads, toward a copy in RAM plus a copy
+     on the card; resolved records (size it first in the harness); the floor test for mesh draws as state-template
+     executions. Dropped by the run: fewer full waits of our own.
   3. From before: pages refused in `move_batch` take the wave's budget again at every wave; moving takes 11 to 17 s
      of the residency thread in two minutes; waits for the shared reservation (121 in two minutes at the last trace).
   4. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the
