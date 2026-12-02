@@ -31,6 +31,9 @@ const MEMORY_MAP_INFO: u32 = 1_000_271_000;
 const MEMORY_UNMAP_INFO: u32 = 1_000_271_001;
 const MEMORY_ALIAS_INFO_RADV: u32 = 1_000_999_001;
 const API_1_4: u32 = (1 << 22) | (4 << 12);
+const AMD_VENDOR_ID: u32 = 0x1002;
+const INTEGRATED_GPU: u32 = 1;
+const DISCRETE_GPU: u32 = 2;
 const OPAQUE_WIN32: u32 = 2;
 const DEVICE_LOCAL: u32 = 1;
 const HOST_VISIBLE: u32 = 2;
@@ -591,23 +594,43 @@ fn load() -> Option<Um> {
     let mut count = 8u32;
     let mut devices = [0usize; 8];
     unsafe { enumerate(instance, &mut count, devices.as_mut_ptr()) };
-    let mut picked = None;
-    for &physical in &devices[..count as usize] {
+    let mut discrete = None;
+    let mut integrated = None;
+    for &physical in devices.iter().take(count as usize) {
         let mut p: DeviceProperties = unsafe { std::mem::zeroed() };
         unsafe { properties(physical, &mut p) };
-        if p.vendor == 0x1002 && p.kind == 2 {
-            picked = Some(physical);
-            break;
+        if p.vendor != AMD_VENDOR_ID {
+            continue;
+        }
+        match p.kind {
+            DISCRETE_GPU => {
+                discrete = Some(physical);
+                break;
+            }
+            INTEGRATED_GPU if integrated.is_none() => integrated = Some(physical),
+            _ => {}
         }
     }
-    let physical = picked?;
+    // Preserve the discrete Radeon preference, including on systems with an
+    // eGPU, but allow the integrated Radeon when it is the only AMD adapter.
+    let (physical, is_integrated) = match discrete {
+        Some(physical) => (physical, false),
+        None => (integrated?, true),
+    };
     let mut memory: MemoryProperties = unsafe { std::mem::zeroed() };
     unsafe { memory_properties(physical, &mut memory) };
     let kinds = &memory.kinds[..memory.types as usize];
     let ram = kinds
         .iter()
         .position(|k| k.flags == HOST_VISIBLE | HOST_COHERENT | HOST_CACHED)? as u32;
-    let vram = card_memory(&memory);
+    let vram = if is_integrated {
+        // RADV exposes device-local heaps on APUs too, but they still draw
+        // from system RAM. Avoid migrating title pages into the VRAM carveout.
+        tracing::info!("unified memory: integrated Radeon, title pages stay in system RAM");
+        None
+    } else {
+        card_memory(&memory)
+    };
 
     let priority = 1.0f32;
     let queue = QueueCreateInfo {
