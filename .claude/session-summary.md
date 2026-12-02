@@ -9,11 +9,13 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
-- 2026-12-02, later: research, counters and the texture passes on a thread of their own, on the branch
-  `pin-and-counters` off `main` (not pushed, not on `main`). `main` is as before: 30.4 fps, 33.2 ms a frame at 9,354
-  draws (`play-20261202-150300`). The branch: 29.6 fps, 34.1 ms at 9,742 draws, title textures 71 ms late on average
-  where they were 1.6 s (`play-20261202-194149`); the walk's frame time the same, the drive's 1.3 ms more at 9,000
-  draws.
+- 2026-12-02, later: research, counters, the texture passes on a thread of their own and the guard change. All of it
+  is on `main` and pushed (the branch `pin-and-counters` is gone). `main`: 29.6 fps, 34.1 ms a frame at 9,742 draws,
+  title textures 71 ms late on average where they were 1.6 s (`play-20261202-194149`); against the `main` before it
+  (`play-20261202-150300`) the walk's frame time is the same and the drive's 1.3 ms more at 9,000 draws, which the
+  user accepts as the price of textures on time.
+- The user wants few measured runs for an item: two or three in all, no run for every small step (`AGENTS.md`, How a
+  change goes, 7).
 - Two research reports, read from source and the record, citations not checked line by line:
   `docs/RESEARCH-VICTORY-PERF.md` and `docs/RESEARCH-UNIFIED-MEMORY-STACK.md`. Both find the card the limit (busy
   98 %, a serial chain of about 12,000 small pieces a frame) and no single large gain for the mean frame; the memory
@@ -27,16 +29,14 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. The drive's preparing is 7.2 ms a frame against 4.3 on `main`. The guard change (d5fcf1b) is kept: guards are
-     set 27 times less often on the walk and the walk's preparing is back (diagnostics run `play-20261202-195019`).
-     On the drive the cost follows the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves,
-     6.3 ms a frame of all threads waiting for the guards. Next: read which step of an upload opens the blocks and
-     waits. Whether the branch goes to `main` is the user's to say.
-  2. The audit is done: with every window write told, the card changed none of 1,473 pages the CPU reached. The
-     writers through the window are DirectStorage's.
-  3. Then: the move that does not wait for the queue for pages the card only reads, toward a copy in RAM plus a copy
-     on the card; resolved records (size it first in the harness); the floor test for mesh draws as state-template
-     executions. Dropped by the run: fewer full waits of our own.
+  1. A copy in RAM and a copy on the card for pages the card only reads, first a move that does not wait for the
+     queue (`docs/RESEARCH-UNIFIED-MEMORY-STACK.md`, 6.C and 6.G), on the branch `um-replica` off `main`. Its
+     condition held in the audit: with every window write told, the card changed none of 1,473 pages the CPU reached;
+     the writers through the window are DirectStorage's, and the copy on the card has to be told of them.
+  2. Resolved records (size it first in the harness); the floor test for mesh draws as state-template executions.
+  3. Later, accepted for now: the drive's preparing, 7.2 ms a frame against 4.3 before the texture thread. It follows
+     the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves, 6.3 ms a frame of all threads
+     waiting for the guards (`play-20261202-195019`). Not read: which step of an upload opens the blocks and waits.
   4. From before: pages refused in `move_batch` take the wave's budget again at every wave; moving takes 11 to 17 s
      of the residency thread in two minutes; waits for the shared reservation (121 in two minutes at the last trace).
   5. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the

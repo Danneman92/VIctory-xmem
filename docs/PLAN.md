@@ -40,12 +40,11 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The drive's preparing (7.2 ms a frame against 4.3 on `main`): it follows the uploads, 138 a frame where 57 were, each with blocks opened by ourselves (26 a frame against 2) and a wait for the guards (6.3 ms a frame, all threads). Read which step of an upload opens the blocks and waits, then make it cheaper | the drive's 1.3 to 2.5 ms a frame | none | not read yet |
-| 2 | (done) A short run with `VICTORY_PAGE_AUDIT=1` | whether the card writes any page that bounces | none | done: it writes none |
-| 3 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue. The copy on the card is told of DirectStorage's writes | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | its condition held in the audit; not designed |
-| 4 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |
-| 5 | Indirect mesh draws as state-template executions | at most about 1.5 ms | none | a floor test decides, no game run |
-| 6 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | highest risk; last |
+| 1 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue. The copy on the card is told of DirectStorage's writes | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | next; its condition held in the audit; not designed |
+| 2 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |
+| 3 | Indirect mesh draws as state-template executions | at most about 1.5 ms | none | a floor test decides, no game run |
+| 4 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | highest risk; last |
+| later | The drive's preparing (7.2 ms a frame against 4.3 before the texture thread): it follows the uploads, 138 a frame where 57 were, each with blocks opened by ourselves and a wait for the guards. Read which step of an upload opens the blocks and waits | the drive's 1.3 ms a frame | none | accepted for now by the user: the price of textures on time |
 
 ## Dropped
 
