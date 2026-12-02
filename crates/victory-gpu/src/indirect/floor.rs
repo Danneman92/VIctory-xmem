@@ -2064,7 +2064,7 @@ fn floor_mesh() {
 }
 
 /// What a batched clamp pass costs in series, per shape
-/// (`docs/RESEARCH-FRAME-RATE-HOST.md` section 3.2): lists of [`CLAMP_PASSES`]
+/// (`RESEARCH-FRAME-RATE-HOST.md (in the history, commit 71955de)` section 3.2): lists of [`CLAMP_PASSES`]
 /// rounds of [a dispatch that writes, the precise wait after compute, a
 /// batch pass of [`CLAMP_JOBS`] jobs ending in `waits::CLAMPED`, an indirect
 /// dispatch of one clamped record]. The first row has no pass (its dispatch

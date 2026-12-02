@@ -46,7 +46,7 @@ fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
 # RADV keeps its command buffers and push-data uploads in system memory
 # (nosam) only with NOSAM=1: without it small draws and dispatches cost less
-# on the card and the picture flickers less (docs/RESEARCH-FRAME-RATE-HOST.md,
+# on the card and the picture flickers less (RESEARCH-FRAME-RATE-HOST.md (in the history, commit 71955de),
 # section 3.3).
 if [ "${NOSAM:-0}" = 1 ]; then export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"; fi
 if [ "${VICTORY_NATIVE_COMPUTE:-}" = 1 ] && [ -z "${VICTORY_NATIVE_COMPUTE_ONLY:-}" ]; then

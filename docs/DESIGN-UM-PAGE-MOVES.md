@@ -132,7 +132,7 @@ Risk: medium. GPU ordering and CPU coherence are now ours to get right. Size: RA
 
 ### C1. Pre-populate CPU page tables so title threads never fault
 
-- `MAP_POPULATE` skips `VM_IO|VM_PFNMAP` areas (`gup.c:1958`), and GEM mappings are both (`ttm_bo_mmap_obj`, `ttm_bo_vm.c:489-512` per `docs/RESEARCH-WINE-MEMORY-KERNEL.md`).
+- `MAP_POPULATE` skips `VM_IO|VM_PFNMAP` areas (`gup.c:1958`), and GEM mappings are both (`ttm_bo_mmap_obj`, `ttm_bo_vm.c:489-512` per `RESEARCH-WINE-MEMORY-KERNEL.md (in the history, commit 71955de)`).
 - `MADV_POPULATE_READ/WRITE` fail on them (`check_vma_flags`, `gup.c:1211-1212`).
 - Only a touch fills them: one touch fills the whole 64 KiB page (`ttm_bo_vm.c:246-280`). A helper thread could touch each page after each `MAP_FIXED`. The helper's fault then waits instead of the title's. It still holds `mmap_lock` on its retry (`ttm_bo_vm.c:147`), so the convoy can still form.
 - Today every move zaps the page's entries again (`ttm_bo.c:133`).

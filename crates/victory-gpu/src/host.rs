@@ -1452,7 +1452,7 @@ fn preludes_sent(sent: Vec<Pooled>, fence: u64, completed: u64) {
 /// every call ends in a full drain and a kernel job of its own: vkd3d-proton
 /// chains calls with a semaphore, RADV gives a submission that waits a
 /// preamble that drains the card and empties its caches, and the kernel adds
-/// a wait for the job before (`docs/RESEARCH-FRAME-RATE-HOST.md`, section
+/// a wait for the job before (`RESEARCH-FRAME-RATE-HOST.md (in the history, commit 71955de)`, section
 /// 2). A joint is one drain only. On unless `VICTORY_ONE_EXECUTE=0`.
 fn one_execute() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

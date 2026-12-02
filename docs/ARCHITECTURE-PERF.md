@@ -2,6 +2,8 @@
 
 Status: final, 2026-12-01, branch `perf`. Written at the end of the measurement session recorded in `docs/PERF-PLAN.md` (steps 1 to 16), then revised after six reviews of the draft (issue 1 of the fork). The merged findings, three independent verdicts on each and the tally are in `docs/reviews/issue-1/`; a finding was worked in when at least two of three verdicts found it true. When it was written nothing in it was built. Built since, the same day: the instrument of section 5 step 2, option A's counters, option G's count and switch, and the floor test with option B's variants; section 8 lists them, and section 6 has the floor's numbers. Where a statement is an inference and not a measurement, it says so.
 
+The documents this record names as `PERF-PLAN.md`, `RESEARCH-*.md` and `docs/reviews/issue-1/` are no longer in the tree: what they found is worked in here or was dropped. Their last state is in the history, `git show 71955de:docs/<name>`.
+
 ## Goals (the user's, 2026-12-01 evening)
 
 The core goals, in this order of attention and all three at once:
