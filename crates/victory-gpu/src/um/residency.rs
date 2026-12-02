@@ -604,7 +604,7 @@ fn tick(ticks: u64) {
     // leaves out) and the CPU never touched; they go up after the warm ones.
     let mut seen: Vec<Move> = Vec::new();
     let pressed = free < LOW || live > room;
-    let want_seen = ticks.is_multiple_of(WAVE) && !pressed && moves();
+    let want_seen = ticks.is_multiple_of(WAVE) && !pressed && moves() && seen_moves();
     let mut retires = RETIRES;
     for (id, paged) in &pools {
         let combined = paged.combined.load(Ordering::Relaxed);
@@ -948,6 +948,18 @@ fn seen_untouched(paged: &Paged, index: usize) -> bool {
 fn moves() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_PAGES").is_none_or(|v| v != "0"))
+}
+
+/// Whether pages the card was shown and the CPU never touched go up as well,
+/// after the warm ones (`VICTORY_PAGES_SEEN=1`). Off unless asked (upstream
+/// PR #93): "shown" takes in whole stretches from what the card reads by
+/// address to the end of its span (`lazy::want_onward`, up to 1 GiB), far
+/// more than the card reads. Here they were 6,800 of 10,900 up moves in two
+/// minutes, and half as many pages came down again at a CPU touch
+/// (`docs/ARCHITECTURE-PERF.md`, run play-20261202-132409).
+fn seen_moves() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGES_SEEN").is_some_and(|v| v == "1"))
 }
 
 pub(super) fn line() -> Option<String> {
