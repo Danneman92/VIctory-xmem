@@ -513,6 +513,7 @@ fn govern() {
         std::thread::sleep(TICK);
         ticks += 1;
         tick(ticks);
+        drain();
     }
 }
 
@@ -717,21 +718,84 @@ fn tick(ticks: u64) {
             planned(seen, left, true, UP_SEEN, &mut budget);
         }
     }
-    // A page moves to a frame of the other kind, its bytes copied by the
-    // driver (RADV `radv_amdgpu_um_pool_place`), and the CPU keeps off it
-    // until the copy is done: each view of it is retired or was never
-    // mapped, and is marked moving (`lazy::moving_begin`); a first touch of
-    // it waits for the move, alone. A page with a view that cannot be kept
-    // off (write-watched, or more views than `VIEWS`) stays where it is.
-    let items: Vec<(usize, usize, usize, bool, usize)> = plan
+    // The plan is carried out over this tick and the next ones (`drain`), a
+    // batch of copies at a time.
+    let items: std::collections::VecDeque<(usize, usize, usize, bool, usize)> = plan
         .into_iter()
         .flat_map(|(runs, card, what)| {
             runs.into_iter()
                 .map(move |(id, first, n)| (id, first, n, card, what))
         })
         .collect();
+    *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = items;
+    for (id, index) in struck {
+        if let Some(paged) = by_id(id) {
+            strike(paged, index);
+        }
+    }
+}
+
+/// Pages whose copies are waited for together: a first touch of one of them
+/// waits for its batch alone.
+const BATCH: usize = 32;
+
+/// The time a tick gives to moves; the rest of the plan waits for the next
+/// ticks.
+const MOVING_BUDGET: Duration = Duration::from_millis(8);
+
+/// The runs of the last plan (`tick`) not moved yet: (pool, first page,
+/// pages, to the card, what for).
+static QUEUE: std::sync::Mutex<std::collections::VecDeque<(usize, usize, usize, bool, usize)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Moves planned runs a batch at a time until the tick's time is spent.
+fn drain() {
+    let Some(um) = get() else {
+        return;
+    };
+    let pools: Vec<(usize, Arc<Paged>)> = POOLS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .enumerate()
+        .filter_map(|(id, p)| Some((id, p.clone()?)))
+        .collect();
+    let started = Instant::now();
+    while started.elapsed() < MOVING_BUDGET {
+        let batch: Vec<(usize, usize, usize, bool, usize)> = {
+            let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pages = 0;
+            std::iter::from_fn(|| {
+                (pages < BATCH)
+                    .then(|| queue.pop_front())
+                    .flatten()
+                    .inspect(|run| pages += run.2)
+            })
+            .collect()
+        };
+        if batch.is_empty() {
+            break;
+        }
+        move_batch(um, &pools, &batch);
+    }
+}
+
+/// Moves a batch of runs, then waits for their copies and ends their moves.
+///
+/// A page moves to a frame of the other kind, its bytes copied by the driver
+/// (RADV `radv_amdgpu_um_pool_place`), and the CPU keeps off it until the
+/// copy is done: each view of it is retired or was never mapped, and is
+/// marked moving (`lazy::moving_begin`); a first touch of it waits for the
+/// batch, alone. A page with a view that cannot be kept off (write-watched,
+/// or more views than `VIEWS`) stays where it is.
+fn move_batch(
+    um: &Um,
+    pools: &[(usize, Arc<Paged>)],
+    items: &[(usize, usize, usize, bool, usize)],
+) {
+    let by_id = |id: usize| pools.iter().find(|(i, _)| *i == id).map(|(_, p)| p);
     let mut ready: Vec<(usize, usize, bool, usize)> = Vec::new();
-    for &(id, first, n, card, what) in &items {
+    for &(id, first, n, card, what) in items {
         let Some(paged) = by_id(id) else {
             continue;
         };
@@ -848,11 +912,6 @@ fn tick(ticks: u64) {
     }
     for view in marked {
         lazy::moving_end(view);
-    }
-    for (id, index) in struck {
-        if let Some(paged) = by_id(id) {
-            strike(paged, index);
-        }
     }
 }
 

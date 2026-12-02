@@ -1826,6 +1826,8 @@ mod tests {
     /// Pages moved each way (128 MiB), and pages beside them never moved.
     const MOVED: usize = 2048;
     const BESIDE: usize = 4;
+    /// Pages moved in a copy of their own ahead of the rest.
+    const FIRST: usize = 16;
 
     fn word(salt: u64, page: usize, i: usize) -> u64 {
         salt << 56 ^ (page as u64) << 32 ^ (i as u64).wrapping_mul(0x9e37_79b9)
@@ -1964,12 +1966,32 @@ mod tests {
         let before = vram();
         let beside = at + MOVED * K64;
         assert!(alias(id, (MOVED * K64) as u64, BESIDE * K64, beside));
+        // The first pages move in a copy of their own, the rest after them.
         let t = Instant::now();
         assert!(
-            um.place(window, 0, MOVED * K64, true, true),
+            um.place(window, 0, FIRST * K64, true, true),
+            "first pages moved up"
+        );
+        assert!(
+            um.place(
+                window,
+                (FIRST * K64) as u64,
+                (MOVED - FIRST) * K64,
+                true,
+                true
+            ),
             "pages moved up"
         );
         let place_us = t.elapsed().as_micros();
+        // A CPU map and read of the first pages: the map waits for their own
+        // copy alone. The read is a first touch of new VRAM frames; it may
+        // wait for the kernel's clears of the frames made for the rest
+        // (KERNEL fences on the reservation all pages share) [inference].
+        let t = Instant::now();
+        assert!(alias(id, 0, FIRST * K64, at));
+        let map_us = t.elapsed().as_micros();
+        let first = cpu(at, 0..FIRST);
+        let first_us = t.elapsed().as_micros() - map_us;
         let t = Instant::now();
         let read = cpu(at, MOVED..all);
         let read_us = t.elapsed().as_micros();
@@ -1981,7 +2003,16 @@ mod tests {
         let settle_us = t.elapsed().as_micros();
         let up_mb = vram().saturating_sub(before) >> 20;
         println!(
-            "up: {MOVED} pages placed in {place_us} us; {BESIDE} other pages read in {read_us} us and a moving page through the pool window in {moving_us} us during the copies; the copies then took {settle_us} us more; the card's memory used {up_mb} MiB more"
+            "up: {MOVED} pages placed in {place_us} us; the first {FIRST} pages mapped in {map_us} us and read in {first_us} us; {BESIDE} other pages read in {read_us} us and a moving page through the pool window in {moving_us} us during the copies; the copies then took {settle_us} us more; the card's memory used {up_mb} MiB more"
+        );
+        assert_eq!(
+            wrong(&first, 0, 1),
+            Vec::<usize>::new(),
+            "the first pages, read after their copy"
+        );
+        assert!(
+            settle_us > map_us,
+            "the map of the first pages waited for the other pages' copies"
         );
         assert_eq!(
             wrong(&read, MOVED, 1),
@@ -2040,14 +2071,38 @@ mod tests {
         let before = vram();
         let t = Instant::now();
         assert!(
-            um.place(window, 0, MOVED * K64, false, true),
+            um.place(window, 0, FIRST * K64, false, true),
+            "first pages moved down"
+        );
+        assert!(
+            um.place(
+                window,
+                (FIRST * K64) as u64,
+                (MOVED - FIRST) * K64,
+                false,
+                true
+            ),
             "pages moved down"
         );
+        let place_us = t.elapsed().as_micros();
+        // The first pages, mapped again and read by the CPU (first touches of
+        // RAM frames): this waits for their own copy, not for the others'.
+        let touched = Instant::now();
+        assert!(alias(id, 0, FIRST * K64, at));
+        let first = cpu(at, 0..FIRST);
+        let first_us = touched.elapsed().as_micros();
         // Read by the card while the copies may still run: its submission
         // carries the last copy as a dependency.
+        let read = Instant::now();
         let during = card(at, MOVED * K64);
+        let during_us = read.elapsed().as_micros();
         assert!(um.settle(), "moves settled");
         let down_us = t.elapsed().as_micros();
+        assert_eq!(
+            wrong(&first, 0, 2),
+            Vec::<usize>::new(),
+            "down: the first pages, read after their copy"
+        );
         assert_eq!(
             wrong(&during, 0, 2),
             Vec::<usize>::new(),
@@ -2057,7 +2112,13 @@ mod tests {
         // the frames the pages left.)
         check(2, "down");
         let down_mb = before.saturating_sub(vram()) >> 20;
-        println!("down: {MOVED} pages in {down_us} us; the card's memory used {down_mb} MiB less");
+        println!(
+            "down: {MOVED} pages placed in {place_us} us; the first {FIRST} pages mapped and read in {first_us} us; the card's read of all, waiting for the copies, {during_us} us; {down_us} us in all; the card's memory used {down_mb} MiB less"
+        );
+        assert!(
+            first_us < 5000 && first_us < during_us,
+            "down: the first pages waited for the other pages' copies"
+        );
 
         assert!(unalias(at, bytes));
         pool_gone(id);
