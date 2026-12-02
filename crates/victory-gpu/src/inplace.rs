@@ -160,6 +160,11 @@ struct PhysicalPage {
     shown: Vec<usize>,
     version: std::sync::atomic::AtomicU64,
     follow: std::sync::atomic::AtomicBool,
+    /// The frame a look last set the page's guard again
+    /// ([`follow_texture`]; 0: none did), and how many of them in a row
+    /// found it broken by a write.
+    guarded_at: std::sync::atomic::AtomicU64,
+    broken: std::sync::atomic::AtomicU8,
 }
 
 fn next_version() -> u64 {
@@ -535,22 +540,61 @@ impl WrittenSections {
     }
 }
 
+/// Frames a look waits, after it set a followed texture's guard and a write
+/// broke it, before it sets the guard again: twice as many for each time in
+/// a row, up to 32 times. Every look set it again at once, and the passes
+/// over textures picked by index look 186 to 331 times a frame since they
+/// have a thread of their own: 30 to 57 blocks a frame were made read-only
+/// where 1 was, as many writes of the title faulted on them, and all threads
+/// together waited 4.5 ms a frame for the guards (run
+/// `play-20261202-192011`). A texture whose guard is left open is still
+/// looked at by its fingerprint.
+const GUARD_AGAIN: u64 = 8;
+
+/// The pages of the texture at `[start, end)` are followed from now on if
+/// `found` (a look found it changed with nothing to tell of it), and a
+/// followed texture's guard is set where it is open: a write to it is then
+/// told at once. A look (`found` false) leaves an open guard alone for a
+/// while after a write broke the one it set ([`GUARD_AGAIN`]).
 pub(crate) fn follow_texture(start: usize, end: usize, found: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     if start >= end {
         return;
     }
-    let mut follow = false;
+    let clean = crate::watch::guarded_clean(start, end);
+    let frame = crate::frame::current();
+    let mut set = false;
     {
         let v = views();
         visit_texture_pages(&v, start, end, |p, _, _, _| {
             if found {
                 p.follow.store(true, Relaxed);
             }
-            follow |= p.follow.load(Relaxed);
+            if !p.follow.load(Relaxed) {
+                return;
+            }
+            if clean {
+                p.broken.store(0, Relaxed);
+                return;
+            }
+            let at = p.guarded_at.load(Relaxed);
+            let wait = GUARD_AGAIN << p.broken.load(Relaxed).min(5);
+            set |= found || at == 0 || frame >= at + wait;
         });
+        if set {
+            visit_texture_pages(&v, start, end, |p, _, _, _| {
+                if !p.follow.load(Relaxed) {
+                    return;
+                }
+                if !found && p.guarded_at.load(Relaxed) != 0 {
+                    let broken = p.broken.load(Relaxed);
+                    p.broken.store(broken.saturating_add(1), Relaxed);
+                }
+                p.guarded_at.store(frame.max(1), Relaxed);
+            });
+        }
     }
-    if follow && !crate::watch::guarded_clean(start, end) {
+    if set {
         crate::watch::writes(start, end, true);
     }
 }

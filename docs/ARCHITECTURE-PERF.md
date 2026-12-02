@@ -875,6 +875,16 @@ What the two threads have in common, from counters both diagnostics logs already
 - A guard set or opened is a change of protection: it is taken under the guards' lock, which the submitting thread's refreshes and the recording threads wait for too (4.5 ms a frame of waiting on the drive, all threads), and the refreshes move the same bytes in three times the time.
 - So the thread's looks are the cause, by way of the guards, and not by their reads. That the drive's 2.5 ms a frame go when the guards are set less often is [inference] until a run shows it.
 
+### Built: a look leaves a broken guard open for a while
+
+- What changed: `inplace::follow_texture`. A look (`found` false) that finds a followed texture's guard open sets it again only if no look set it before, or 8 frames have passed since one did; twice as many frames for each time in a row a write broke it, up to 256 (`GUARD_AGAIN`). A look that finds the guard whole starts the count again. A look that found the texture changed (`found` true, `draw.rs`) sets it at once, as before. A texture whose guard is open is still looked at by its fingerprint, as every texture is.
+- Checked: `victory-gpu` 310 passed and the 11 known failed, `victory-hle` 156 passed and the 5 known failed, the card test passed.
+- What the run should show, a normal run beside `play-20261202-191006` (the release build has no counters of the guards: they are the diagnostics build's):
+  - The drive's frame at 9,000 draws back toward 34.2 ms from 36.7; the walk's stays at about 31.1.
+  - Preparing a submission on the drive back toward 4.3 ms a frame from 7.2, `copy_ms` toward 1.5 from 2.5.
+  - `written_to_shown` stays near 74 ms on average. Above it: textures the title writes without telling, which the guard told of at once, now wait for their next look.
+  - Seen: as the last run, no texture later than there.
+
 The audit, with every write through a window told (27a9c8f):
 
 - From the go mark to the end: of 1,473 pages on the card the CPU reached, none was changed on the card. In the whole session: 1 of 2,799 (title address 0xfe6380000, no buffer the card uses in place there).

@@ -26,11 +26,11 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. The drive costs 2.5 ms a frame more since the texture passes have their thread (bdde1c2). Measured in the two
-     diagnostics logs (section 10): the thread's looks set the write guards of texture memory again (`follow_texture`
-     in `fingerprint_blank`), 30 to 57 blocks a frame made read-only where 1 was, as many guard faults, 4.5 ms a
-     frame of all threads waiting for the guards. Not built yet: set a guard again only after a while, or bound the
-     looks. Whether the branch goes to `main` is the user's to say.
+  1. The measured run of the guard change (`inplace::follow_texture`, `GUARD_AGAIN`): a look leaves a broken guard
+     open for 8 to 256 frames. It is to take back the drive's 2.5 ms a frame that came with the texture thread
+     (bdde1c2): its looks set the guards again 30 to 57 times a frame where 1 was (section 10). Expected figures are
+     in the record. Nothing better: take it out, keep `docs/tried/guard-again.patch`, and bound the looks instead.
+     Whether the branch goes to `main` is the user's to say.
   2. The audit is done: with every window write told, the card changed none of 1,473 pages the CPU reached. The
      writers through the window are DirectStorage's.
   3. Then: the move that does not wait for the queue for pages the card only reads, toward a copy in RAM plus a copy
