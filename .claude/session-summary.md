@@ -30,9 +30,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
   1. A copy on the card beside a page's own memory (`docs/DESIGN-UM-COPIES.md`), on the branch `um-replica` off
-     `main`: stage 1 is built and checked offline (both card tests pass), its measured run is not done. What the run
-     should show is in section 10 of `docs/ARCHITECTURE-PERF.md`. Stage 2 (a read by the CPU leaves the copy) only
-     if stage 1 holds. Two runs for the item in all.
+     `main`. Stage 1 ran (`play-20261202-203523`): most pages up get a copy and moving time fell, but touch waits
+     only fell from 30.7 to 19.7 ms, since pages the card writes still move whole. Stage 2 is built (such a page
+     stays in RAM once the CPU came back to it) and its run is not done; what it should show is in section 10 of
+     `docs/ARCHITECTURE-PERF.md`. It is the item's second run of three at most.
   2. Resolved records (size it first in the harness); the floor test for mesh draws as state-template executions.
   3. Later, accepted for now: the drive's preparing, 7.2 ms a frame against 4.3 before the texture thread. It follows
      the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves, 6.3 ms a frame of all threads
