@@ -6,7 +6,8 @@ Fork of lobomfz/VIctory-xmem (remote `origin`; ours is `fork`). The work is fram
 
 ## Start here
 
-- `docs/NEXT-SESSION.md`: where the work stands and what is open, in order. Read it first, update it last.
+- `.claude/session-summary.md`: the hand-off notes. Where the last session stopped, what is open in order, gotchas. Read it first.
+- `.claude/memory/corrections.tsv`: the correction log. Read it too; the rules it led to are in this file.
 - `docs/ARCHITECTURE-PERF.md`: the record. Every change built for frame rate and every measured run has a section there.
 - `docs/tried/`: changes that were built, measured and taken out, each kept as a patch.
 
@@ -71,7 +72,8 @@ The trace needs the user's sudo: `sudo ./local/perf/wine-trace.sh --check`, then
 ## Recording
 
 - `docs/ARCHITECTURE-PERF.md`: a section for the change (what changed, how it was checked, what the run should show), then its run (name, go time, figures beside the run before, what the expectation got wrong).
-- `docs/NEXT-SESSION.md`: where things are, and the open items in the order to take them.
+- `.claude/session-summary.md`: overwrite its "Latest session" at the end of the session, in the session's last commit. Keep it short: the figures and the reasoning belong in the record.
+- `.claude/memory/corrections.tsv`: when the user or a review corrects how the work was done, append one line (date, what went wrong, the correction and where it is now written down), and write the rule into this file.
 - A new switch gets a row in `README.md`.
 
 ## Commits
@@ -93,7 +95,7 @@ Upstream (`origin/main`) and other forks are taken by choice:
 2. Decide with the user what to take, in groups, with a recommendation for each.
 3. Cherry-pick with `-x` onto a branch off `main`. Port by hand what touches code this fork rewrote (the page mover: frame swap, `docs/DESIGN-UM-PAGE-MOVES.md`).
 4. Build, test, one measured run.
-5. Write what was taken, what was skipped and why into `docs/NEXT-SESSION.md`.
+5. Write what was taken, what was skipped and why into `docs/ARCHITECTURE-PERF.md`.
 
 ## This machine's settings
 

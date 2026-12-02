@@ -616,7 +616,7 @@ The run (`play-20261202-021016`, go at 01:24:31 UTC, trace `local/perf/wine-trac
 - Back to where the runs before frame swap were (fit 32.4-34.6 ms), with the shared stall still gone: in two minutes, waits for the shared reservation 121 at a median of 10.0 ms (348 and 435 before), Wine faults waiting for `virtual_mutex` 2, its long holds 7, long `mmap_lock` holds 9.
 - A title thread touching a moving page still waits 26-65 ms at the longest in each window (one batch: place, copy after the GPU queue, settle; settle 29 ms at the median, 53 at the longest). The fingerprint's read waited as long in about half of the windows.
 - Moving costs much: 19.3 s of the residency thread's two minutes, 9,500 pages up (6,300 of them only seen by the card) and 4,450 down because the CPU touched them. `GEM_VA` calls over 1 ms: 247 (5.8 ms at the median, 37 at the longest); buffer creates over 1 ms: 151.
-- So the frame swap removed the stall that held up every thread, and made the moves themselves and a touch of a moving page the cost. No fps gain yet. Where to go from here: `docs/NEXT-SESSION.md`.
+- So the frame swap removed the stall that held up every thread, and made the moves themselves and a touch of a moving page the cost. No fps gain yet. Where to go from here: `.claude/session-summary.md`.
 
 ### Built after it: a touched page on the card is watched before it moves down
 
@@ -657,7 +657,7 @@ The run (`play-20261202-132409`, go at 12:38:51 UTC, no trace): 24 windows, 29.6
 
 ### The run of `perf-upstream`: the chosen parts of upstream, seen-only moves off
 
-What the branch holds: `docs/NEXT-SESSION.md`. The run (`play-20261202-140534`, go at 13:21:45 UTC, no trace): 26 windows, 30.2 fps, 33.8 ms a frame (median 32.6 ms) at 8,983 draws. No copy waited a second, none was refused. One window at 17.5 fps (13:23:08-13, the frame clock went on; cause not known).
+What the branch holds: "What came from upstream and from RDNA-proton-line" below. The run (`play-20261202-140534`, go at 13:21:45 UTC, no trace): 26 windows, 30.2 fps, 33.8 ms a frame (median 32.6 ms) at 8,983 draws. No copy waited a second, none was refused. One window at 17.5 fps (13:23:08-13, the frame clock went on; cause not known).
 
 - Frame rate as on `perf` for its draws: 33.8 ms at 8,983 draws here, 34.6 ms at 9,658 in the run before, about the 1.2 ms for each 1,000 draws of the earlier fits. Fewer draws though mesh records of (n, 0, 0) now run (2.9 a frame): the route differs more from run to run than they add.
 - With the seen-only up moves off, in 132 s: 4,430 pages up (10,900 before), 3,450 down when the CPU touched them (5,550), 9.6 s moving (16.8). While walking the mover had little to do (about 260 pages in 22 copies each 10 s); while driving it ran at its rate (about 1,200 in 48).
@@ -667,7 +667,7 @@ What the branch holds: `docs/NEXT-SESSION.md`. The run (`play-20261202-140534`, 
 
 ### The run of `perf-rdna` with the 20 GB profile: the mover had no room
 
-What the branch and `run.conf` hold: `docs/NEXT-SESSION.md`, `config/profile-20gb.conf`. Twelve commits and five settings changed at once, so the run shows the whole, not its parts. The run (`play-20261202-145200`, go at 13:56:13 UTC, no trace): 25 windows, 27.4 fps, 36.7 ms a frame (median 36.0 ms) at 9,354 draws; windows from 22.2 to 31.2 fps. No copy waited a second, no device lost, no gap in the frame clock.
+What the branch holds: "What came from upstream and from RDNA-proton-line" below; `run.conf` held their profile for a 20 GB card (`config/profile-20gb.conf` at commit 2239aa3). Twelve commits and five settings changed at once, so the run shows the whole, not its parts. The run (`play-20261202-145200`, go at 13:56:13 UTC, no trace): 25 windows, 27.4 fps, 36.7 ms a frame (median 36.0 ms) at 9,354 draws; windows from 22.2 to 31.2 fps. No copy waited a second, no device lost, no gap in the frame clock.
 
 - Slower: about 34.2 ms was to be expected at 9,354 draws from the two runs before (33.8 ms at 8,983, 34.6 ms at 9,658), so about 2.5 ms a frame more. The card was busy 99.1 % of the time (97.4 %).
 - No page moved: 37 pages up since the start, none in the window, 0 s moving, and 16,770 pages "not moved as a view of theirs could not be kept off the CPU" in the window, 128 for each wave (106 to 313 in the whole run before). With `VICTORY_TITLE_VRAM_MB=3072` the title's second write-combined pool (710 MB) was left in RAM (the log: "write-combined title memory starts in RAM, the card's room for title memory is taken"; on the card in the run before), and 2,201 MB of title memory was on the card against 3,431 MB. The card was not short of room for moves by the residency's own count [inference: about 680 MB]. [inference: a write-combined pool's pages become candidates to go up without the checks other pools get (`tick`: `if !combined`), the card read 250 MB of that pool lately, so its pages are the 128 warmest of every wave, and each is refused in `move_batch`; they take the wave's whole budget and nothing else is planned. Which check refuses them was not read out.]
@@ -685,3 +685,24 @@ What the branch and `run.conf` hold: `docs/NEXT-SESSION.md`, `config/profile-20g
 - On the threads the commits are for: preparing 4.28 ms a frame (4.48 in the run of `perf`), copies 1.48 ms (1.72). The wait for the card as before (14.0 ms; 14.5).
 - The mover as on `perf`: in 132 s 4,790 pages up, 3,740 down when the CPU touched them, 11.0 s moving (4,430, 3,450 and 9.6 s); a touch of a moving page waited 20-42 ms at the longest in each window, the fingerprint's read took 17 ms and more in 4 of 26 windows. The 710 MB pool was on the card again.
 - Against the profile run at the same 9,354 draws: 33.2 ms here, 36.7 ms there. The profile's settings cost about 3.5 ms a frame on this code; they kept 5.6 GB of the card free where this run left 2.5 GB.
+
+### What came from upstream and from RDNA-proton-line
+
+The branches named in the runs above (`perf`, `perf-upstream`, `perf-rdna`) were merged into `main` on 2026-12-02 and deleted.
+
+From upstream `origin/main` (d044248), cherry-picked with `-x`:
+
+- Taken: build and setup fixes (PR 48, 78, 132); pipelines (PR 81, 98, 100, 114, 1b517fd); card memory (ce61ce3, PR 49, PR 110, 7df1fdd); rendering (dbd059f, b3cc597, b73c5c5, PR 56, 00fbdd8, PR 99, 1ccb580, 51ada78); pads (PR 50, PR 129); `VICTORY_WARM=0` (PR 101); switches off by default (0bab220, e6ac069, 914276d, fd19a20).
+- 39a15b3 (mesh records of (n, 0, 0) run as (n, 1, 1)): we had it as a switch, off. Now on by default under upstream's name, `VICTORY_MESH_ONE_DIM=0` for the old way; `VICTORY_MESH_ONE_DIMENSIONAL` is gone. It draws more (option G: about 1 ms a frame).
+- Ported by hand: frames count in RADV's memory tally (d08da1a; `radv_amdgpu_um_frame_track`), so the budget vkd3d-proton sees no longer shrinks by every page on the card [inference: host textures may take more of the card; watch the free MB of the residency line]. Pages only seen by the card go up only with `VICTORY_PAGES_SEEN=1` (from PR 93).
+- Skipped: the old mover's changes (518bc1b; the residency part of 2039e43; the rest of PR 93, neutral here by `local/pr93-review.md`), 8aec563 (maps every lazy page to the card at once), 2039e43 as a whole (31 conflict hunks, needs splitting), 1704446 (native pipeline variants), the FSR and interface plane work (e949bdb, 3f7cddd, PR 51, PR 60: to look at apart, it overlaps ours), the menu (PR 118, 42a9205), frame generation (b76f277, PR 128), pillarbox (PR 139), LOD switches (PR 133), the replay comparison (eb51227).
+- PR 48 changed how `env.sh` compares a dependency's tree with its patch; `deps/vkd3d/.git/um-patch` was written again for it (its tree had no changes of its own).
+
+From https://github.com/kroeeee-eeee/RDNA-proton-line (a fork of PRBC's RDNA2-proton-cherrypick on our merge base, tested on an RX 7900 XT), cherry-picked with `-x`, no Mesa change:
+
+- For the submitting and recording threads: 62227be (`card_dirty` takes only the copies touched since its last call; `VICTORY_CARD_DIRTY_SCAN=1` for the walk), 70e865b (our own SSE2 `memcmp` under Wine), 5db4d9d (`make_waiting` skips its locks when nothing was made), 4504aba (the heap's buffer ranges kept packed), 0d916d9 (the shadow refresh compares with AVX2), 175fc0e (the idle texture sweep wraps), be5b5da (lists the title submitted are translated first; `VICTORY_THIN_URGENT=0`), 49aacaa (DirectStorage: oldest batch first, one worker woken per read; `VICTORY_DSTORAGE_ORDER=fair`, `VICTORY_DSTORAGE_WAKE=all`).
+- Fixes: 1d9165e (one transition per resource in a barrier call), 0fedcc2 (records reclaim race), 08d877d (fence references), d6a92d1 (16 MiB helper stacks).
+- 5db4d9d's two tests sat inside a function there and never ran; they are in the test module now and pass.
+- Two switches of theirs, off unless set: `VICTORY_TITLE_VRAM_MB` (the `um.rs` part of 1fbd812) and `VICTORY_TEXTURE_KEEP=line` (f00684a). Their profile for a 20 GB card was run and dropped (above).
+- Not taken: `VICTORY_THIN_ORDER` (ca76822, vegetation at its farthest detail for a frame, about 1.5 ms), b97c80a (the early depth test wherever asked; changes the shader cache key), 17d812f (launches of no group not sent). The map of all 161 commits against the tree of that day (clean, 3-way, conflict): `local/research/rdna-proton-line-map.txt`.
+- Their figures that bear on ours: seen-only pages cost them about 3 fps on an RX 6700 XT; 3 GB of title room on the card measured as 4 GB there (ours is 8 GB).

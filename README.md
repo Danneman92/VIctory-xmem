@@ -62,7 +62,7 @@ results so far:
   (36.7 ms against 33.2 ms at the same draws). It kept 5.6 GB of the card free
   where our settings leave 2.5 GB. It is not used.
 
-`docs/NEXT-SESSION.md` says where the work stands and what is open.
+`.claude/session-summary.md` says where the work stands and what is open.
 `AGENTS.md` describes how changes are built, tested and measured.
 
 ## Run
