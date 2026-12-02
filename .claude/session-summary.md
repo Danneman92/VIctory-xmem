@@ -33,11 +33,11 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   3. Then: the move that does not wait for the queue for pages the card only reads, toward a copy in RAM plus a copy
      on the card; resolved records (size it first in the harness); the floor test for mesh draws as state-template
      executions. Dropped by the run: fewer full waits of our own.
-  3. From before: pages refused in `move_batch` take the wave's budget again at every wave; moving takes 11 to 17 s
+  4. From before: pages refused in `move_batch` take the wave's budget again at every wave; moving takes 11 to 17 s
      of the residency thread in two minutes; waits for the shared reservation (121 in two minutes at the last trace).
-  4. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the
+  5. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the
      measurement-only fields of the `picked_textures` frame line.
-  5. From other trees, undecided: `VICTORY_THIN_ORDER`, the early depth test (b97c80a), the launch guard (17d812f);
+  6. From other trees, undecided: `VICTORY_THIN_ORDER`, the early depth test (b97c80a), the launch guard (17d812f);
      upstream's FSR and interface plane work against ours (the `fsr-output` branch is still on the fork).
 - Gotchas: `descriptor::tests::views_die_with_their_resource` crashes the whole test run and is skipped (cause not
   known). `victory-hle` has five failing tests that predate this session (three in `gameinput`, one in `net`, one in
