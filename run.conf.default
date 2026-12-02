@@ -83,6 +83,10 @@ VICTORY_FSR_4K=
 # AMD frame generation on top of FSR 4.
 VICTORY_FIDELITYFX_FRAMEGEN=
 
+# With frame generation: without AMD's proxy swap chain, on VIctory's own
+# queue; the real frame is shown half a frame after the generated one.
+VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=
+
 # Separate 4K HUD plane, including with host FSR.
 # choices: 3840x2160
 VICTORY_UI_PLANE=
