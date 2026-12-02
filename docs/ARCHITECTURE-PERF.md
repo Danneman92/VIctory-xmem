@@ -1352,3 +1352,47 @@ What this leaves for the bursts [inference, not built]: they are the price of th
 between 80 and 87 % all the time, so copies go by the gigabyte while 1 GB of the room before the line is still
 free, and what comes back into view is made again. How much of what goes is made again is not counted in a normal
 run (`VICTORY_TEXTURE_LEDGER=1` classifies it).
+
+## 11. Upstream, second round (branch `upstream-1202`)
+
+Upstream `origin/main` went from d044248 to 32b136e: 30 commits besides merges. Each was tested alone against
+`main` (`git merge-tree`); the user chose the groups.
+
+- Taken, cherry-picked with `-x`:
+  - 4c6afc9: copies inside texture blocks go for room by what the textures hold, so after 4 s idle up to 86 % of
+    the budget and not after 2 s. Upstream counted 201,938 copies let go and 18.4 GB uploaded again in 500 s
+    before it. It is the churn of issue 2 (the bursts of late textures on the drive).
+  - 114a947: a texture without a write watch that a look found the same goes on to the later looks (12, 40, 120,
+    400 frames) and is not looked at every frame.
+  - cca86c9: phone-camera photos are copied back into title memory (they were saved black).
+  - e5a0032: the light of particles and dust indoors is bounded (`VICTORY_AMBIENT_ALPHA`, on at 1; 0 for the
+    title's own output).
+  - Build and setup: 1d516e2, e22bc5c, 690bd64, 57cbfec.
+  - Input: d17b044 (`VICTORY_ONE_PAD` on by default, as documented), c72bcdd (the mouse capture locks again on a
+    click).
+  - 25b1a09: `VICTORY_SKIP_INTRO=1` skips the intro movie only.
+  - `run.conf.default` does not exist here (`run.conf.example` does); its hunks were left out.
+- Chosen and not taken: 1ddfa86 (no `unshare -rnm` under Proton, for a pad's group access). This PC runs under
+  Proton, so it would start the game outside its user, network and mount namespaces from now on; the pad works
+  here as it is. Left for the user to decide with that said.
+- Skipped: 9d72949 (`VICTORY_LATE_FENCE`: for queue waits on fences, of which this title makes none, section 10),
+  89e407f (run.sh for 16 GiB hosts), 8e8d4b6 and ff57de2 (they tune `pull.rs`, upstream's copies for CPU reads of
+  the card, which is not here: a page with a copy is read in RAM), the menu, the RAGE 9 switches and frame
+  generation (857f21f, 95966c7, 2a63573, 5dbbc7d, 42e1946, d39f660, ed52726, 35573d7, 066b5e1: they build on what
+  was skipped in the first round), README-only commits (dc9eca8, 281cc26, 4f1078e, 94c6f70, 32b136e).
+
+Checked: all builds; `victory-gpu` 314 passed and the 11 known failed (three new tests), `victory-hle` 157 passed
+and 5 failed (three in `gameinput`, `net`, `xgamesave`: the known count), the card test passed.
+
+What the run should show, beside `play-20261202-215841` (which had the wait for a stream in it, since taken out)
+and `play-20261202-211919`, walk / drive:
+
+| Figure | Those runs | Expected |
+|---|---|---|
+| host copies let go for room or age, go mark to end | 8,644 MB, 95,076 copies (`-215841`) | clearly less [inference: by upstream's account most went at 2 s where 4 s was meant] |
+| `written_to_shown` from the go mark; intervals over 50 ms | 37.5 ms; 122, 66, 235 | fewer and lower intervals |
+| `texture_mb` a frame | 4.0 / 9.5 to 10.7 | the drive lower |
+| `looks_same` a frame | 161 to 186 / 333 to 338 | lower if the looked-at textures have no watch; not known for memory with a page copy |
+| pass time a frame | 4.7 to 5.5 / 11.1 to 11.6 ms | not above |
+| frame time at 9,000 draws | 30.2 to 31.4 / 34.8 to 34.9 ms | not above |
+| seen | | smoke and dust indoors no longer pale; nothing else changed |

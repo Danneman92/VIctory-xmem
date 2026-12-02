@@ -49,6 +49,9 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
      textures at their line again within the drive); do not repeat it.
   3c. What might be worth a look is in `docs/PLAN.md` ("Might be worth a look") and in issues 2 to 9 of the fork
      (label `investigate`), each with a brief for a person and the details for an agent. Nothing is in progress.
+  3d. Upstream's second round (d044248 to 32b136e) is picked onto the branch `upstream-1202` and checked offline;
+     its measured run is not done (section 11 of the record). 1ddfa86 (no `unshare` under Proton) is left for the
+     user to decide.
   4. From before: pages refused in `move_batch` take the wave's budget again at every wave; moving takes 11 to 17 s
      of the residency thread in two minutes; waits for the shared reservation (121 in two minutes at the last trace).
   5. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the
