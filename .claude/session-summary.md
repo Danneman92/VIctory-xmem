@@ -9,8 +9,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
-- 2026-12-02, later: research and the counters it asked for, on the branch `pin-and-counters` off `main` (not
-  pushed, not on `main`). `main` is as before: 30.4 fps, 33.2 ms a frame at 9,354 draws (`play-20261202-150300`).
+- 2026-12-02, later: research, counters and the texture passes on a thread of their own, on the branch
+  `pin-and-counters` off `main` (not pushed, not on `main`). `main` is as before: 30.4 fps, 33.2 ms a frame at 9,354
+  draws (`play-20261202-150300`). The branch: 30.2 fps, 33.8 ms at 9,539 draws, title textures 74 ms late on average
+  where they were 1.6 s (`play-20261202-191006`); the walk's frame time the same, the drive's 2.5 ms more.
 - Two research reports, read from source and the record, citations not checked line by line:
   `docs/RESEARCH-VICTORY-PERF.md` and `docs/RESEARCH-UNIFIED-MEMORY-STACK.md`. Both find the card the limit (busy
   98 %, a serial chain of about 12,000 small pieces a frame) and no single large gain for the mean frame; the memory
@@ -24,11 +26,9 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. The measured run of the texture passes on a thread of their own (`crates/victory-gpu/src/texture/pass.rs`,
-     design in `docs/DESIGN-TEXTURE-PASS.md`, what the run should show in section 10 of the record). Built and
-     tested offline; no test runs the thread, so its first use is the run. It replaced the texture cache on the
-     card, which the record does not carry (a shader could take 1.5 ms of the pass's 5.0). Nothing better: take it
-     out and keep `docs/tried/texture-pass-thread.patch`.
+  1. The drive costs 2.5 ms a frame more since the texture passes have their thread (bdde1c2): 14 MB of textures go up
+     a frame against 5.7, preparing a submission takes 2.9 ms more. What that is, is not measured: a diagnostics run
+     splits the preparing (`SPLIT` in `host.rs`). Whether the branch goes to `main` is the user's to say.
   2. A short run with `VICTORY_PAGE_AUDIT=1` (27a9c8f closed the audit's gap): the pages still found changed are the
      card's, and the line names them. The writers through the window are DirectStorage's (read in source).
   3. Then: the move that does not wait for the queue for pages the card only reads, toward a copy in RAM plus a copy

@@ -24,6 +24,7 @@ The figures and the reasoning are in `docs/ARCHITECTURE-PERF.md` (section 10), `
 | Counters: first touches by read or write, the audit of card writes, scopes of our own passes | built, one run (`play-20261202-170019`) | `docs/ARCHITECTURE-PERF.md` section 10 |
 | Who writes pages on the card through the window | read in source: DirectStorage, and one fill of zeros | the same section |
 | The audit's gap (writes it was not told of) | closed in code, not yet run | `um::window_written` |
+| The passes over textures picked by index on a thread of their own (in place of the texture cache on the card, which the record does not carry) | built, one run (`play-20261202-191006`): textures 74 ms late where they were 1.6 s; the walk's frame time the same, the drive's 2.5 ms more | `docs/DESIGN-TEXTURE-PASS.md`, `crates/victory-gpu/src/texture/pass.rs` |
 
 What the run showed:
 
@@ -38,7 +39,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The passes over textures picked by index, off the threads that record the frame (in place of the texture cache on the card: the record gives the byte work a shader could take as 1.5 ms of the 5.0, see `docs/ARCHITECTURE-PERF.md` section 10) | 5.0 ms a frame of texture passes, 88 % of them cut for time; textures 1.48 s late | gives back the lateness the 5 ms allowance caused | built (`docs/DESIGN-TEXTURE-PASS.md`); waits for its measured run |
+| 1 | What the submitting thread's 2.9 ms more of preparing on the drive are, now that textures go up as they are written (14 MB a frame against 5.7) | 2.5 ms a frame while driving | none | a diagnostics run splits the preparing; then decide |
 | 2 | A short run with `VICTORY_PAGE_AUDIT=1` | whether the card writes any page that bounces | none | waits for a run |
 | 3 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | after 2 |
 | 4 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |

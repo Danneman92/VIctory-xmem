@@ -807,3 +807,27 @@ What the run should show, beside `play-20261202-150300` (33.2 ms a frame at 9,35
 - Frame time at its draws not above the run before; the host's wait for the card not below 14 ms a frame (a recording thread no longer does the pass) [inference].
 - `longest_lock_wait_ms` not above the run before: the pass and the recording threads take the same locks.
 - Seen: textures arrive and sharpen sooner; no new flicker.
+
+The run (`play-20261202-191006`, go at 18:13:00 UTC, the release binary of bdde1c2, the settings of the run before; 136 s, 27 windows): 30.2 fps, 33.8 ms a frame at 9,539 draws; the card busy 97.8 %, the host waiting for it 13.8 ms a frame. Beside `play-20261202-150300`:
+
+| | Before | This run |
+|---|---|---|
+| `written_to_shown`, the session's mean | 1,613 ms | 74 ms |
+| the same, half / nine tenths / 99 in 100 under | 66 ms / 8 s / 16 s | 16 ms / 66 ms / 2 s |
+| Frame at 8,000 / 9,000 / 10,000 draws, the whole run | 31.7 / 32.8 / 33.9 ms | 33.4 / 34.0 / 34.7 ms |
+| the same, the walk (first half) | 29.9 / 31.3 / 32.6 ms | 29.7 / 31.1 / 32.4 ms |
+| the same, the drive (second half) | 33.2 / 34.2 / 35.3 ms | 35.9 / 36.7 / 37.6 ms |
+| Texture bytes brought up a frame, walk / drive | 4.4 / 5.7 MB | 5.1 / 14.0 MB |
+| Preparing submissions a frame, walk / drive | 4.2 / 4.3 ms | 5.1 / 7.2 ms |
+| The host's wait for the card a frame, walk / drive | 14.9 / 13.2 ms | 15.4 / 12.3 ms |
+| The pass, a frame (now the thread's time), walk / drive | 4.8 / 5.3 ms | 6.2 / 13.6 ms |
+| Looks that found the texture as it was, a frame, walk / drive | 65 / 17 | 191 / 383 |
+| Longest lock waits of a window (mean of the four locks) | 4.0 / 7.5 / 2.1 / 10.2 ms | 4.3 / 5.5 / 1.7 / 7.5 ms |
+| Longest touch wait of a window, mean | 34.2 ms | 34.5 ms |
+
+- Textures: as expected, and more. The mean from a write to the screen fell from 1.6 s to 74 ms, and the tenth that took over 8 s is gone. The user, before the figures: "the best the game has felt".
+- Frame time on the walk: the same (31.1 against 31.3 ms at 9,000 draws).
+- Frame time on the drive: 2.5 ms a frame more at the same draws. The expectation "not above the run before" was wrong there. The drive streams: 2.5 times the texture bytes now go up a frame (they waited before), preparing a submission takes 2.9 ms more and the host waits 0.9 ms less for the card, so in those seconds the submitting thread holds the frame. What in the preparing grew is not in the figures: the detile and hash are 0.16 ms a frame (`texture_ms`), as before [inference: the uploads' other steps, or locks shared with the thread, which runs 13.6 ms of every frame there].
+- Lock waits: not above the run before.
+- The thread's passes are cut for their 4 ms 1.3 times a frame and followed at once; no pass was left out.
+- Kept: textures on time for 2.5 ms a frame while driving. Open: what the 2.9 ms of preparing on the drive are (the diagnostics build splits the preparing).
