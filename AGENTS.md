@@ -2,6 +2,8 @@
 
 Fork of lobomfz/VIctory-xmem (remote `origin`; ours is `fork`). The work is frame rate on one machine (RX 7900 XT 20 GB, 2560x1440): stable fps, more fps, less hitching.
 
+`main` (`fork/main`) is this fork's own line, built for RDNA 3; upstream's `origin/main` is built for RDNA 4. The two differ by design: upstream's changes come in by cherry-pick ("Other people's changes"), and `main` is never merged with `origin/main`. Work goes on a branch off `main`, and `main` moves on to it (fast-forward) when a measured run has confirmed it and the user says so.
+
 ## Start here
 
 - `docs/NEXT-SESSION.md`: where the work stands and what is open, in order. Read it first, update it last.
@@ -76,10 +78,10 @@ The trace needs the user's sudo: `sudo ./local/perf/wine-trace.sh --check`, then
 
 Upstream (`origin/main`) and other forks are taken by choice:
 
-1. List what is new and test each item alone against `perf`: `git merge-tree --write-tree --merge-base=<commit>^1 perf <commit>`.
+1. List what is new and test each item alone against `main`: `git merge-tree --write-tree --merge-base=<commit>^1 main <commit>`.
 2. Decide with the user what to take, in groups, with a recommendation for each.
-3. Cherry-pick with `-x` onto a branch off `perf`. Port by hand what touches code this fork rewrote (the page mover: frame swap, `docs/DESIGN-UM-PAGE-MOVES.md`).
-4. Build, test, one measured run. `perf` moves on to the branch (fast-forward) when the user says so.
+3. Cherry-pick with `-x` onto a branch off `main`. Port by hand what touches code this fork rewrote (the page mover: frame swap, `docs/DESIGN-UM-PAGE-MOVES.md`).
+4. Build, test, one measured run.
 5. Write what was taken, what was skipped and why into `docs/NEXT-SESSION.md`.
 
 ## This machine's settings
