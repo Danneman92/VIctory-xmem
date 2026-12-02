@@ -105,6 +105,7 @@ fn build() -> [u8; 32] {
             "VICTORY_VIEW_IDENTITY",
             "VICTORY_QUAD_GUARD",
             "VICTORY_GLASS_DITHER_OFF",
+            "VICTORY_GLASS_DIRT_OPACITY",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');

@@ -7902,6 +7902,13 @@ impl<'a> Lower<'a> {
         {
             self.pin_const(inst, b, i, 0);
         }
+        if r.is_ok()
+            && self.s.pixel
+            && inst.machine.offset as u32 == super::glass_dirt::AT
+            && let Some(bits) = super::glass_dirt::current()
+        {
+            self.pin_const(inst, b, i, bits);
+        }
         match r {
             Ok(()) => Ok(()),
             Err(why)
