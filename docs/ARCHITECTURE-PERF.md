@@ -930,3 +930,30 @@ The audit, with every write through a window told (27a9c8f):
 - First touches of pages on the card, go to end: pool 7 2 reads and 802 writes, pool 15 1,651 reads and 612 writes: as in the first run.
 - CPU reads of the card: 27 MB/s plain, 400 to 422 MB/s streamed.
 - So the 8 changed pages of the first run were writes of ours it was not told of, and the card writes none of the pages that bounce, as far as one run shows. The condition for a copy in RAM and a copy on the card holds; the copy on the card has to be told of DirectStorage's writes.
+
+### Built: a copy on the card beside a page's own memory (branch `um-replica`)
+
+Design: `docs/DESIGN-UM-COPIES.md`. A page that goes to the card keeps its frame in RAM, where the CPU's views and the
+pool window stay, and gets a second frame on the card that the GPU addresses show. Coming down points the GPU
+addresses back and copies nothing. The copy is taken away before anyone writes the page: at the CPU's first touch, at
+a write of ours through the pool window, and before a submission that may write the range on the card. Pages the card
+wrote in the last 30 to 60 s, and pools that start on the card, move whole as before. `VICTORY_PAGE_COPIES=0` moves
+all pages whole. Driver: `VK_MEMORY_ALIAS_REPLICA_BIT_RADV` in `patches/mesa.patch` (winsys only: the pipeline cache
+key stayed `c2eb9287206050cc`, `warm` made nothing).
+
+Checked offline: all builds; `victory-gpu` 310 passed, 11 failed, `victory-hle` 156 passed, 5 failed, the known sets;
+both card tests pass. The new card test (`um::tests::pages_get_a_copy_on_the_card_and_lose_it`): 256 pages given a
+copy in 3.1 ms, the pool window read during the copies at RAM speed (16 MiB in 6.0 ms), the card reads the copy and
+not a write nobody declared, and the page's own frame once the copy is gone. The residency's part has no offline
+test.
+
+What the run should show, beside `play-20261202-194149` (`main`, 29.6 fps, 34.1 ms at 9,742 draws):
+
+| Figure | `main` | Expected |
+|---|---|---|
+| `longest_touch_wait_ms`, mean of the 5 s windows | 27 to 35 | under 5 [inference]: only pages that move whole still wait |
+| pages down at a CPU touch in two minutes | about 3,600, each copied down | about as many, none copied: most of the pages moved up are counted as given a copy |
+| seconds moving in two minutes | 11 to 24 | about half [inference]: the copies up remain |
+| frame time at 9,000 draws, walk / drive | 31.5 / 35.5 ms | not above |
+| title textures late | 71 ms | the same |
+| seen | | nothing stale: no wrong culling, no old geometry or buffers |

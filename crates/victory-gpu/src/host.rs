@@ -4384,6 +4384,9 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         let sending = crate::timeline::ticks();
         let mut texture_back_ranges = placed_sent(this_submission, runs);
+        // Before the lists go: pages they write on the card must have no
+        // copy there that the write would land in.
+        crate::um::residency::card_writes(&texture_back_ranges);
         if late {
             *submitted += 1;
             #[cfg(feature = "diagnostics")]

@@ -40,6 +40,9 @@ const HELD_BACK: usize = 10;
 const FREE_MB: usize = 11;
 const UP_SEEN: usize = 12;
 const KEPT_ON: usize = 13;
+const COPIES: usize = 14;
+const DOWN_WRITTEN: usize = 15;
+const DOWN_CARD: usize = 16;
 
 struct Paged {
     window: usize,
@@ -63,6 +66,9 @@ struct Paged {
     sums: Box<[AtomicU64]>,
     /// The audit's findings ([`SAME_REACHED`] and on).
     audits: [AtomicU64; 5],
+    /// Per page: 1 while it has, or is being given, a copy on the card
+    /// beside its own frame ([`copy_up`], [`collapse`]).
+    rep: Box<[AtomicU8]>,
 }
 
 impl Paged {
@@ -86,7 +92,120 @@ impl Paged {
 static POOLS: RwLock<Vec<Option<Arc<Paged>>>> = RwLock::new(Vec::new());
 static HEAT: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
 static FORWARD: [AtomicU32; PAGES] = [const { AtomicU32::new(0) }; PAGES];
-static COUNTS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
+static COUNTS: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
+
+/// Title pages that show a pool page with a copy on the card ([`Paged::rep`]).
+static COPIED: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
+
+/// Title pages the card may have written lately ([`card_writes`]): those of
+/// the round now and of the round before ([`WRITTEN_NOW`], changed every
+/// [`WRITTEN_TICKS`]). Such a page gets no copy on the card: the card's write
+/// would land in the copy and never reach the page's own frame.
+static WRITTEN: [[AtomicU64; PAGES / 64]; 2] =
+    [const { [const { AtomicU64::new(0) }; PAGES / 64] }; 2];
+static WRITTEN_NOW: AtomicUsize = AtomicUsize::new(0);
+
+/// Ticks of a round of [`WRITTEN`]: 30 s.
+const WRITTEN_TICKS: u64 = 150;
+
+/// Whether a page that goes to the card gets a copy there and keeps its own
+/// frame in memory, where the CPU and the pool window stay (on unless
+/// `VICTORY_PAGE_COPIES=0`). The page moved whole before: its bytes were
+/// copied up and, at the CPU's next touch, down again, and a thread that
+/// touched it meanwhile waited for the card's queue, 20 to 42 ms at the
+/// longest in every 5 s (run `play-20261202-150300`). With a copy the CPU
+/// never waits: whoever is about to write the page takes the copy away
+/// first, which copies nothing ([`collapse`]). Off with the audit, which
+/// compares what a page holds on the card with what it went up with.
+fn copies() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !audit() && std::env::var_os("VICTORY_PAGE_COPIES").is_none_or(|v| v != "0")
+    })
+}
+
+fn bit(bits: &[AtomicU64; PAGES / 64], page: usize, set: bool) {
+    let Some(word) = bits.get(page / 64) else {
+        return;
+    };
+    if set {
+        word.fetch_or(1 << (page % 64), Ordering::Relaxed);
+    } else {
+        word.fetch_and(!(1 << (page % 64)), Ordering::Relaxed);
+    }
+}
+
+/// Whether the card may have written page `index` lately, by any address
+/// that shows it.
+fn card_written(paged: &Paged, index: usize) -> bool {
+    paged.views_of(index).any(|view| {
+        let page = view >> 16;
+        WRITTEN
+            .iter()
+            .any(|round| round[page / 64].load(Ordering::Relaxed) & 1 << (page % 64) != 0)
+    })
+}
+
+/// Takes the copy on the card from page `index`, if it has one or is being
+/// given one: the card reads the page's own frame from its next submission
+/// on. Nothing is copied or waited for. Counted as `why`.
+fn collapse(paged: &Paged, index: usize, why: usize) -> bool {
+    if paged
+        .rep
+        .get(index)
+        .is_none_or(|rep| rep.swap(0, Ordering::AcqRel) == 0)
+    {
+        return false;
+    }
+    if let Some(um) = get() {
+        um.collapse_runs(&[[
+            paged.window as u64,
+            (index * K64) as u64,
+            paged.page_bytes(index),
+        ]]);
+    }
+    for view in paged.views_of(index) {
+        bit(&COPIED, view >> 16, false);
+    }
+    placed(paged, index, false);
+    count(why, 1);
+    true
+}
+
+/// The card is about to write the title memory of `ranges` (start, end), in
+/// place: called before the submission that does is sent. Pages there that
+/// have a copy on the card lose it, so the write lands in their own frames,
+/// and get none for a while ([`WRITTEN`]).
+pub(crate) fn card_writes(ranges: &[(usize, usize)]) {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    let now = &WRITTEN[WRITTEN_NOW.load(Ordering::Relaxed) & 1];
+    for &(start, end) in ranges {
+        if start >= end || start >= SPACE.1 {
+            continue;
+        }
+        let (first, last) = (start >> 16, (end.min(SPACE.1) - 1) >> 16);
+        for word in first / 64..=last / 64 {
+            let low = if word == first / 64 { first % 64 } else { 0 };
+            let high = if word == last / 64 { last % 64 } else { 63 };
+            let mask = (u64::MAX << low) & (u64::MAX >> (63 - high));
+            if now[word].load(Ordering::Relaxed) & mask != mask {
+                now[word].fetch_or(mask, Ordering::Relaxed);
+            }
+            let mut copied = COPIED[word].load(Ordering::Relaxed) & mask;
+            while copied != 0 {
+                let page = word * 64 + copied.trailing_zeros() as usize;
+                copied &= copied - 1;
+                if let Some((id, index)) = forward(page)
+                    && let Some(paged) = pool(id).filter(|p| index < p.pages())
+                {
+                    collapse(&paged, index, DOWN_CARD);
+                }
+            }
+        }
+    }
+}
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SAMPLING: AtomicBool = AtomicBool::new(false);
 static SEEN: [AtomicU64; 1 << 13] = [const { AtomicU64::new(0) }; 1 << 13];
@@ -199,39 +318,48 @@ fn compare(paged: &Paged, index: usize, reached: bool) {
 }
 
 /// The CPU is about to get the view at `at` (`lazy::materialize`, which
-/// keeps a move of the page from beginning meanwhile).
+/// keeps a move of the page from beginning meanwhile): a page with a copy
+/// on the card loses it before the CPU can write.
 pub(super) fn reaching(at: usize) {
-    if !audit() {
-        return;
-    }
     let Some((id, index)) = forward(at >> 16) else {
         return;
     };
-    if let Some(paged) = pool(id).filter(|p| index < p.pages())
-        && paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0
-    {
+    let Some(paged) = pool(id).filter(|p| index < p.pages()) else {
+        return;
+    };
+    if collapse(&paged, index, DOWN_TOUCHED) {
+        strike(&paged, index);
+    } else if audit() && paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0 {
         compare(&paged, index, true);
     }
 }
 
 /// A write of ours through the pool window at `[window, window + len)`,
-/// its pages held ([`hold_window`]): those on the card leave the audit.
+/// its pages held ([`hold_window`]): those with a copy on the card lose it
+/// (the write lands in the page's own frame), and those on the card leave
+/// the audit.
 pub fn window_written(window: usize, len: usize) {
-    if !audit() {
+    if !ACTIVE.load(Ordering::Relaxed) {
         return;
     }
-    let pools = POOLS.read().unwrap_or_else(|e| e.into_inner());
-    let Some(paged) = pools
+    let found = POOLS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .flatten()
         .find(|p| (p.window..p.window + p.bytes as usize).contains(&window))
-    else {
+        .cloned();
+    let Some(paged) = found else {
         return;
     };
     let first = (window - paged.window) / K64;
-    let end = (window + len.max(1) - paged.window).div_ceil(K64);
-    for (index, cell) in paged.sums.iter().enumerate().take(end).skip(first) {
-        if paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0
+    let end = (window + len.max(1) - paged.window)
+        .div_ceil(K64)
+        .min(paged.pages());
+    for index in first..end {
+        collapse(&paged, index, DOWN_WRITTEN);
+        if let Some(cell) = paged.sums.get(index)
+            && paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0
             && cell.swap(0, Ordering::AcqRel) != 0
         {
             paged.audits[OURS].fetch_add(1, Ordering::Relaxed);
@@ -416,6 +544,7 @@ pub(super) fn opened(id: usize, window: usize, bytes: u64, card: bool, combined:
             Box::default()
         },
         audits: Default::default(),
+        rep: (0..pages).map(|_| AtomicU8::new(0)).collect(),
     });
     let mut pools = POOLS.write().unwrap_or_else(|e| e.into_inner());
     if pools.len() <= id {
@@ -479,6 +608,9 @@ pub(super) fn shown(id: usize, offset: u64, len: usize, at: usize) {
         if paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0 {
             mark_vram(page << 16, K64, true);
         }
+        if paged.rep[index].load(Ordering::Acquire) != 0 {
+            bit(&COPIED, page, true);
+        }
     }
 }
 
@@ -492,6 +624,7 @@ pub(super) fn hidden(id: usize, offset: u64, len: usize, at: usize) {
         }
         let word = ((id as u32 + 1) << 24) | index as u32;
         let _ = FORWARD[page].compare_exchange(word, 0, Ordering::AcqRel, Ordering::Acquire);
+        bit(&COPIED, page, false);
         let Some(paged) = paged.as_ref().filter(|p| index < p.pages()) else {
             continue;
         };
@@ -585,12 +718,12 @@ fn settle() {
 pub(crate) static SETTLE_LONGEST_US: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-/// Moves `pages` (pool and page, in the order given) to the card or off it
-/// in one call of the driver: one copy submit for them all.
-fn place(um: &Um, pages: &[(&Paged, usize)], card: bool) -> bool {
+/// The runs of `pages` (pool and page, in the order given) for the driver:
+/// a pool's window, the offset in it, the length.
+fn runs_of<'a>(pages: impl Iterator<Item = (&'a Paged, usize)>) -> Vec<[u64; 3]> {
     let mut runs: Vec<[u64; 3]> = Vec::new();
     let mut next: Option<(*const Paged, usize)> = None;
-    for &(paged, index) in pages {
+    for (paged, index) in pages {
         let bytes = paged.page_bytes(index);
         match runs.last_mut() {
             Some(run) if next == Some((std::ptr::from_ref(paged), index)) => run[2] += bytes,
@@ -598,6 +731,13 @@ fn place(um: &Um, pages: &[(&Paged, usize)], card: bool) -> bool {
         }
         next = Some((std::ptr::from_ref(paged), index + 1));
     }
+    runs
+}
+
+/// Moves `pages` (pool and page, in the order given) to the card or off it
+/// in one call of the driver: one copy submit for them all.
+fn place(um: &Um, pages: &[(&Paged, usize)], card: bool) -> bool {
+    let runs = runs_of(pages.iter().copied());
     let started = Instant::now();
     let moved = um.place_runs(&runs, card, true);
     let took = started.elapsed().as_micros() as u64;
@@ -722,6 +862,15 @@ fn tick(ticks: u64) {
         .enumerate()
         .filter_map(|(id, p)| Some((id, p.clone()?)))
         .collect();
+    if ticks.is_multiple_of(WRITTEN_TICKS) {
+        let next = 1 - (WRITTEN_NOW.load(Ordering::Relaxed) & 1);
+        for word in &WRITTEN[next] {
+            if word.load(Ordering::Relaxed) != 0 {
+                word.store(0, Ordering::Relaxed);
+            }
+        }
+        WRITTEN_NOW.store(next, Ordering::Relaxed);
+    }
     SAMPLING.store(ticks.is_multiple_of(2), Ordering::Relaxed);
     if ticks.is_multiple_of(2) {
         ROUND.fetch_add(0x632b_e59b_d9b4_e019, Ordering::Relaxed);
@@ -985,34 +1134,55 @@ fn drain() {
 /// marked moving (`lazy::moving_begin`); a first touch of it waits for the
 /// batch, alone. A page with a view that cannot be kept off (write-watched,
 /// or more views than `VIEWS`) stays where it is.
+///
+/// With [`copies`], a page the card does not write goes up as a copy and
+/// keeps its own frame ([`copy_up`]), and a page that has a copy comes down
+/// by losing it ([`collapse`]): neither is marked moving, and no touch of
+/// either waits.
 fn move_batch(
     um: &Um,
     pools: &[(usize, Arc<Paged>)],
     items: &[(usize, usize, usize, bool, usize)],
 ) {
     let by_id = |id: usize| pools.iter().find(|(i, _)| *i == id).map(|(_, p)| p);
-    let mut ready: Vec<(usize, usize, bool, usize)> = Vec::new();
+    let mut whole: Vec<(usize, usize, bool, usize)> = Vec::new();
+    let mut up: Vec<(&Paged, usize, usize)> = Vec::new();
     for &(id, first, n, card, what) in items {
         let Some(paged) = by_id(id) else {
             continue;
         };
         for index in first..first + n {
-            let views: Vec<usize> = paged
-                .views_of(index)
-                .filter(|&view| lazy::state(view) == lazy::Kind::Real)
-                .collect();
-            if paged.flags[index].load(Ordering::Acquire) & CROWDED != 0
-                || !views.iter().all(|&view| crate::watch::retire(view))
-            {
-                count(KEPT_ON, 1);
+            if !card && collapse(paged, index, what) {
                 continue;
             }
-            if !views.is_empty() && !card {
-                paged.flags[index].fetch_or(RETIRED, Ordering::AcqRel);
-                paged.quiet[index].store(PROBATION, Ordering::Relaxed);
+            if card && copies() && !card_written(paged, index) {
+                up.push((&**paged, index, what));
+            } else {
+                whole.push((id, index, card, what));
             }
-            ready.push((id, index, card, what));
         }
+    }
+    let copied = copy_up(um, &up);
+    let mut ready: Vec<(usize, usize, bool, usize)> = Vec::new();
+    for (id, index, card, what) in whole {
+        let Some(paged) = by_id(id) else {
+            continue;
+        };
+        let views: Vec<usize> = paged
+            .views_of(index)
+            .filter(|&view| lazy::state(view) == lazy::Kind::Real)
+            .collect();
+        if paged.flags[index].load(Ordering::Acquire) & CROWDED != 0
+            || !views.iter().all(|&view| crate::watch::retire(view))
+        {
+            count(KEPT_ON, 1);
+            continue;
+        }
+        if !views.is_empty() && !card {
+            paged.flags[index].fetch_or(RETIRED, Ordering::AcqRel);
+            paged.quiet[index].store(PROBATION, Ordering::Relaxed);
+        }
+        ready.push((id, index, card, what));
     }
     let mut marked: Vec<usize> = Vec::new();
     let mut claimed: Vec<(usize, usize)> = Vec::new();
@@ -1057,7 +1227,7 @@ fn move_batch(
             }
         }
     }
-    let mut placing = false;
+    let mut placing = copied;
     for card in [false, true] {
         // `map` holds this while it makes a view: none is made of these
         // pages between the check that all their views are marked and their
@@ -1126,6 +1296,78 @@ fn move_batch(
     for view in marked {
         lazy::moving_end(view);
     }
+}
+
+/// Gives `pages` (pool, page, what the move is counted as) a copy on the
+/// card in one call of the driver, the copies in one submit: whether any
+/// was asked for (the caller then settles). The CPU is kept off the page as
+/// for any move up, so that its first touch is seen: that touch takes the
+/// copy away ([`reaching`]) and waits for nothing. A page a writer of the
+/// pool window holds gets none now.
+fn copy_up(um: &Um, pages: &[(&Paged, usize, usize)]) -> bool {
+    let mut ready: Vec<(&Paged, usize, usize)> = Vec::new();
+    for &(paged, index, what) in pages {
+        let views: Vec<usize> = paged
+            .views_of(index)
+            .filter(|&view| lazy::state(view) == lazy::Kind::Real)
+            .collect();
+        if paged.flags[index].load(Ordering::Acquire) & CROWDED != 0
+            || !views.iter().all(|&view| crate::watch::retire(view))
+        {
+            count(KEPT_ON, 1);
+            continue;
+        }
+        // Marked before the look at the holds: a writer that takes its hold
+        // after the look finds the mark and takes the copy away
+        // (`window_written`), whenever the driver makes it.
+        paged.rep[index].store(1, Ordering::Release);
+        if paged.holds[index].load(Ordering::Acquire) != 0 {
+            paged.rep[index].store(0, Ordering::Release);
+            count(KEPT_ON, 1);
+            continue;
+        }
+        ready.push((paged, index, what));
+    }
+    if ready.is_empty() {
+        return false;
+    }
+    // (As for a move: no view of these pages is made between here and the
+    // look at their views below.)
+    let maps = um.state();
+    let runs = runs_of(ready.iter().map(|&(paged, index, _)| (paged, index)));
+    let started = Instant::now();
+    let made = um.replicate_runs(&runs);
+    let took = started.elapsed().as_micros() as u64;
+    count(MOVE_MICROS, took);
+    PLACE_LONGEST_US.fetch_max(took, Ordering::Relaxed);
+    if !made {
+        count(NOT_PLACED, ready.len() as u64);
+    }
+    for (paged, index, what) in ready {
+        paged.flags[index].fetch_and(!RETIRED, Ordering::AcqRel);
+        // Reached or written meanwhile, or refused: the copy, if the driver
+        // made it after that, goes again.
+        if !made
+            || paged.rep[index].load(Ordering::Acquire) == 0
+            || touched_by_processor(paged, index)
+        {
+            paged.rep[index].store(0, Ordering::Release);
+            um.collapse_runs(&[[
+                paged.window as u64,
+                (index * K64) as u64,
+                paged.page_bytes(index),
+            ]]);
+            continue;
+        }
+        placed(paged, index, true);
+        for view in paged.views_of(index) {
+            bit(&COPIED, view >> 16, true);
+        }
+        count(what, 1);
+        count(COPIES, 1);
+    }
+    drop(maps);
+    true
 }
 
 fn touched_by_processor(paged: &Paged, index: usize) -> bool {
@@ -1281,7 +1523,7 @@ pub(super) fn line() -> Option<String> {
         }
     }
     Some(format!(
-        "page residency: {} MB of {} MB of paged title memory on the card, card room for the title {} MB, {} MB of the card free; since the start {} pages moved up ({} of them seen by the card, never touched by the CPU), {} down cold, {} down for room, {} down when the processor touched them, {} taken from the processor to watch, {} touched while watched or up, {} not moved by the driver, {} not moved as a view of theirs could not be kept off the CPU, {:.1} s moving; {} pages wait for room; pools (MB on the card/read by the card lately/touched by the processor/all):{text}",
+        "page residency: {} MB of {} MB of paged title memory on the card, card room for the title {} MB, {} MB of the card free; since the start {} pages moved up ({} of them seen by the card, never touched by the CPU), {} down cold, {} down for room, {} down when the processor touched them, {} taken from the processor to watch, {} touched while watched or up, {} not moved by the driver, {} not moved as a view of theirs could not be kept off the CPU, {:.1} s moving; {} pages wait for room; {} of the pages moved up got a copy on the card and kept their own frame, {} such copies taken away for a write of ours through the pool window and {} as the card was about to write the page; pools (MB on the card/read by the card lately/touched by the processor/all):{text}",
         card * K64 >> 20,
         pages * K64 >> 20,
         get().and_then(|um| um.vram).map_or(0, |v| v.1 >> 20),
@@ -1297,5 +1539,8 @@ pub(super) fn line() -> Option<String> {
         n[KEPT_ON],
         n[MOVE_MICROS] as f64 / 1e6,
         n[HELD_BACK],
+        n[COPIES],
+        n[DOWN_WRITTEN],
+        n[DOWN_CARD],
     ))
 }

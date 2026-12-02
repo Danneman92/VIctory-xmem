@@ -44,6 +44,7 @@ const PAGED: u32 = 0x0800_0000;
 const PLACE: u32 = 0x0400_0000;
 const ON_CARD: u32 = 0x0200_0000;
 const USAGE: u32 = 0x0100_0000;
+const REPLICA: u32 = 0x0080_0000;
 const STRIDE: usize = 2 << 30;
 const CHUNK: usize = 0xf000_0000;
 
@@ -776,16 +777,15 @@ impl Um {
         unsafe { (self.unmap2)(self.device, &info) };
     }
 
-    /// Moves the pages of `runs` (a pool's window, the offset in it, the
-    /// length) to the card or off it, their copies in one submit of the
-    /// driver; no run ends the moves placed so far ([`Um::settle`]).
-    fn place_runs(&self, runs: &[[u64; 3]], card: bool, later: bool) -> bool {
+    /// A place call of the driver for `runs` (a pool's window, the offset
+    /// in it, the length), with what `protection` adds to it.
+    fn placing(&self, runs: &[[u64; 3]], protection: u32) -> bool {
         let alias = AliasInfo {
             kind: MEMORY_ALIAS_INFO_RADV,
             next: std::ptr::null(),
             address: runs.as_ptr().cast_mut().cast(),
             size: runs.len() as u64,
-            protection: PLACE | if card { ON_CARD } else { 0 } | if later { HIDDEN } else { 0 },
+            protection: PLACE | protection,
         };
         let info = MapInfo {
             kind: MEMORY_MAP_INFO,
@@ -797,6 +797,35 @@ impl Um {
         };
         let mut out = std::ptr::null_mut();
         unsafe { (self.map2)(self.device, &info, &mut out) == 0 }
+    }
+
+    /// Moves the pages of `runs` to the card or off it, their copies in one
+    /// submit of the driver; no run ends the moves placed so far
+    /// ([`Um::settle`]).
+    fn place_runs(&self, runs: &[[u64; 3]], card: bool, later: bool) -> bool {
+        self.placing(
+            runs,
+            if card { ON_CARD } else { 0 } | if later { HIDDEN } else { 0 },
+        )
+    }
+
+    /// Gives the pages of `runs` a copy on the card, which the card reads
+    /// from then on, in one submit of the driver ([`Um::settle`] waits for
+    /// it). Each page keeps its own frame, in memory: the CPU and the pool
+    /// window stay on it and wait for nothing. The copy is right only while
+    /// nobody writes the page; whoever is about to takes it away first
+    /// ([`Um::collapse_runs`]). Not for a page the card writes: the write
+    /// would not reach the page's own frame.
+    fn replicate_runs(&self, runs: &[[u64; 3]]) -> bool {
+        self.placing(runs, ON_CARD | REPLICA | HIDDEN)
+    }
+
+    /// Takes the copies on the card from the pages of `runs` that have one
+    /// ([`Um::replicate_runs`]): the card reads their own frames again, from
+    /// its next submission on. Nothing is copied or waited for, and no other
+    /// page moves.
+    fn collapse_runs(&self, runs: &[[u64; 3]]) -> bool {
+        self.placing(runs, REPLICA)
     }
 
     fn place(&self, window: usize, offset: u64, len: usize, card: bool, later: bool) -> bool {
@@ -2172,6 +2201,102 @@ mod tests {
             );
         }
         pool_gone(other_id);
+
+        assert!(unalias(at, bytes));
+        pool_gone(id);
+    }
+
+    /// Pages get a copy on the card and lose it ([`Um::replicate_runs`],
+    /// [`Um::collapse_runs`]): the card reads the copy, the CPU and the pool
+    /// window stay on the page's own frame without a wait, and what the CPU
+    /// writes after a copy was taken away is what the card reads.
+    #[test]
+    #[ignore = "on the card: run it by name with --ignored --nocapture"]
+    fn pages_get_a_copy_on_the_card_and_lose_it() {
+        let Some(um) = get() else {
+            eprintln!("no unified memory: RADV of setup.sh (VK_DRIVER_FILES) and an AMD card");
+            return;
+        };
+        assert!(um.paging(), "the driver does not move pages");
+        const PAGES: usize = 256;
+        const PART: usize = 16;
+        let bytes = PAGES * K64;
+        let (id, window) = pool(bytes as u64, false, true).expect("a pool of pages in RAM");
+        let at = title_range(bytes);
+        assert!(alias(id, 0, bytes, at), "the pool shown at title addresses");
+        span(at, bytes);
+        fill(window, 0..PAGES, 1);
+        let vram = || um.usage().map_or(0, |(_, used)| used);
+        let whole = [[window as u64, 0, bytes as u64]];
+        let part = |first: usize| [[window as u64, (first * K64) as u64, (PART * K64) as u64]];
+        let expect = |read: &[u8], salts: &[(std::ops::Range<usize>, u64)], when: &str| {
+            for (pages, salt) in salts {
+                assert_eq!(
+                    wrong(&read[pages.start * K64..pages.end * K64], pages.start, *salt),
+                    Vec::<usize>::new(),
+                    "{when}: pages {pages:?}"
+                );
+            }
+        };
+
+        // Up as copies. The window and the title addresses stay on the pages'
+        // own frames: read at once, while the copies run.
+        let before = vram();
+        let t = Instant::now();
+        assert!(um.replicate_runs(&whole), "pages given a copy on the card");
+        let place_us = t.elapsed().as_micros();
+        let t = Instant::now();
+        let through_window = cpu(window, 0..PAGES);
+        let read_us = t.elapsed().as_micros();
+        expect(&through_window, &[(0..PAGES, 1)], "up: the pool window during the copies");
+        // The first part is written through the window: its copies go first.
+        let t = Instant::now();
+        assert!(um.collapse_runs(&part(0)), "copies taken away");
+        let collapse_us = t.elapsed().as_micros();
+        fill(window, 0..PART, 2);
+        // The second part is mapped for the CPU, which the driver takes as
+        // about to be written, and written at its title addresses.
+        assert!(alias(id, (PART * K64) as u64, PART * K64, at + PART * K64));
+        fill(at, PART..2 * PART, 3);
+        let now = [(0..PART, 2), (PART..2 * PART, 3), (2 * PART..PAGES, 1)];
+        expect(&card(at, bytes), &now, "up: read by the card");
+        let t = Instant::now();
+        assert!(um.settle(), "copies settled");
+        let settle_us = t.elapsed().as_micros();
+        let up_mb = vram().saturating_sub(before) >> 20;
+        println!(
+            "copies: {PAGES} pages given one in {place_us} us; all read through the pool window in {read_us} us during the copies; {PART} copies taken away in {collapse_us} us; settle {settle_us} us; the card's memory used {up_mb} MiB more"
+        );
+        assert!(
+            up_mb >= (PAGES * K64 >> 20) as u64 * 3 / 4,
+            "the copies are on the card"
+        );
+        expect(&cpu(window, 0..PAGES), &now, "up: the pool window");
+
+        // Again for the pages that lost theirs: the new copies hold what the
+        // pages hold now, in frames the old copies left.
+        assert!(um.replicate_runs(&whole), "copies given again");
+        expect(&card(at, bytes), &now, "again: read by the card");
+        assert!(um.settle(), "copies settled");
+        // The card reads the copies, not the pages' own frames: a write for
+        // which no copy was taken away is not what the card reads.
+        fill(window, 2 * PART..3 * PART, 5);
+        expect(&card(at, bytes), &now, "again: the card reads its copies");
+
+        // Off the card as any page is asked off it: the copies go, nothing
+        // is copied, and what is written after is what the card reads.
+        assert!(um.place_runs(&whole, false, true), "pages asked off the card");
+        assert!(um.settle(), "settled");
+        fill(window, 2 * PART..3 * PART, 4);
+        let now = [
+            (0..PART, 2),
+            (PART..2 * PART, 3),
+            (2 * PART..3 * PART, 4),
+            (3 * PART..PAGES, 1),
+        ];
+        expect(&card(at, bytes), &now, "down: read by the card");
+        assert!(alias(id, 0, bytes, at));
+        expect(&cpu(at, 0..PAGES), &now, "down: title addresses");
 
         assert!(unalias(at, bytes));
         pool_gone(id);
