@@ -662,3 +662,14 @@ What the branch holds: `docs/NEXT-SESSION.md`. The run (`play-20261202-140534`, 
 - So most of what still goes up comes down again: 3,450 of 4,430. The warm pages (read by the card lately, kept off the CPU for 2 s) are mostly pages the CPU uses too.
 - A touch of a moving page still waited 24-43 ms at the longest in every window; the settle 27-45 ms; place calls 7-14 ms (20 once). The fingerprint's read took over 20 ms in 2 of 26 windows.
 - The card's free memory at the end: 1,842 MB (2,167 MB in the run before), with the frames now in the driver's tally.
+
+### The run of `perf-rdna` with the 20 GB profile: the mover had no room
+
+What the branch and `run.conf` hold: `docs/NEXT-SESSION.md`, `config/profile-20gb.conf`. Twelve commits and five settings changed at once, so the run shows the whole, not its parts. The run (`play-20261202-145200`, go at 13:56:13 UTC, no trace): 25 windows, 27.4 fps, 36.7 ms a frame (median 36.0 ms) at 9,354 draws; windows from 22.2 to 31.2 fps. No copy waited a second, no device lost, no gap in the frame clock.
+
+- Slower: about 34.2 ms was to be expected at 9,354 draws from the two runs before (33.8 ms at 8,983, 34.6 ms at 9,658), so about 2.5 ms a frame more. The card was busy 99.1 % of the time (97.4 %).
+- No page moved: 37 pages up since the start, none in the window, 0 s moving, and 16,770 pages "not moved as a view of theirs could not be kept off the CPU" in the window, 128 for each wave. With `VICTORY_TITLE_VRAM_MB=3072` the two write-combined pools the title puts on the card (2,199 and 710 MB) are the room: the second landed in RAM but for 2 MB (all of it on the card in the run before), and 2,201 MB of title memory was on the card against 3,431 MB [inference: the residency counts that pool as on the card, finds the card over its room at every wave, and asks for 128 of its pages to go down, which cannot move; nothing goes up while it is pressed].
+- So this run is also a run without moves: no touch waited for a move, no settle, and the fingerprint's read never took 17 ms (2 to 8 windows of the runs before had one). The long reads of the fingerprint came from moves.
+- What made it slower is not shown by this run [inference: the 710 MB pool, of which the card read 250 MB lately, now read from RAM; the card is the limit at 99 % busy].
+- `gpu_wait_ms` fell from 14.4 to 0.75 ms a frame [inference: `VICTORY_LATE_MOST=512`, the sender no longer waits for lists in the air].
+- The card had 5,628 MB free at the end (1,842 MB before): what the profile is for. Lines of "no room for new" textures: 60 in the window; the run before had 124 in its whole log, so not new.
