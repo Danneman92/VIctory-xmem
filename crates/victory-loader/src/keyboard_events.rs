@@ -66,6 +66,7 @@ unsafe extern "system" fn relay(me: *mut c_void, event: *const Event) {
         }
         return;
     }
+    flush();
     // The settings menu is open: the title gets no keys. Keys held when it
     // opened are let go once.
     static MENU_WAS_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -239,6 +240,7 @@ static WHEEL_HOLD: std::sync::Mutex<Option<(u32, std::time::Instant, std::time::
 
 /// Smooth analog steering ramp for A/D (`LX`, 0x3010) in vehicles so quick highway taps steer
 /// gently while holding hits full lock. Configured via `VICTORY_STEER_RAMP_MS` (default 110; 0 off).
+/// The key's event gives the first step; the rest are in the stand-in pad's reading ([`held_axes`]).
 struct SteerRamp {
     current: f32,
     target: f32,
@@ -412,17 +414,14 @@ fn watch_menus(base: usize) {
         }));
         let now = std::time::Instant::now();
         if ramp_running {
-            let next_lx = STEER_RAMP
+            // The ramp's steps after the first reach the title in the stand-in
+            // pad's reading only ([`held_axes`]), which it steers by: as
+            // events of their own they put up its controller screen
+            // ([`PENDING`]).
+            STEER_RAMP
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .tick(now);
-            if let Some(val) = next_lx {
-                if let Some((object, handler)) =
-                    *RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner())
-                {
-                    send_pad_event(object, handler, 0x3010, 3, val);
-                }
-            }
         }
         let play = find_action(base, PLAY_ACTION, &mut play_ptr);
         if play == 0 {
@@ -598,15 +597,48 @@ fn apply_release(held: &mut Vec<HeldKey>, key: u32, mut emit: impl FnMut(u32, u3
     }
 }
 
-fn send_pad_event(object: usize, handler: Handler, source: u32, kind: u32, value: f32) {
-    let ev = Event {
-        source: source << 8 | PAD_INDEX,
-        kind,
-        extra: 0,
-        value,
+/// Pad events made outside a key's own event (by [`watch_menus`]: held keys
+/// released into a menu, pressed again out of it, or taken over by a vehicle),
+/// until [`flush`] sends them ahead of the next key's.
+///
+/// Sent at once, on their own, any of them put up the title's "controller
+/// disconnected" screen within 50 ms, and it stayed while the key was held.
+/// In the first mission's boat with W held (diag runs 2026-12-02, keys from a
+/// file): D's ramp to full lock, whose steps after the first came from the
+/// watch, did it 6 times in 6, its last step alone too, none without the
+/// steps; W pressed again out of the pause menu did it, and so out of that
+/// screen. A key's own pad event followed by the key's event never did; the
+/// two the other way round did at every press, W's too. The title's thread
+/// is not it: the keyboard's events come on several of its threads.
+static PENDING: std::sync::Mutex<Vec<Event>> = std::sync::Mutex::new(Vec::new());
+
+fn send_pad_event(source: u32, kind: u32, value: f32) {
+    PENDING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(Event {
+            source: source << 8 | PAD_INDEX,
+            kind,
+            extra: 0,
+            value,
+        });
+}
+
+/// Sends the pad events kept back ([`PENDING`]) to the title's buffer, in a
+/// key's event ([`relay`]) before the key's own: the next key pressed or
+/// released, at the latest the release of the key they are of.
+fn flush() {
+    let events = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|p| p.into_inner()));
+    if events.is_empty() {
+        return;
+    }
+    let Some((object, handler)) = *RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner()) else {
+        return;
     };
-    // SAFETY: the title's event buffer handler locks object+8 internally before appending.
-    unsafe { handler(object as *mut c_void, &ev) };
+    for ev in &events {
+        // SAFETY: the title's event buffer handler locks object+8 internally before appending.
+        unsafe { handler(object as *mut c_void, ev) };
+    }
 }
 
 /// Keys still down ([`DOWN`]) as their play actions, out of a menu: held
@@ -615,10 +647,9 @@ fn send_pad_event(object: usize, handler: Handler, source: u32, kind: u32, value
 /// title's controller overlay, did nothing once it went). Not the arrow keys
 /// while they are the d-pad, keys of the walk switches, nor a wheel's key.
 fn press_again(base: usize, veh: bool) {
-    let target = *RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner());
-    let Some((object, handler)) = target else {
+    if RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
         return;
-    };
+    }
     let down = DOWN.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if down.is_empty() {
         return;
@@ -645,7 +676,7 @@ fn press_again(base: usize, veh: bool) {
             continue;
         }
         apply_press_many(&mut held, key, &sources, |src, kind, val| {
-            send_pad_event(object, handler, src, kind, val)
+            send_pad_event(src, kind, val)
         });
         tracing::info!(target: "keyboard_events", key = format_args!("{key:#x}"), action = format_args!("{id:#010x}"), "key still down pressed again after a menu");
     }
@@ -697,25 +728,23 @@ pub fn held_axes() -> [f32; 6] {
 
 /// Releases all held translated pad sources (e.g. when entering/exiting a menu so movement doesn't stick).
 fn release_all_held() {
-    let target = *RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner());
-    let Some((object, handler)) = target else {
+    if RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
         return;
-    };
+    }
     let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
     let keys: Vec<u32> = held.iter().map(|h| h.key).collect();
     for k in keys {
         apply_release(&mut held, k, |src, kind, val| {
-            send_pad_event(object, handler, src, kind, val)
+            send_pad_event(src, kind, val)
         });
     }
 }
 
 /// Re-evaluates held keys when play context changes (e.g. holding W while getting into a car).
 fn retranslate_held(base: usize, in_menu: bool) {
-    let target = *RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner());
-    let Some((object, handler)) = target else {
+    if RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
         return;
-    };
+    }
     let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
     if held.is_empty() {
         return;
@@ -751,10 +780,10 @@ fn retranslate_held(base: usize, in_menu: bool) {
                 .all(|(a, b)| a.0 == b.0 && a.1 == b.1 && (a.2 - b.2).abs() <= 1e-4);
         if !same {
             apply_release(&mut held, key, |src, kind, val| {
-                send_pad_event(object, handler, src, kind, val)
+                send_pad_event(src, kind, val)
             });
             apply_press_many(&mut held, key, &new_sources, |src, kind, val| {
-                send_pad_event(object, handler, src, kind, val)
+                send_pad_event(src, kind, val)
             });
         }
     }
