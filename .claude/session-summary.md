@@ -17,16 +17,18 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   layer costs hitches, not the mean.
 - RADV's pipeline cache key is pinned (`RADV_BUILD_ID` in `setup.sh`); a Mesa rebuild kept the key and `warm` made
   nothing.
-- Counters built for one diagnostics run (`docs/ARCHITECTURE-PERF.md`, section 10): first touches by read or write,
-  the audit of card writes to pages that go up (`VICTORY_PAGE_AUDIT=1`), scopes for clamp passes, placed copies and
-  joints. The run:
-  `EXE=target/x86_64-pc-windows-msvc/diag/victory.exe ./run.sh play VICTORY_PORT_TIMES=1 VICTORY_PAGE_AUDIT=1`.
+- The diagnostics run for the reports' open questions (`play-20261202-170019`, section 10 of
+  `docs/ARCHITECTURE-PERF.md`; counters in 2fa6df9, `VICTORY_PAGE_AUDIT=1`, scopes with `VICTORY_PORT_TIMES=1` in the
+  diagnostics build): of 1,986 pages on the card the CPU reached, the card had changed 8; pool 15's bouncing pages
+  are first read (2,252 of 3,095), pool 7's first written (806 of 811); CPU reads of the card run at 27 MB/s plain
+  and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - Open, in order:
-  1. That diagnostics run and its analysis, if section 10 has no run yet: the `page touches:` line at the go mark and
-     at the end, the `renderer port RT: the host's scopes` line.
-  2. By what it shows, from the reports' lists: a copy in RAM and a copy on the card for pages the card only reads
-     (first a move that does not wait for the queue); the texture cache on the card; resolved records (size it first
-     in the harness with the three named pipelines); the floor test for mesh draws as state-template executions.
+  1. Before a copy in RAM plus a copy on the card is built (`docs/RESEARCH-UNIFIED-MEMORY-STACK.md`, 6.C, first step
+     6.G): which code writes pool 15's pages through the pool window while they are on the card (3,396 pages in
+     122 s, left out of the audit), and what the 8 changed pages are.
+  2. Then, from the reports' lists: the move that does not wait for the queue for pages the card only reads; the
+     texture cache on the card; resolved records (size it first in the harness with the three named pipelines); the
+     floor test for mesh draws as state-template executions. Dropped by the run: fewer full waits of our own.
   3. From before: pages refused in `move_batch` take the wave's budget again at every wave; moving takes 11 to 17 s
      of the residency thread in two minutes; waits for the shared reservation (121 in two minutes at the last trace).
   4. Clean-ups: the thread that makes pages ahead of a first touch (7c7e524, no gain measured), and the

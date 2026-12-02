@@ -734,3 +734,26 @@ The run: the diagnostics binary with `VICTORY_PORT_TIMES=1 VICTORY_PAGE_AUDIT=1`
 - The audit: no figure before. Pages reached by the CPU that the card changed near 0 would let pages of that pool have a copy in RAM and a copy on the card (`docs/RESEARCH-UNIFIED-MEMORY-STACK.md`, 6.C); a large share rules that out for the pool.
 - CPU reads of the card: VKtory measured 20 MB/s on an RX 9070 XT; not measured here before.
 - Scopes: a clamp pass at about 2.3 microseconds on the floor would be about 0.4 ms a frame for 172 [inference]; no figure before for placed copies and joints.
+
+The run (`play-20261202-170019`, go at 16:02:26 UTC, the diagnostics binary of 2fa6df9 with both switches; 122 s, 25 windows): 29.3 fps, 34.4 ms a frame at 9,588 draws, the card busy 98.3 %, the host waiting for it 13.65 ms a frame. Not a frame-time comparison. From the go mark to the end:
+
+| | Pool 7 | Pool 15 | Both |
+|---|---|---|---|
+| First touches of pages on the card: reads / writes | 5 / 806 | 2,252 / 843 | 2,257 / 1,649 |
+| First touches of watched pages: reads / writes | 1,005 / 2,275 | 8,039 / 454 | 9,044 / 2,729 |
+| Audit, pages on the card the CPU reached: held what they went up with / changed on the card | 688 / 0 | 1,290 / 8 | 1,978 / 8 |
+| Audit, pages left out as written by us through the window | 0 | 3,396 | 3,396 |
+
+- Pages: 5,555 up, 3,604 down at a CPU touch, none down cold or for room, 11.4 s moving. No page came down unreached, so the audit has nothing for such pages.
+- First touches of pages on the card were 3,906 beside 3,604 pages down at a CPU touch: as expected.
+- Reads against writes: pool 7's pages on the card are first written (806 of 811), pool 15's first read (2,252 of 3,095). The pages that bounce are mostly pool 15's, so a write-combined view on the card does not serve them.
+- The audit: 8 of 1,986 pages the CPU reached had been changed on the card (0.4 %), all in pool 15. The card writes next to none of the pages that bounce, among those audited. Not audited: 3,396 pages of pool 15 that our own code wrote through the pool window while they were on the card; which code writes them was not read [inference: the copies of `safecopy.rs` into title memory whose view is off the CPU]. They are more than the pages audited in that pool, so the finding covers the smaller part of pool 15's pages that went up.
+- CPU reads of the card on this machine: 27 MB/s with plain loads (63 MB read), 437 MB/s with streaming loads (61 MB read; 565 MB/s up to the go mark). The plain figure is near VKtory's 20 MB/s.
+- The host's own passes, card time a frame (mean of 125 lines): clamp passes 0.57 ms in 169 (3.4 microseconds each, where 2.3 on the floor gave 0.4 expected), placed copies with their full waits 0.11 ms in 34, joints 0.02 ms in 22, alias copies 0.11 ms in 80, prelude transitions 0.06 ms in 73, the upscale 1.25 ms. Full waits were 95.7 a frame. A pair measures to the end of the scope's own work: what a full wait costs the work after it is not in these figures.
+- With the audit on, the longest touch wait of a window was 12 to 46 ms (median 36), the longest settle 28 to 68 ms; no copy of a second and more.
+
+What it decides:
+
+- Fewer full waits of our own (`docs/RESEARCH-VICTORY-PERF.md`, F): the scopes hold 0.13 ms a frame for placed copies and joints together. Not worth building on this evidence.
+- Pages by touch kind (the same report, E): for pool 7 only; pool 15's pages are read first, at 27 MB/s from the card.
+- A copy in RAM and a copy on the card (`docs/RESEARCH-UNIFIED-MEMORY-STACK.md`, 6.C and 6.G): its condition held for 99.6 % of the audited pages. Open before it is built: what the 8 changed pages are, and who writes the 3,396 pages through the window (a copy on the card would have to be told of those writes).
