@@ -227,6 +227,13 @@ pub static IN_MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// radial right-stick angle instead of velocity-based camera look.
 pub static IN_WHEEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A wheel's key opened one since its actions were last off: only then do the
+/// wheel's own actions say it is open. In the first mission's boat the title
+/// turned them on with no wheel open (its prompt to open one, session
+/// play-1202-2047, 7 s before Tab): the mouse drove the wheel's held stick, and
+/// a slight move turned the camera on and on.
+static WHEEL_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The player is in a vehicle (used for smooth steering ramp and context re-translation).
 pub(crate) static IN_VEHICLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -436,6 +443,11 @@ fn watch_menus(base: usize) {
             .filter_map(|(&id, cached)| action_active(find_action(base, id, cached)).then_some(id))
             .collect();
         let nav = !navs.is_empty();
+        // (Not while the key is still down: the actions come on a frame or two after it.)
+        if !radial && WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
+            WHEEL_OPENED.store(false, Ordering::Relaxed);
+        }
+        let radial = radial && WHEEL_OPENED.load(Ordering::Relaxed);
         let (menu, wheel) = context(action_active(play), nav, wheel_hold_active(now), radial);
         let map_move = find_action(base, MAP_MOVE_ACTION, &mut map_move_ptr);
         let map_acc = find_action(base, MAP_ACCEPT_ACTION, &mut map_acc_ptr);
@@ -1102,7 +1114,9 @@ unsafe fn translate(me: &Relay, e: &Event) {
                     *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) =
                         Some((key, std::time::Instant::now(), std::time::Duration::ZERO));
                     IN_WHEEL.store(true, Ordering::Relaxed);
+                    WHEEL_OPENED.store(true, Ordering::Relaxed);
                 } else if id == VEH_RADIO_ACTION && in_veh {
+                    WHEEL_OPENED.store(true, Ordering::Relaxed);
                     *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = Some((
                         key,
                         std::time::Instant::now(),
