@@ -853,6 +853,28 @@ The submitting thread's preparing, ms a frame (the line `preparing per frame, th
 - The refreshes copy the same bytes as before (`copy_mb` 0.12 a frame both times) in twice the time (`copy_ms` 2.6 against 1.3). So the time is not more work of the submitting thread: it waits, or runs slower, beside the thread [inference: the thread looks at 331 textures a frame on the drive where 14 were looked at, each a 48 KiB read of title memory through the kernel (`host::copy_mapped`), and takes the journal of the heaps' records shared 59 times a frame where it was 18; what the two threads wait for in common was not measured].
 - Title textures in this run: 45 ms from the write to the screen on average, nine tenths under 66 ms.
 
+What the two threads have in common, from counters both diagnostics logs already hold (no further run; means of each half, a frame):
+
+| | Before, walk | Before, drive | Now, walk | Now, drive |
+|---|---|---|---|---|
+| Blocks of view memory made read-only (guards set) | 1.3 | 1.1 | 56.6 | 29.8 |
+| Guard faults (a write to a guarded block) | 1.3 | 1.2 | 55.8 | 27.0 |
+| Blocks opened by ourselves | 1.2 | 2.3 | 7.3 | 23.6 |
+| View ranges answered block by block | 2.0 | 2.4 | 17.5 | 29.4 |
+| Changing protections, all threads | 0.12 ms | 0.13 ms | 2.58 ms | 1.47 ms |
+| Waiting for the guards, all threads | 0.12 ms | 1.32 ms | 0.65 ms | 4.53 ms |
+| Waits for the guards' lock, all threads | 0.9 ms | 5.1 ms | 1.5 ms | 8.8 ms |
+| Write-watch askings (`watches`) and their time | 4.5, 0.14 ms | 5.0, 0.21 ms | 20.0, 1.33 ms | 31.4, 1.30 ms |
+| Refreshes, all threads (`refresh all_ms`) | 2.26 ms | 2.79 ms | 3.69 ms | 6.05 ms |
+| of them moving bytes (`move_ms`), for the same bytes | 0.92 ms | 0.79 ms | 1.57 ms | 2.36 ms |
+| Guards in the recording threads (`guards_ms`) | 0.09 ms | 0.16 ms | 1.28 ms | 1.24 ms |
+| Texture uploads | 57 | 57 | 72 | 124 |
+
+- It is the guards: the write protection of texture view memory. Twenty-five times as many blocks are made read-only a frame, and as many writes of the title fault on them and open them again.
+- Why, read in source: every look takes the texture's fingerprint through `texture::fingerprint_blank`, which calls `inplace::follow_texture`, and that sets the guard again on a followed texture whose blocks are open (`watch::writes(start, end, true)`). A look used to come 14 to 95 times a frame; the thread makes 186 to 331. A texture the title writes all the time is guarded by each look and opened by the next write.
+- A guard set or opened is a change of protection: it is taken under the guards' lock, which the submitting thread's refreshes and the recording threads wait for too (4.5 ms a frame of waiting on the drive, all threads), and the refreshes move the same bytes in three times the time.
+- So the thread's looks are the cause, by way of the guards, and not by their reads. That the drive's 2.5 ms a frame go when the guards are set less often is [inference] until a run shows it.
+
 The audit, with every write through a window told (27a9c8f):
 
 - From the go mark to the end: of 1,473 pages on the card the CPU reached, none was changed on the card. In the whole session: 1 of 2,799 (title address 0xfe6380000, no buffer the card uses in place there).
