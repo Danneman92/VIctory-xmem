@@ -36,7 +36,9 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   2. Resolved records are sized on the floor and dropped (0.1 to 0.67 ms a frame; section 10 of the record).
      Mesh draws as state-template executions are tried on the floor and dropped too (the game's runs are 2.25
      executions long, a template wins from 3.5). Next: the title's compute queues on a host compute queue
-     (`docs/RESEARCH-VICTORY-PERF.md`, 4.B), the plan's last and riskiest item.
+     (`docs/RESEARCH-VICTORY-PERF.md`, 4.B), the plan's last and riskiest item. Two queues overlap in full on the
+     floor (`floor_queues`). Not designed: read `waits` and `waits_unmet` of the `sender` line in the next run
+     first (how often the direct queue waits for a compute queue's signal).
   3. Later, accepted for now: the drive's preparing, 7.2 ms a frame against 4.3 before the texture thread. It follows
      the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves, 6.3 ms a frame of all threads
      waiting for the guards (`play-20261202-195019`). Not read: which step of an upload opens the blocks and waits.

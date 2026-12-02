@@ -41,7 +41,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | the premise holds on the floor (`floor_queues`): two chains on two queues take as long as one. Highest risk; needs a design and a verify mode first |
+| 1 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | the premise holds on the floor (`floor_queues`): two chains on two queues take as long as one. Every part of the submit path assumes one queue (read in source): weeks, highest risk. Before a design: the `waits` counts of the `sender` line from the next run say how much the title lets run beside its draws |
 | later | The drive's preparing (7.2 ms a frame against 4.3 before the texture thread): it follows the uploads, 138 a frame where 57 were, each with blocks opened by ourselves and a wait for the guards. Read which step of an upload opens the blocks and waits | the drive's 1.3 ms a frame | none | accepted for now by the user: the price of textures on time |
 
 ## Dropped

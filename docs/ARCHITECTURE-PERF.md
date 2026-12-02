@@ -1094,3 +1094,23 @@ list sent to the last fence, best of 8, in ms:
   and it holds on the floor. What the floor does not show: how much of the 2.7 ms a frame of the title's compute
   queues the draws wait for anyway (the title's fences between the queues), and the cost of a hand-over.
 - The compute queue alone is 7 to 28 % slower than the direct queue alone. Not looked into.
+
+### The title's compute queues on a host compute queue: what is known before a design
+
+Read in source (`queue/behind.rs`, `host.rs`), no run:
+
+- Every part of the path to the card assumes one host queue: all host lists are of the direct kind, one fence and
+  one lock order the submissions, landings come in that order, texture states are swapped at a submission's prelude,
+  placed writes are taken in submission order, and the swap chain and the present use the same queue.
+- The title's fences are values on the CPU. A wait of one title queue for another's signal is met when the card has
+  finished the flights before the signal, not when they were sent.
+- The title has four compute queues and a direct one. The compute queues take 2.7 ms of the card a frame in about
+  1,140 dispatches and about 15 runs (run Q, section 9).
+- Not counted until now: how often the title's direct queue waits for a compute queue's signal and the other way
+  round. If the direct queue waits for every compute run before its next draws, a host compute queue overlaps
+  nothing. The `sender` line now has `waits` (a frame: a direct queue for a compute queue's signal, a compute queue
+  for a direct queue's, a queue for one of its own kind, for a fence no queue signalled) and `waits_unmet` (the first
+  two, not met when asked). They cost nothing and are in every run from here on.
+
+The design waits for those counts from the next run, whatever that run is for: with them the 2.7 ms either stands
+as the bound or shrinks to the part the title lets run beside its draws.

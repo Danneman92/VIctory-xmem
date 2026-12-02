@@ -794,6 +794,49 @@ const FORCED: usize = 9;
 /// Parts prepared together with the one before them.
 const JOINED: usize = 10;
 
+/// The title's queue waits a frame, by who waits and whose signal the fence
+/// had last: a direct queue for a compute queue's, a compute queue for a
+/// direct queue's, a queue for one of its own kind, for a fence no queue
+/// signalled; and those of the first two not met when asked. They say how
+/// far the title lets its compute queues run beside its direct queue: what
+/// a host compute queue for them could overlap
+/// (`docs/RESEARCH-VICTORY-PERF.md`, 4.B).
+static WAITS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// The kind of the queue that signalled each fence last (2: compute).
+static SIGNALLED: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
+
+const COMPUTE: u32 = 2;
+
+/// Queue of `kind` signals `fence`.
+pub(super) fn signalled(kind: u32, fence: usize) {
+    let mut all = SIGNALLED.lock().unwrap_or_else(|e| e.into_inner());
+    match all.iter_mut().find(|(f, _)| *f == fence) {
+        Some(known) => known.1 = kind,
+        None => all.push((fence, kind)),
+    }
+}
+
+/// Queue of `kind` waits for `value` of `fence`.
+pub(super) fn waited(kind: u32, fence: usize, value: u64) {
+    let by = SIGNALLED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(f, _)| *f == fence)
+        .map(|&(_, kind)| kind);
+    let which = match (kind == COMPUTE, by.map(|by| by == COMPUTE)) {
+        (_, None) => 3,
+        (false, Some(true)) => 0,
+        (true, Some(false)) => 1,
+        _ => 2,
+    };
+    WAITS[which].fetch_add(1, Relaxed);
+    if which < 2 && crate::fence::completed(fence as This) < value {
+        WAITS[4 + which].fetch_add(1, Relaxed);
+    }
+}
+
 /// How many submissions may be in the line when a submit call returns.
 const RUNS_MOST: usize = 64;
 
@@ -1014,6 +1057,18 @@ pub(super) fn line(frames: f64) {
         drains = crate::two(s[DRAINS] / frames),
         unmet_waits = crate::two(s[FORCED] / frames),
         joined = crate::two(s[JOINED] / frames),
+        waits = format_args!(
+            "{:.2},{:.2},{:.2},{:.2}",
+            WAITS[0].swap(0, Relaxed) as f64 / frames,
+            WAITS[1].swap(0, Relaxed) as f64 / frames,
+            WAITS[2].swap(0, Relaxed) as f64 / frames,
+            WAITS[3].swap(0, Relaxed) as f64 / frames
+        ),
+        waits_unmet = format_args!(
+            "{:.2},{:.2}",
+            WAITS[4].swap(0, Relaxed) as f64 / frames,
+            WAITS[5].swap(0, Relaxed) as f64 / frames
+        ),
         "sender"
     );
 }

@@ -265,6 +265,7 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _called = crate::timeline::span("the title's queue Signal");
     #[cfg(windows)]
     {
+        behind::signalled(queue(this).kind, fence as usize);
         behind::signal(this, fence, value);
         S_OK
     }
@@ -307,6 +308,7 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
                 queue(this).kind
             )
         });
+        behind::waited(queue(this).kind, fence as usize, value);
         behind::wait(this, fence, value);
     }
     #[cfg(not(windows))]
