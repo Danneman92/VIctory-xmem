@@ -38,7 +38,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The passes over textures picked by index, off the threads that record the frame (in place of the texture cache on the card: the record gives the byte work a shader could take as 1.5 ms of the 5.0, see `docs/ARCHITECTURE-PERF.md` section 10) | 5.0 ms a frame of texture passes, 88 % of them cut for time; textures 1.48 s late | gives back the lateness the 5 ms allowance caused | chosen by the user; designed in `docs/DESIGN-TEXTURE-PASS.md`, not built |
+| 1 | The passes over textures picked by index, off the threads that record the frame (in place of the texture cache on the card: the record gives the byte work a shader could take as 1.5 ms of the 5.0, see `docs/ARCHITECTURE-PERF.md` section 10) | 5.0 ms a frame of texture passes, 88 % of them cut for time; textures 1.48 s late | gives back the lateness the 5 ms allowance caused | built (`docs/DESIGN-TEXTURE-PASS.md`); waits for its measured run |
 | 2 | A short run with `VICTORY_PAGE_AUDIT=1` | whether the card writes any page that bounces | none | waits for a run |
 | 3 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | after 2 |
 | 4 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |

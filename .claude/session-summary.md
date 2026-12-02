@@ -24,10 +24,11 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. Build `docs/DESIGN-TEXTURE-PASS.md` once the user has said go: the passes over textures picked by index on a
-     thread of their own, their list riding with the next title submission. It replaced the texture cache on the
-     card, which the record does not carry (a shader could take 1.5 ms of the pass's 5.0; section 10). First step:
-     read the submission path in `host.rs`.
+  1. The measured run of the texture passes on a thread of their own (`crates/victory-gpu/src/texture/pass.rs`,
+     design in `docs/DESIGN-TEXTURE-PASS.md`, what the run should show in section 10 of the record). Built and
+     tested offline; no test runs the thread, so its first use is the run. It replaced the texture cache on the
+     card, which the record does not carry (a shader could take 1.5 ms of the pass's 5.0). Nothing better: take it
+     out and keep `docs/tried/texture-pass-thread.patch`.
   2. A short run with `VICTORY_PAGE_AUDIT=1` (27a9c8f closed the audit's gap): the pages still found changed are the
      card's, and the line names them. The writers through the window are DirectStorage's (read in source).
   3. Then: the move that does not wait for the queue for pages the card only reads, toward a copy in RAM plus a copy

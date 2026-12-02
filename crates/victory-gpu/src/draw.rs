@@ -783,17 +783,22 @@ pub(crate) static HEAP_TEXTURES_BLANK: [AtomicU64; 2] = [const { AtomicU64::new(
 /// bytes (`crate::texture::held_print`).
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-/// The passes over textures picked by index run on threads that record the
-/// frame, several at once, and the card waits for what those record. Their
-/// time comes out of one allowance: this many milliseconds for every 33 of
-/// the clock, at most [`INDEX_PASS_MOST_MS`] saved up. A pass takes from it
-/// as it spends, for its look at what is due and slot by slot; one that
-/// finds it spent waits for a later frame. (A time per frame did not hold:
-/// passes on other threads began before any had spent, and a thread already
-/// on the next frame set it back to nothing.)
-/// (3 left the title's textures 2.7 s late on average, run
-/// `play-20261201-213214`, once the passes no longer walked the queue.)
+/// The passes over textures picked by index before a bake run on the thread
+/// that records the bake's draw, and the card waits for what that thread
+/// records. Their time comes out of one allowance: this many milliseconds
+/// for every 33 of the clock, at most [`INDEX_PASS_MOST_MS`] saved up. A
+/// pass takes from it as it spends, for its look at what is due and slot by
+/// slot, and stops when it is spent. The passes of every frame took from it
+/// too while they ran on those threads (3 left the title's textures 2.7 s
+/// late on average, run `play-20261201-213214`; 5 left them 1.5 s late, run
+/// `play-20261202-150300`); they have a thread of their own now
+/// (`crate::texture::pass`) and take none of it.
 const INDEX_PASS_MS: u64 = 5;
+
+/// How long a pass on the thread of its own goes on before its list is
+/// closed for the next submission to take: what it uploaded then reaches
+/// the card, and the next pass follows at once.
+const OWN_PASS_MS: u64 = 4;
 
 /// The most of [`INDEX_PASS_MS`] that is saved up, in milliseconds.
 const INDEX_PASS_MOST_MS: u64 = 9;
@@ -824,35 +829,14 @@ fn index_spent(us: u64) {
     INDEX_ALLOWANCE.fetch_sub(us as i64, Ordering::Relaxed);
 }
 
-/// What a pass claims from the allowance before it begins: about what its
-/// look at what is due takes (8 ms a frame in some four passes, run
-/// `play-20261201-205925`).
-const INDEX_CLAIM_US: u64 = 2000;
-
-/// The lowest the allowance was found at a pass's start since the last
-/// frame line, in microseconds.
+/// The lowest the allowance was found at the start of a pass before a bake
+/// since the last frame line, in microseconds.
 pub(crate) static INDEX_ALLOWANCE_LOW: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(i64::MAX);
 
-/// Claims [`INDEX_CLAIM_US`] for a pass about to begin, at once for all the
-/// threads that begin one: whether there was that much. Passes on several
-/// threads began together while it was barely above nothing, each spent
-/// its look at what is due, and few were left out.
-fn index_claim() -> bool {
-    let left = index_allowance();
-    INDEX_ALLOWANCE_LOW.fetch_min(left, Ordering::Relaxed);
-    let claim = INDEX_CLAIM_US as i64;
-    if INDEX_ALLOWANCE.fetch_sub(claim, Ordering::Relaxed) >= claim {
-        return true;
-    }
-    INDEX_ALLOWANCE.fetch_add(claim, Ordering::Relaxed);
-    false
-}
-
 /// Since the last frame line, the passes over textures picked by index:
 /// microseconds in all, the longest pass, passes cut short by the time,
-/// passes left out because the allowance was spent or the heap had its pass
-/// that frame, passes that ran.
+/// (no longer counted: passes left out), passes that ran.
 pub(crate) static INDEX_PASS_TIME: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Since the last frame line, of the same passes: microseconds before their
@@ -1894,7 +1878,7 @@ impl State {
             static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
             let frame = crate::frame::current();
             if FRAME.swap(frame, Ordering::Relaxed) != frame {
-                self.heap_textures(list, canon.heap(), canon.host);
+                crate::texture::pass::wake(None);
             }
         }
         // Heaps first: a root signature with directly indexed heaps must be set
@@ -3018,7 +3002,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         let refreshed = crate::clock::Instant::now();
         stage.next("the heap pass: textures");
-        self.heap_textures(list, heap, host);
+        crate::texture::pass::wake(Some(std::ptr::from_ref(heap) as usize));
         stage.end();
         #[cfg(feature = "diagnostics")]
         HEAP_SPLIT[2].fetch_add(refreshed.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -3288,7 +3272,7 @@ impl State {
                 );
             }
             PASS_BUDGET.set(Some((budget.0, budget.1, bake)));
-            self.heap_textures(list, heap, host);
+            Self::heap_textures(list, heap, host);
             PASS_BUDGET.set(None);
         }
         // Whatever the pass got to: the slots this very draw picks from are
@@ -3406,12 +3390,15 @@ impl State {
     /// frames later, at most about a second): uploaded again when more of it is
     /// mapped. Pages mapped in place of others, and contents changed with no
     /// descriptor write, are missed (hook the page-mapping events for those).
-    fn heap_textures(
-        &self,
+    /// It runs on a thread of its own, for every frame
+    /// (`crate::texture::pass`), and before a bake's draw in that draw's
+    /// list, with a budget ([`PASS_BUDGET`]). Returns whether it stopped for
+    /// its time with slots left.
+    pub(crate) fn heap_textures(
         list: &HostList,
         heap: &crate::descriptor::Heap,
         host: &crate::descriptor::host::HostHeap,
-    ) {
+    ) -> bool {
         use crate::texture::action_memory::phase;
         let entered = crate::clock::Instant::now();
         let mut measure = crate::texture::action_memory::Pass::start();
@@ -3426,27 +3413,17 @@ impl State {
         if FRAME.swap(frame, Ordering::Relaxed) != frame {
             SPENT.store(0, Ordering::Relaxed);
         }
-        // One pass a frame for a heap: another looks at all that is due
-        // again (about 2 ms under the queue's lock) to be cut short at once.
-        // Frames are recorded overlapping: a pass of a frame older than one
-        // that has had its pass is left out too.
-        if PASS_BUDGET.get().is_none()
-            && host
-                .index_pass_frame
-                .fetch_max(frame + 1, Ordering::Relaxed)
-                >= frame + 1
-        {
-            INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
-            return;
+        // A pass of the thread of its own: the allowance is for the passes
+        // that run on a thread recording the frame.
+        let own = PASS_BUDGET.get().is_none();
+        if !own {
+            INDEX_ALLOWANCE_LOW.fetch_min(index_allowance(), Ordering::Relaxed);
         }
-        // The allowance spent (by the passes of other lists, on other
-        // threads): this one waits for a later frame, its look at what is due
-        // included. A pass with a budget of its own runs within its budget.
-        let claimed = PASS_BUDGET.get().is_none();
-        if claimed && !index_claim() {
-            INDEX_PASS_TIME[3].fetch_add(1, Ordering::Relaxed);
-            return;
-        }
+        let spend = |us: u64| {
+            if !own {
+                index_spent(us);
+            }
+        };
         // No more of them are made while the card has no room
         // (`resource::room`): by what is alive now, not by what was ever
         // staged (4 GB in all, after which later textures stayed empty for
@@ -3572,7 +3549,7 @@ impl State {
                 std::time::Duration::from_millis(ms),
                 SPENT.load(Ordering::Relaxed).saturating_add(bytes),
             ),
-            None => (std::time::Duration::MAX, per_frame),
+            None => (std::time::Duration::from_millis(OWN_PASS_MS), per_frame),
         };
         let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
         let bytes_at_most = if required {
@@ -3586,11 +3563,7 @@ impl State {
         };
         let began = crate::clock::Instant::now();
         let setup = entered.elapsed().as_micros() as u64;
-        // What the pass claimed at its start is part of it.
-        index_spent(setup);
-        if claimed {
-            INDEX_ALLOWANCE.fetch_add(INDEX_CLAIM_US as i64, Ordering::Relaxed);
-        }
+        spend(setup);
         INDEX_PASS_SPLIT[0].fetch_add(setup, Ordering::Relaxed);
         INDEX_PASS_SPLIT[1].fetch_max(setup, Ordering::Relaxed);
         // Where the slot before began: its time is taken from the allowance,
@@ -3598,15 +3571,17 @@ impl State {
         let mut slot_began = began;
         BAKE_SERVED.store(0, Ordering::Relaxed);
         let mut served = true;
+        let mut cut = false;
         for (index, write) in due {
             let slot = slot_began.elapsed().as_micros() as u64;
-            index_spent(slot);
+            spend(slot);
             INDEX_PASS_SPLIT[2].fetch_max(slot, Ordering::Relaxed);
             slot_began = crate::clock::Instant::now();
-            let out_of_time = index_allowance() <= 0 || began.elapsed() > span;
+            let out_of_time = (!own && index_allowance() <= 0) || began.elapsed() > span;
             if SPENT.load(Ordering::Relaxed) >= bytes_at_most || out_of_time {
                 served = false;
                 if out_of_time {
+                    cut = true;
                     INDEX_PASS_TIME[2].fetch_add(1, Ordering::Relaxed);
                 }
                 break;
@@ -4086,7 +4061,7 @@ impl State {
                     "the host device went while textures picked by index were made ready; last: {text}"
                 );
                 crate::host::log_removal_context();
-                return;
+                return false;
             }
             let (bytes, whole) = phase(&mut measure, 8, || {
                 crate::texture::staged(resource, there.is_none()).unwrap_or((0, true))
@@ -4162,7 +4137,7 @@ impl State {
             BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
         }
         let last = slot_began.elapsed().as_micros() as u64;
-        index_spent(last);
+        spend(last);
         INDEX_PASS_SPLIT[2].fetch_max(last, Ordering::Relaxed);
         let took = entered.elapsed().as_micros() as u64;
         INDEX_PASS_TIME[0].fetch_add(took, Ordering::Relaxed);
@@ -4171,6 +4146,7 @@ impl State {
         if baking {
             INDEX_PASS_SPLIT[3].fetch_add(took, Ordering::Relaxed);
         }
+        cut
     }
 
     /// For the frame listing, after a dropped dispatch's line: its group

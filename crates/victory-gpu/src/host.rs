@@ -4064,15 +4064,27 @@ impl Host {
     }
 
     fn send_late(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>, parts: &[usize]) {
+        // The texture passes' lists that wait (`crate::texture::pass`) go
+        // with it, ahead of the title's.
+        let riders = crate::texture::pass::take();
         let sent = {
-            let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
-            self.submit(&runs, parts, true)
+            let runs: Vec<&HostList> = riders
+                .iter()
+                .map(|r| r.list())
+                .chain(order.iter().map(|&i| lists[i].host()))
+                .collect();
+            let parts: Vec<usize> = parts.iter().map(|part| part + riders.len()).collect();
+            self.submit(&runs, &parts, true)
         };
         let Some((submitted, sent)) = sent else {
             // (Not reached: a submission sent ahead always comes back.)
+            crate::texture::pass::put_back(riders);
             crate::list::recycle(lists, &order);
             return;
         };
+        for rider in &riders {
+            rider.sent(sent.number);
+        }
         let sizes = crate::memory::asked_sizes(order.iter().map(|&i| lists[i].host()));
         let most = {
             let mut line = line();
@@ -6123,6 +6135,12 @@ impl HostList {
     /// both staging and host texture alive until the list is reset.
     pub(crate) fn defer_texture(&self, upload: crate::texture::PreludeUpload) {
         self.deferred().copies.push(Step::Texture(upload));
+    }
+
+    /// Whether anything waits for the list's submission: a list without is
+    /// not worth sending.
+    pub(crate) fn has_steps(&self) -> bool {
+        !self.deferred().copies.is_empty()
     }
 
     /// Runs the list's submission-time steps; refreshes go into `batch`

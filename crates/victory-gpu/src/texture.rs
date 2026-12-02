@@ -18,6 +18,7 @@
 pub(crate) mod action_memory;
 pub(crate) mod ahead;
 pub(crate) mod ledger;
+pub(crate) mod pass;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

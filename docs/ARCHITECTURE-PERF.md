@@ -787,3 +787,23 @@ What it decides:
 - With all byte work on the card the pass would still take about 3.5 ms a frame of the recording threads [inference: the phases are independent], and 88 % of passes are cut for time today, so the allowance would still be needed and textures would still be late.
 - The looks are nearly all for nothing: 41 a frame found the texture as it was, 0.24 found it changed. Slots are made due by ranges written under texture views (66 a frame).
 - So the report's first candidate does not reach its target as written. What the figures point to instead: the pass does not belong on the threads that record the frame. First uploads of untouched placed textures already run on threads and a queue of their own (`texture/ahead.rs`); the looks need no list at all (`draw.rs`, the branch of `texture_slot_checked` that ends in `texture_slot_recheck`). Not designed yet, nothing built.
+
+### Built: the passes over textures picked by index on a thread of their own
+
+The design is `docs/DESIGN-TEXTURE-PASS.md`. What was built, and where it differs from the design:
+
+- `crates/victory-gpu/src/texture/pass.rs`: the thread `texture pass`, woken once a frame by whoever first records into the frame (`draw.rs`, `State::bind` and `heap_buffers`, where the pass was called). It runs `State::heap_textures` with a host list of its own (four at most), closes it, and leaves it for the next submission.
+- `host.rs` `send_late` takes the waiting lists and puts them ahead of the title's in the same submission: their steps run with the submission's, their preludes and lists go in the same `ExecuteCommandLists`. No call of its own. A list is reset by the thread once its submission has finished (`host::submissions`).
+- `heap_textures` is no longer a method of the draw state. A pass of the thread takes nothing from the allowance and does not stop for it. It runs 4 ms at most (`OWN_PASS_MS`), so that what it uploaded goes with the next submission, and a pass cut for its time is followed by the next at once, eight in a row at most (the design had one pass a frame; with one, a backlog would have stayed).
+- The once-a-frame guard per heap (`HostHeap::index_pass_frame`) is gone: the thread runs one pass at a time and passes a host heap once for each waking unless cut.
+- The pass before a bake is as before: in its draw's list, with its budget, within the allowance.
+
+Checked: `victory-gpu` 310 passed and the 11 known failed, `victory-hle` 156 passed and the 5 known failed, the card test passed. No test runs the thread or a submission that takes its lists: the first use is the run.
+
+What the run should show, beside `play-20261202-150300` (33.2 ms a frame at 9,354 draws; the pass 5.0 ms a frame, 88 % cut for time; `written_to_shown` 1,483 ms on average, a tenth over 8 s; longest lock waits 4 to 38 ms):
+
+- `texture_late written_to_shown`: mean far below 1,483 ms, toward the 25 ms of the control run without a bound.
+- `picked_textures`: `pass_ms` is the thread's time now and may be above 5 ms; `cut_for_time` counts passes that ran their 4 ms, each followed by another.
+- Frame time at its draws not above the run before; the host's wait for the card not below 14 ms a frame (a recording thread no longer does the pass) [inference].
+- `longest_lock_wait_ms` not above the run before: the pass and the recording threads take the same locks.
+- Seen: textures arrive and sharpen sooner; no new flicker.

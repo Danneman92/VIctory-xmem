@@ -1,6 +1,7 @@
 # The passes over textures picked by index, off the threads that record the frame
 
-A design, not built. What it rests on was read in source on 2026-12-02 (`draw.rs` `heap_textures`,
+Built on 2026-12-02 (`crates/victory-gpu/src/texture/pass.rs`); what was built and where it differs is in
+`docs/ARCHITECTURE-PERF.md`, section 10. What the design rests on was read in source (`draw.rs` `heap_textures`,
 `descriptor/host.rs` `TextureQueue`, `texture/ahead.rs`, `host.rs` `prelude`); what was not read is marked
 `[inference]`.
 
