@@ -788,6 +788,9 @@ pub(crate) fn write_physical(pages: &[usize], offset: usize, data: &[u8]) -> boo
         let Some(at) = slice.section.window(slice.index, *n) else {
             return false;
         };
+        // The run's pages held: a move of them waits for the copy, and one
+        // under way is waited out (their window is read-only meanwhile).
+        let _held = victory_gpu::um::hold_window(at + within, k);
         // SAFETY: bytes of the pool's view, which `runs` holds; the title's
         // other uses of them race as on the console.
         unsafe {
@@ -806,6 +809,8 @@ pub(crate) struct PageWindow {
     #[expect(dead_code, reason = "held for the view")]
     section: Arc<Section>,
     len: usize,
+    /// No move of the pages begins while the window is written.
+    _held: victory_gpu::um::WindowHold,
 }
 
 impl PageWindow {
@@ -830,10 +835,12 @@ pub(crate) fn page_window(pages: &[usize], offset: usize, len: usize) -> Option<
     let [(slice, n)] = runs.as_slice() else {
         return None;
     };
+    let at = slice.section.window(slice.index, *n)? + offset % PAGE;
     Some(PageWindow {
-        at: slice.section.window(slice.index, *n)? + offset % PAGE,
+        at,
         section: slice.section.clone(),
         len,
+        _held: victory_gpu::um::hold_window(at, len),
     })
 }
 

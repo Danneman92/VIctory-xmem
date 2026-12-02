@@ -39,6 +39,7 @@ const NOT_PLACED: usize = 9;
 const HELD_BACK: usize = 10;
 const FREE_MB: usize = 11;
 const UP_SEEN: usize = 12;
+const KEPT_ON: usize = 13;
 
 struct Paged {
     window: usize,
@@ -50,6 +51,9 @@ struct Paged {
     flags: Box<[AtomicU8]>,
     quiet: Box<[AtomicU8]>,
     views: Box<[AtomicU32]>,
+    /// Per page: [`MOVING`] while a move of it is under way, and below that
+    /// how many [`WindowHold`]s read or write it through the pool's window.
+    holds: Box<[AtomicU32]>,
 }
 
 impl Paged {
@@ -73,7 +77,7 @@ impl Paged {
 static POOLS: RwLock<Vec<Option<Arc<Paged>>>> = RwLock::new(Vec::new());
 static HEAT: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
 static FORWARD: [AtomicU32; PAGES] = [const { AtomicU32::new(0) }; PAGES];
-static COUNTS: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
+static COUNTS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SAMPLING: AtomicBool = AtomicBool::new(false);
 static SEEN: [AtomicU64; 1 << 13] = [const { AtomicU64::new(0) }; 1 << 13];
@@ -91,6 +95,112 @@ fn pool(id: usize) -> Option<Arc<Paged>> {
         .get(id)
         .cloned()
         .flatten()
+}
+
+/// A page's move is under way ([`Paged::holds`]).
+const MOVING: u32 = 1 << 31;
+
+/// Waits while the atomic `word` holds `seen`, a value of its size (bounded:
+/// a move that takes a second or more is told, and waited for on).
+pub(super) fn wait_word<A, V>(word: &A, seen: V, what: &str) {
+    use windows_sys::Win32::System::Threading::WaitOnAddress;
+    debug_assert_eq!(size_of::<A>(), size_of::<V>());
+    let began = Instant::now();
+    // SAFETY: the address and the compared value are of the same size, and
+    // live on through the call.
+    let woken = unsafe {
+        WaitOnAddress(
+            (word as *const A).cast(),
+            (&raw const seen).cast(),
+            size_of::<V>(),
+            1000,
+        )
+    };
+    if woken == 0 && began.elapsed() >= Duration::from_secs(1) {
+        tracing::warn!(
+            what,
+            "unified memory: a page move has gone on for a second and more; waiting on"
+        );
+    }
+}
+
+/// Pages of a pool window held for reading or writing through it: no move
+/// of them begins until this is dropped. Held only for pools whose pages
+/// move (`opened`).
+pub struct WindowHold {
+    paged: Option<Arc<Paged>>,
+    pages: std::ops::Range<usize>,
+}
+
+impl Drop for WindowHold {
+    fn drop(&mut self) {
+        let Some(paged) = &self.paged else {
+            return;
+        };
+        // Write-combined stores through the window are done before the page
+        // can be taken for a move.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        for index in self.pages.clone() {
+            paged.holds[index].fetch_sub(1, Ordering::Release);
+        }
+    }
+}
+
+/// Holds the pages of `[at, at + len)` of a pool window, after any move of
+/// them under way has ended (the window shows a moving page's old frame,
+/// read-only, until then). Address ranges outside pool windows hold nothing.
+pub fn hold_window(at: usize, len: usize) -> WindowHold {
+    let found = ACTIVE.load(Ordering::Relaxed).then(|| {
+        POOLS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .flatten()
+            .find(|p| (p.window..p.window + p.bytes as usize).contains(&at))
+            .cloned()
+    });
+    let Some(paged) = found.flatten() else {
+        return WindowHold {
+            paged: None,
+            pages: 0..0,
+        };
+    };
+    let first = (at - paged.window) / K64;
+    let end = (at + len.max(1) - paged.window)
+        .div_ceil(K64)
+        .min(paged.pages());
+    for index in first..end {
+        let hold = &paged.holds[index];
+        loop {
+            let seen = hold.load(Ordering::Acquire);
+            if seen & MOVING != 0 {
+                wait_word(hold, seen, "a read or write through a pool window");
+            } else if hold
+                .compare_exchange(seen, seen + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                break;
+            }
+        }
+    }
+    WindowHold {
+        paged: Some(paged),
+        pages: first..end,
+    }
+}
+
+/// Takes the page for a move: false if a reader or writer holds it.
+fn claim(paged: &Paged, index: usize) -> bool {
+    paged.holds[index]
+        .compare_exchange(0, MOVING, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+fn unclaim(paged: &Paged, index: usize) {
+    use windows_sys::Win32::System::Threading::WakeByAddressAll;
+    paged.holds[index].fetch_and(!MOVING, Ordering::Release);
+    // SAFETY: the address of a word the Arc keeps.
+    unsafe { WakeByAddressAll(paged.holds[index].as_ptr().cast()) };
 }
 
 fn forward(page: usize) -> Option<(usize, usize)> {
@@ -119,6 +229,7 @@ pub(super) fn opened(id: usize, window: usize, bytes: u64, card: bool, combined:
             .collect(),
         quiet: bytes_of(pages),
         views: (0..pages * VIEWS).map(|_| AtomicU32::new(0)).collect(),
+        holds: (0..pages).map(|_| AtomicU32::new(0)).collect(),
     });
     let mut pools = POOLS.write().unwrap_or_else(|e| e.into_inner());
     if pools.len() <= id {
@@ -268,13 +379,22 @@ fn placed(paged: &Paged, index: usize, card: bool) {
     }
 }
 
-fn kick() {
+/// Ends the moves placed so far (`Um::settle`): only this thread waits for
+/// their copies.
+fn settle() {
     if let Some(um) = get() {
         let started = Instant::now();
-        um.place(0, 0, 0, false, false);
-        count(MOVE_MICROS, started.elapsed().as_micros() as u64);
+        um.settle();
+        let took = started.elapsed().as_micros() as u64;
+        count(MOVE_MICROS, took);
+        SETTLE_LONGEST_US.fetch_max(took, Ordering::Relaxed);
     }
 }
+
+/// Since the last frame line, the longest wait for the copies of a wave of
+/// moves ([`settle`]), in microseconds.
+pub(crate) static SETTLE_LONGEST_US: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 fn place(paged: &Paged, first: usize, n: usize, card: bool, later: bool) -> bool {
     let Some(um) = get() else {
@@ -597,12 +717,12 @@ fn tick(ticks: u64) {
             planned(seen, left, true, UP_SEEN, &mut budget);
         }
     }
-    // Moved a chunk at a time, the lock that holds off the title's first
-    // touches (`lazy::materialize`) held for one chunk: held for a whole
-    // wave, a touch waited out every page of it (some 200 µs a page, a
-    // hundred pages and more a wave: 3.4 s moving for 16,400 pages in run
-    // `play-20261201-224340`, and reads of 48 KiB of title memory that
-    // took 20 to 34 ms there) [inference: those reads waited for a wave].
+    // A page moves to a frame of the other kind, its bytes copied by the
+    // driver (RADV `radv_amdgpu_um_pool_place`), and the CPU keeps off it
+    // until the copy is done: each view of it is retired or was never
+    // mapped, and is marked moving (`lazy::moving_begin`); a first touch of
+    // it waits for the move, alone. A page with a view that cannot be kept
+    // off (write-watched, or more views than `VIEWS`) stays where it is.
     let items: Vec<(usize, usize, usize, bool, usize)> = plan
         .into_iter()
         .flat_map(|(runs, card, what)| {
@@ -610,80 +730,131 @@ fn tick(ticks: u64) {
                 .map(move |(id, first, n)| (id, first, n, card, what))
         })
         .collect();
-    let mut moved = 0u64;
-    let mut from = 0;
-    while from < items.len() {
-        let mut to = from;
-        let mut pages = 0;
-        while to < items.len() && (to == from || pages + items[to].2 <= HELD_PAGES) {
-            pages += items[to].2;
-            to += 1;
-        }
-        let chunk = &items[from..to];
-        from = to;
-        for &(id, first, n, card, _) in chunk {
-            let Some(paged) = by_id(id) else {
-                continue;
-            };
-            for index in first..first + n {
-                let views: Vec<usize> = paged
-                    .views_of(index)
-                    .filter(|&view| lazy::state(view) == lazy::Kind::Real)
-                    .collect();
-                if !views.is_empty()
-                    && views.iter().all(|&view| crate::watch::retire(view))
-                    && !card
-                {
-                    paged.flags[index].fetch_or(RETIRED, Ordering::AcqRel);
-                    paged.quiet[index].store(PROBATION, Ordering::Relaxed);
-                }
-                for view in paged.views_of(index) {
-                    lazy::moves(view);
-                }
-            }
-        }
-        let moving = lazy::moving();
-        let held = crate::clock::Instant::now();
-        for &(id, first, n, card, what) in chunk {
-            let Some(paged) = by_id(id) else {
-                continue;
-            };
-            if !place(paged, first, n, card, true) {
+    let mut ready: Vec<(usize, usize, bool, usize)> = Vec::new();
+    for &(id, first, n, card, what) in &items {
+        let Some(paged) = by_id(id) else {
+            continue;
+        };
+        for index in first..first + n {
+            let views: Vec<usize> = paged
+                .views_of(index)
+                .filter(|&view| lazy::state(view) == lazy::Kind::Real)
+                .collect();
+            if paged.flags[index].load(Ordering::Acquire) & CROWDED != 0
+                || !views.iter().all(|&view| crate::watch::retire(view))
+            {
+                count(KEPT_ON, 1);
                 continue;
             }
-            moved += n as u64;
-            count(what, n as u64);
-            if card && !paged.combined.load(Ordering::Relaxed) {
-                for index in first..first + n {
-                    paged.flags[index].fetch_and(!RETIRED, Ordering::AcqRel);
-                    if touched_by_processor(paged, index) && place(paged, index, 1, false, true) {
-                        count(DOWN_TOUCHED, 1);
-                        strike(paged, index);
+            if !views.is_empty() && !card {
+                paged.flags[index].fetch_or(RETIRED, Ordering::AcqRel);
+                paged.quiet[index].store(PROBATION, Ordering::Relaxed);
+            }
+            ready.push((id, index, card, what));
+        }
+    }
+    let mut marked: Vec<usize> = Vec::new();
+    let mut claimed: Vec<(usize, usize)> = Vec::new();
+    let mut begun: Vec<(usize, usize, bool, usize)> = Vec::new();
+    for (id, index, card, what) in ready {
+        let Some(paged) = by_id(id) else {
+            continue;
+        };
+        // A page a reader or writer of the window holds stays; one taken
+        // here waits them out (`hold_window`).
+        if !claim(paged, index) {
+            count(KEPT_ON, 1);
+            continue;
+        }
+        let from = marked.len();
+        let all = paged.views_of(index).all(|view| {
+            let begun = lazy::moving_begin(view);
+            if begun {
+                marked.push(view);
+            }
+            begun
+        });
+        if all {
+            claimed.push((id, index));
+            begun.push((id, index, card, what));
+        } else {
+            for view in marked.drain(from..) {
+                lazy::moving_end(view);
+            }
+            unclaim(paged, index);
+            count(KEPT_ON, 1);
+        }
+    }
+    let mut placing = false;
+    let mut k = 0;
+    while k < begun.len() {
+        let (id, first, card, what) = begun[k];
+        let mut n = 1;
+        while k + n < begun.len() && n < RUN && begun[k + n] == (id, first + n, card, what) {
+            n += 1;
+        }
+        k += n;
+        let Some(paged) = by_id(id) else {
+            continue;
+        };
+        // `map` holds this while it makes a view: none is made of these
+        // pages between the check that all their views are marked and their
+        // move. Held for one run at a time: a first touch (`make`) takes it
+        // too. The pool is still the one planned for (not a new one at the
+        // same window).
+        let maps = um.state();
+        let same = pool(id).is_some_and(|now| Arc::ptr_eq(&now, paged));
+        let fine = |index: usize| {
+            same && paged.flags[index].load(Ordering::Acquire) & CROWDED == 0
+                && paged.views_of(index).all(lazy::is_moving)
+        };
+        let mut at = first;
+        while at < first + n {
+            if !fine(at) {
+                count(KEPT_ON, 1);
+                at += 1;
+                continue;
+            }
+            let mut m = 1;
+            while at + m < first + n && fine(at + m) {
+                m += 1;
+            }
+            placing = true;
+            if place(paged, at, m, card, true) {
+                count(what, m as u64);
+                if card && !paged.combined.load(Ordering::Relaxed) {
+                    for index in at..at + m {
+                        paged.flags[index].fetch_and(!RETIRED, Ordering::AcqRel);
+                        if touched_by_processor(paged, index) && place(paged, index, 1, false, true)
+                        {
+                            count(DOWN_TOUCHED, 1);
+                            strike(paged, index);
+                        }
                     }
                 }
             }
+            at += m;
         }
-        MOVING_HELD_LONGEST_US.fetch_max(held.elapsed().as_micros() as u64, Ordering::Relaxed);
-        drop(moving);
+        drop(maps);
+    }
+    // Also after a move that failed part way: its submitted copies end here.
+    if placing {
+        settle();
+    }
+    for (id, index) in claimed {
+        if let Some(paged) = by_id(id) {
+            unclaim(paged, index);
+        }
+    }
+    for view in marked {
+        lazy::moving_end(view);
     }
     for (id, index) in struck {
         if let Some(paged) = by_id(id) {
             strike(paged, index);
         }
     }
-    if moved != 0 {
-        kick();
-    }
 }
-
-/// The most pages moved with the lock that holds off the title's first
-/// touches held ([`lazy::moving`]): about 200 µs a page, some 3 ms.
-const HELD_PAGES: usize = 16;
-
-/// Since the last frame line, the longest the lock that holds off the
-/// title's first touches was held for a chunk of moves, in microseconds.
-pub(crate) static MOVING_HELD_LONGEST_US: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
 
 fn touched_by_processor(paged: &Paged, index: usize) -> bool {
     paged
@@ -754,7 +925,7 @@ pub(super) fn line() -> Option<String> {
         }
     }
     Some(format!(
-        "page residency: {} MB of {} MB of paged title memory on the card, card room for the title {} MB, {} MB of the card free; since the start {} pages moved up ({} of them seen by the card, never touched by the CPU), {} down cold, {} down for room, {} down when the processor touched them, {} taken from the processor to watch, {} touched while watched or up, {} not moved by the driver, {:.1} s moving; {} pages wait for room; pools (MB on the card/read by the card lately/touched by the processor/all):{text}",
+        "page residency: {} MB of {} MB of paged title memory on the card, card room for the title {} MB, {} MB of the card free; since the start {} pages moved up ({} of them seen by the card, never touched by the CPU), {} down cold, {} down for room, {} down when the processor touched them, {} taken from the processor to watch, {} touched while watched or up, {} not moved by the driver, {} not moved as a view of theirs could not be kept off the CPU, {:.1} s moving; {} pages wait for room; pools (MB on the card/read by the card lately/touched by the processor/all):{text}",
         card * K64 >> 20,
         pages * K64 >> 20,
         get().and_then(|um| um.vram).map_or(0, |v| v.1 >> 20),
@@ -767,6 +938,7 @@ pub(super) fn line() -> Option<String> {
         n[RETIRINGS],
         n[STRUCK],
         n[NOT_PLACED],
+        n[KEPT_ON],
         n[MOVE_MICROS] as f64 / 1e6,
         n[HELD_BACK],
     ))

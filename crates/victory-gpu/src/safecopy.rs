@@ -150,21 +150,25 @@ unsafe fn through(dst: *mut u8, src: *const u8, len: usize) -> bool {
         let (from, n) = run(src as usize + done, len - done);
         let (to, m) = run(dst as usize + done, len - done);
         let n = n.min(m);
-        let from = match from {
-            Piece::Plain => src as usize + done,
+        let at = dst as usize + done;
+        // A read or write through a pool window holds its pages: no move of
+        // them begins meanwhile, and one under way is waited out (the window
+        // shows a moving page's old frame, read-only, until it ends).
+        let (from, _read) = match from {
+            Piece::Plain => (src as usize + done, None),
             Piece::Through(window) => {
                 read_through(n);
                 crate::um::residency::read_through(src as usize + done, n);
-                window
+                (window, Some(crate::um::hold_window(window, n)))
             }
             Piece::Hole => {
                 refused();
                 return false;
             }
         };
-        let (to, told) = match to {
-            Piece::Plain => (dst as usize + done, false),
-            Piece::Through(window) => (window, true),
+        let (to, written) = match to {
+            Piece::Plain => (at, None),
+            Piece::Through(window) => (window, Some(crate::um::hold_window(window, n))),
             Piece::Hole => {
                 refused();
                 return false;
@@ -173,9 +177,10 @@ unsafe fn through(dst: *mut u8, src: *const u8, len: usize) -> bool {
         if unsafe { victory_safe_copy(to as *mut u8, from as *const u8, n) } == 0 {
             return false;
         }
-        if told {
+        if written.is_some() {
+            drop(written);
             wrote_through(n);
-            crate::watch::written_through(dst as usize + done, n);
+            crate::watch::written_through(at, n);
         }
         done += n;
     }
@@ -190,11 +195,11 @@ pub(crate) unsafe fn read_wc(dst: *mut u8, src: *const u8, len: usize) -> bool {
     let mut done = 0;
     while done < len {
         let (from, n) = run(src as usize + done, len - done);
-        let from = match from {
-            Piece::Plain => src as usize + done,
+        let (from, _read) = match from {
+            Piece::Plain => (src as usize + done, None),
             Piece::Through(window) => {
                 read_through(n);
-                window
+                (window, Some(crate::um::hold_window(window, n)))
             }
             Piece::Hole => {
                 refused();

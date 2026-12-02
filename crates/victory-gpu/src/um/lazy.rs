@@ -10,6 +10,9 @@ const EAGER: u64 = 1 << 4;
 const SEEN: u64 = 1 << 5;
 const KEPT: u64 = 1 << 6;
 const ZAPPED: u64 = 1 << 7;
+/// A move of the page's frame is under way ([`moving_begin`]): the CPU
+/// keeps off the page until it ends.
+const MOVING: u64 = 1 << 63;
 const POOL: u32 = 8;
 const POOLS: usize = 1 << 16;
 const INDEX: u32 = 24;
@@ -20,7 +23,6 @@ static WINDOWS: [AtomicUsize; POOLS] = [const { AtomicUsize::new(0) }; POOLS];
 static SIZES: [AtomicU64; POOLS] = [const { AtomicU64::new(0) }; POOLS];
 static WARMED: [AtomicU64; POOLS] = [const { AtomicU64::new(0) }; POOLS];
 static WARMING: RwLock<()> = RwLock::new(());
-static MOVING: RwLock<()> = RwLock::new(());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static WANT: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
 static ONWARD: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
@@ -235,6 +237,14 @@ fn unlock(page: usize, entry: u64) {
     TABLE[page].store(entry & !BUSY, Ordering::Release);
 }
 
+/// [`lock`] if nobody holds the page now. The mover and the retirer take
+/// this: they hold other locks (the retirer the write watch's guards) that a
+/// holder of the page may wait for.
+fn try_lock(page: usize) -> Option<u64> {
+    let entry = TABLE[page].fetch_or(BUSY, Ordering::AcqRel);
+    (entry & BUSY == 0).then_some(entry)
+}
+
 fn kind(entry: u64) -> Kind {
     if entry & EAGER != 0 {
         Kind::Plain
@@ -251,12 +261,29 @@ fn kind(entry: u64) -> Kind {
     }
 }
 
+fn index(entry: u64) -> u64 {
+    (entry & !MOVING) >> INDEX
+}
+
 fn through(entry: u64, at: usize) -> Option<usize> {
     if entry & (BOUND | EAGER) != BOUND {
         return None;
     }
     let window = WINDOWS[(entry >> POOL) as usize & (POOLS - 1)].load(Ordering::Acquire);
-    (window != 0).then(|| window + (entry >> INDEX) as usize * K64 + (at & (K64 - 1)))
+    (window != 0).then(|| window + index(entry) as usize * K64 + (at & (K64 - 1)))
+}
+
+/// Waits until no move of the page is under way, for that page alone.
+fn wait_moving(page: usize) {
+    let waited = crate::clock::Instant::now();
+    loop {
+        let entry = TABLE[page].load(Ordering::Acquire);
+        if entry & MOVING == 0 {
+            break;
+        }
+        super::residency::wait_word(&TABLE[page], entry, "a first touch of title memory");
+    }
+    MOVING_WAIT_LONGEST_US.fetch_max(waited.elapsed().as_micros() as u64, Ordering::Relaxed);
 }
 
 fn entry(at: usize) -> u64 {
@@ -533,7 +560,7 @@ pub fn bind(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
                 if seen {
                     count(NOW_SEEN, 1);
                 }
-                e & (HELD | REAL)
+                e & (HELD | REAL | MOVING)
                     | BOUND
                     | if seen { SEEN } else { 0 }
                     | (id as u64) << POOL
@@ -589,7 +616,7 @@ pub fn unbind(at: usize, len: usize) -> Option<bool> {
                 )
             } != 0;
         }
-        unlock(first + k, e & (HELD | EAGER));
+        unlock(first + k, e & (HELD | EAGER | MOVING));
     }
     Some(ok)
 }
@@ -638,7 +665,7 @@ fn make(entry: u64, base: usize) -> bool {
         return false;
     }
     let protection = READ_WRITE | if entry & SEEN == 0 { HIDDEN } else { 0 };
-    if !um.show_as(memory, (entry >> INDEX) * K64 as u64, K64, base, protection) {
+    if !um.show_as(memory, index(entry) * K64 as u64, K64, base, protection) {
         unsafe {
             mem::VirtualFree(
                 base as *mut c_void,
@@ -653,12 +680,66 @@ fn make(entry: u64, base: usize) -> bool {
     true
 }
 
-pub(super) fn moving() -> std::sync::RwLockWriteGuard<'static, ()> {
-    MOVING.write().unwrap_or_else(|e| e.into_inner())
+/// Marks the view of a pool page at title address `at` for a move of the
+/// page: whether it is lazily bound and kept off the CPU (never touched, or
+/// retired). A first touch then waits until [`moving_end`]. A retired view
+/// loses its mapping here, which shows the frame the page leaves: the frame
+/// is given back after the move, and nothing of the title's may still reach
+/// it; the view is made again at its next touch (`ZAPPED`), on the page's
+/// frame of then.
+pub(super) fn moving_begin(at: usize) -> bool {
+    if at >= SPACE.1 || !ACTIVE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let page = at >> 16;
+    let Some(entry) = try_lock(page) else {
+        return false;
+    };
+    if entry & (BOUND | EAGER | REAL) != BOUND {
+        unlock(page, entry);
+        return false;
+    }
+    if entry & KEPT != 0
+        && unsafe {
+            mem::VirtualFree(
+                (page << 16) as *mut c_void,
+                K64,
+                mem::MEM_RELEASE | mem::MEM_PRESERVE_PLACEHOLDER,
+            )
+        } == 0
+    {
+        unlock(page, entry);
+        return false;
+    }
+    let entry = if entry & KEPT != 0 {
+        (entry & !KEPT) | ZAPPED
+    } else {
+        entry
+    };
+    unlock(page, entry | MOVING);
+    true
 }
 
-/// Since the last frame line, the longest a first touch of title memory
-/// waited for page moves to end ([`moving`]), in microseconds.
+/// Whether the view at `at` is marked for a move ([`moving_begin`]).
+pub(super) fn is_moving(at: usize) -> bool {
+    entry(at) & MOVING != 0
+}
+
+/// Ends the move of the view at `at`, and wakes what waits for it.
+pub(super) fn moving_end(at: usize) {
+    use windows_sys::Win32::System::Threading::WakeByAddressAll;
+    if at >= SPACE.1 {
+        return;
+    }
+    let page = at >> 16;
+    let entry = lock(page);
+    unlock(page, entry & !MOVING);
+    // SAFETY: the address of a static.
+    unsafe { WakeByAddressAll(TABLE[page].as_ptr().cast()) };
+}
+
+/// Since the last frame line, the longest the CPU waited for the move of a
+/// page it touched ([`moving_begin`]), in microseconds.
 pub(crate) static MOVING_WAIT_LONGEST_US: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn materialize(at: usize) -> bool {
@@ -666,8 +747,7 @@ pub(crate) fn materialize(at: usize) -> bool {
         return false;
     }
     let page = at >> 16;
-    let mut still = None;
-    let (entry, kept) = loop {
+    let entry = loop {
         let entry = lock(page);
         if entry & (BOUND | EAGER) != BOUND {
             unlock(page, entry);
@@ -677,16 +757,15 @@ pub(crate) fn materialize(at: usize) -> bool {
             unlock(page, entry);
             return true;
         }
-        let kept = entry & KEPT != 0;
-        if (kept && entry & ZAPPED == 0) || still.is_some() {
-            break (entry, kept);
+        if entry & MOVING == 0 {
+            break entry;
         }
         unlock(page, entry);
-        let waited = crate::clock::Instant::now();
-        still = Some(MOVING.read().unwrap_or_else(|e| e.into_inner()));
-        MOVING_WAIT_LONGEST_US.fetch_max(waited.elapsed().as_micros() as u64, Ordering::Relaxed);
+        wait_moving(page);
     };
-    let made = if kept {
+    // A retired view gets its access back; one whose mapping a move took
+    // ([`moving_begin`]) is made again, as one never touched.
+    let made = if entry & KEPT != 0 {
         let mut old = 0;
         unsafe {
             mem::VirtualProtect((page << 16) as *const c_void, K64, mem::PAGE_READWRITE, &mut old)
@@ -695,9 +774,6 @@ pub(crate) fn materialize(at: usize) -> bool {
     } else {
         make(entry, page << 16)
     };
-    if made && still.is_some() {
-        unsafe { ((page << 16) as *const u8).read_volatile() };
-    }
     unlock(
         page,
         if made {
@@ -724,7 +800,9 @@ pub(crate) fn retire(at: usize) -> bool {
         return false;
     }
     let page = at >> 16;
-    let entry = lock(page);
+    let Some(entry) = try_lock(page) else {
+        return false;
+    };
     if entry & (BOUND | REAL | EAGER) != BOUND | REAL {
         unlock(page, entry);
         return false;
@@ -740,22 +818,6 @@ pub(crate) fn retire(at: usize) -> bool {
         count(RETIRED, 1);
     }
     kept
-}
-
-pub(super) fn moves(at: usize) {
-    if at >= SPACE.1 {
-        return;
-    }
-    let page = at >> 16;
-    let entry = lock(page);
-    unlock(
-        page,
-        if entry & (BOUND | KEPT) == BOUND | KEPT {
-            entry | ZAPPED
-        } else {
-            entry
-        },
-    );
 }
 
 pub(crate) fn each_pending(at: usize, len: usize, mut f: impl FnMut(usize)) {

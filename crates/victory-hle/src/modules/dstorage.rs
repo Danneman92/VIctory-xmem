@@ -1601,7 +1601,12 @@ fn into_bound(
     let window = victory_gpu::um::lazy::linear(at, len)
         .filter(|&window| !victory_gpu::um::window_on_card(window, len));
     let filled = match window {
-        Some(window) => fill(unsafe { std::slice::from_raw_parts_mut(window as *mut u8, len) }),
+        Some(window) => {
+            // The window's pages held while written: a move of them waits,
+            // and one under way is waited out (read-only meanwhile).
+            let _held = victory_gpu::um::hold_window(window, len);
+            fill(unsafe { std::slice::from_raw_parts_mut(window as *mut u8, len) })
+        }
         None => {
             let mut data = vec![0; len];
             fill(&mut data).and_then(|n| {

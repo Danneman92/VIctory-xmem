@@ -308,7 +308,7 @@ index 0000000..ec14814
 +
 +#endif
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
-index ea78270..750f8d1 100644
+index ea78270..cbc4c67 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
 @@ -14,6 +14,7 @@
@@ -319,24 +319,41 @@ index ea78270..750f8d1 100644
  #include <inttypes.h>
  #include <pthread.h>
  #include <unistd.h>
-@@ -22,8 +23,10 @@
+@@ -22,8 +23,11 @@
  #include <sys/mman.h>
  #include "ac_linux_drm.h"
  
 +#include "radv_um.h"
++#include "sid.h"
  #include "util/os_drm.h"
  #include "util/os_time.h"
 +#include "util/rb_tree.h"
  #include "util/u_atomic.h"
  #include "util/u_math.h"
  #include "util/u_memory.h"
-@@ -348,6 +351,1392 @@ radv_amdgpu_global_bo_list_del(struct radv_amdgpu_winsys *ws, struct radv_amdgpu
+@@ -38,7 +42,7 @@ radv_amdgpu_bo_va_op(struct radv_amdgpu_winsys *ws, uint32_t bo_handle, uint64_t
+    int r;
+ 
+    if (bo_handle) {
+-      flags = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_EXECUTABLE;
++      flags = (internal_flags & AMDGPU_VM_DELAY_UPDATE) | AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_EXECUTABLE;
+ 
+       if ((bo_flags & RADEON_FLAG_GL2_BYPASS) && ws->info.gfx_level >= GFX9)
+          flags |= AMDGPU_VM_MTYPE_UC;
+@@ -348,6 +352,1823 @@ radv_amdgpu_global_bo_list_del(struct radv_amdgpu_winsys *ws, struct radv_amdgpu
     u_rwlock_wrunlock(&ws->global_bo_list.lock);
  }
  
 +
 +#define RADV_AMDGPU_UM_ZERO_SIZE (32ull << 20)
 +#define RADV_AMDGPU_UM_PAD       4096ull
++
++/* Page moves. A copy submit takes one IB slot of the move buffer and maps the frames it copies from and to in the
++ * two halves of the copy window. CP DMA moves at most 32767 bytes a packet on GFX11, so a page goes in pieces. */
++#define RADV_AMDGPU_UM_SLOT_DW     2048u
++#define RADV_AMDGPU_UM_COPY_SIDE   (4ull << 20)
++#define RADV_AMDGPU_UM_COPY_PIECE  16384u
++#define RADV_AMDGPU_UM_FREE_FRAMES 256u
 +
 +struct radv_amdgpu_um_alias {
 +   struct rb_node node;
@@ -379,6 +396,7 @@ index ea78270..750f8d1 100644
 +   }
 +   free(bo->um_page_handles);
 +   free(bo->um_page_maps);
++   free(bo->um_page_seq);
 +   free(bo->um_page_card);
 +   FREE(bo);
 +}
@@ -411,7 +429,7 @@ index ea78270..750f8d1 100644
 +      rb_tree_init(&um->shown);
 +      list_inithead(&um->mirrors);
 +      list_inithead(&um->pools);
-+      simple_mtx_init(&um->kick_lock, mtx_plain);
++      simple_mtx_init(&um->move_lock, mtx_plain);
 +      um->next = radv_amdgpu_um_first;
 +      radv_amdgpu_um_first = um;
 +   }
@@ -462,13 +480,23 @@ index ea78270..750f8d1 100644
 +      list_del(&pool->um_pool_link);
 +      radv_amdgpu_um_pool_free(ws, pool);
 +   }
-+   if (um->kick_ready) {
-+      radv_amdgpu_bo_va_op(ws, um->kick_handle, 0, 4096, um->kick_va, 0, 0, AMDGPU_VA_OP_UNMAP);
-+      ac_drm_va_range_free(um->kick_va_handle);
-+      radv_amdgpu_um_page_close(ws, um->kick_handle);
-+      ac_drm_cs_ctx_free(ws->dev, um->kick_ctx);
++   for (uint32_t i = 0; i < um->retiring_count; i++)
++      radv_amdgpu_um_page_close(ws, um->retiring[i].frame.handle);
++   for (uint32_t i = 0; i < um->free_count; i++)
++      radv_amdgpu_um_page_close(ws, um->free_frames[i].handle);
++   free(um->retiring);
++   free(um->free_frames);
++   if (um->mover_ready) {
++      munmap(um->move_ib, RADV_AMDGPU_UM_MOVE_SLOTS * RADV_AMDGPU_UM_SLOT_DW * 4);
++      radv_amdgpu_bo_va_op(ws, um->move_ib_handle, 0, RADV_AMDGPU_UM_MOVE_SLOTS * RADV_AMDGPU_UM_SLOT_DW * 4,
++                           um->move_ib_va, 0, 0, AMDGPU_VA_OP_UNMAP);
++      ac_drm_va_range_free(um->move_ib_va_handle);
++      radv_amdgpu_um_page_close(ws, um->move_ib_handle);
++      radv_amdgpu_bo_va_op(ws, 0, 0, 2 * RADV_AMDGPU_UM_COPY_SIDE, um->copy_va, 0, 0, AMDGPU_VA_OP_CLEAR);
++      ac_drm_va_range_free(um->copy_va_handle);
++      ac_drm_cs_ctx_free(ws->dev, um->move_ctx);
 +   }
-+   simple_mtx_destroy(&um->kick_lock);
++   simple_mtx_destroy(&um->move_lock);
 +   simple_mtx_destroy(&um->lock);
 +   u_rwlock_destroy(&um->bo_lock);
 +   free(um->bos);
@@ -630,7 +658,7 @@ index ea78270..750f8d1 100644
 +      const uint64_t within = offset % RADV_AMDGPU_UM_ZERO_SIZE;
 +      const uint64_t chunk = MIN2(size, RADV_AMDGPU_UM_ZERO_SIZE - within);
 +      int r = radv_amdgpu_bo_va_op(ws, zero_handle, within, chunk, base_va + offset, RADEON_FLAG_READ_ONLY,
-+                                   0, ops);
++                                   um->va_delay ? AMDGPU_VM_DELAY_UPDATE : 0, ops);
 +      if (r)
 +         return r;
 +
@@ -642,11 +670,12 @@ index ea78270..750f8d1 100644
 +}
 +
 +static int
-+radv_amdgpu_um_bo_va(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_winsys_bo *bo, uint64_t bo_offset,
-+                     uint64_t size, uint64_t va)
++radv_amdgpu_um_bo_va(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, struct radv_amdgpu_winsys_bo *bo,
++                     uint64_t bo_offset, uint64_t size, uint64_t va)
 +{
++   const uint64_t delay = um->va_delay ? AMDGPU_VM_DELAY_UPDATE : 0;
 +   if (!bo->um_paged)
-+      return radv_amdgpu_bo_va_op(ws, bo->bo_handle, bo_offset, size, va, bo->flags & RADEON_FLAG_GL2_BYPASS, 0,
++      return radv_amdgpu_bo_va_op(ws, bo->bo_handle, bo_offset, size, va, bo->flags & RADEON_FLAG_GL2_BYPASS, delay,
 +                                  AMDGPU_VA_OP_REPLACE);
 +
 +   const uint64_t grain = 1ull << bo->um_grain;
@@ -655,7 +684,8 @@ index ea78270..750f8d1 100644
 +      const uint64_t page = (bo_offset + done) >> bo->um_grain;
 +      const uint64_t within = (bo_offset + done) & (grain - 1);
 +      const uint64_t n = MIN2(size - done, grain - within);
-+      int r = radv_amdgpu_bo_va_op(ws, bo->um_page_handles[page], within, n, va + done, 0, 0, AMDGPU_VA_OP_REPLACE);
++      int r =
++         radv_amdgpu_bo_va_op(ws, bo->um_page_handles[page], within, n, va + done, 0, delay, AMDGPU_VA_OP_REPLACE);
 +      if (r)
 +         result = r;
 +      done += n;
@@ -670,7 +700,7 @@ index ea78270..750f8d1 100644
 +   if (!bo)
 +      return radv_amdgpu_um_mirror_zero(ws, um, base_va, offset, size, AMDGPU_VA_OP_REPLACE);
 +
-+   return radv_amdgpu_um_bo_va(ws, bo, bo_offset, size, base_va + offset);
++   return radv_amdgpu_um_bo_va(ws, um, bo, bo_offset, size, base_va + offset);
 +}
 +
 +static struct radv_amdgpu_um_range
@@ -1130,6 +1160,78 @@ index ea78270..750f8d1 100644
 +   return NULL;
 +}
 +
++static bool
++radv_amdgpu_um_frame_create(struct radv_amdgpu_winsys *ws, bool card, uint64_t bytes, struct radv_amdgpu_um_frame *frame)
++{
++   union drm_amdgpu_gem_create create = {0};
++   union drm_amdgpu_gem_mmap map = {0};
++
++   create.in.bo_size = bytes;
++   create.in.alignment = bytes % 65536 ? 4096 : 65536;
++   create.in.domains = card ? AMDGPU_GEM_DOMAIN_VRAM : AMDGPU_GEM_DOMAIN_GTT;
++   create.in.domain_flags =
++      AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED | AMDGPU_GEM_CREATE_EXPLICIT_SYNC | AMDGPU_GEM_CREATE_VM_ALWAYS_VALID;
++   if (drm_ioctl_write_read(ws->fd, DRM_AMDGPU_GEM_CREATE, &create, sizeof(create)))
++      return false;
++
++   map.in.handle = create.out.handle;
++   if (drm_ioctl_write_read(ws->fd, DRM_AMDGPU_GEM_MMAP, &map, sizeof(map))) {
++      radv_amdgpu_um_page_close(ws, create.out.handle);
++      return false;
++   }
++
++   frame->handle = create.out.handle;
++   frame->size = bytes;
++   frame->map = map.out.addr_ptr;
++   frame->card = card;
++   return true;
++}
++
++/* A frame for a page that moves to the card or off it. A VRAM frame a page left lately is taken first: a new one is
++ * cleared by the kernel, and the clear's fence goes on the reservation all pages share with KERNEL usage, which every
++ * CPU fault on a page waits for (amdgpu_bo_create). Called with um->lock held. */
++static bool
++radv_amdgpu_um_frame_take(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, bool card, uint64_t bytes,
++                          struct radv_amdgpu_um_frame *frame)
++{
++   if (card) {
++      for (uint32_t i = um->free_count; i > 0; i--) {
++         if (um->free_frames[i - 1].size == bytes) {
++            *frame = um->free_frames[i - 1];
++            um->free_frames[i - 1] = um->free_frames[--um->free_count];
++            um->free_card_bytes -= bytes;
++            return true;
++         }
++      }
++   }
++   return radv_amdgpu_um_frame_create(ws, card, bytes, frame);
++}
++
++/* Gives back a frame no CPU or GPU address of a page shows any more. Up to RADV_AMDGPU_UM_FREE_FRAMES VRAM frames
++ * are kept for later moves to the card; others are closed (a GTT frame is made again without a fence). Called with
++ * um->lock held. */
++static void
++radv_amdgpu_um_frame_put(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um,
++                         const struct radv_amdgpu_um_frame *frame)
++{
++   if (frame->card && um->free_count < RADV_AMDGPU_UM_FREE_FRAMES) {
++      if (um->free_count == um->free_capacity) {
++         const uint32_t capacity = MAX2(32, um->free_capacity * 2);
++         void *frames = realloc(um->free_frames, capacity * sizeof(*um->free_frames));
++         if (frames) {
++            um->free_frames = frames;
++            um->free_capacity = capacity;
++         }
++      }
++      if (um->free_count < um->free_capacity) {
++         um->free_frames[um->free_count++] = *frame;
++         um->free_card_bytes += frame->size;
++         return;
++      }
++   }
++   radv_amdgpu_um_page_close(ws, frame->handle);
++}
++
 +static VkResult
 +radv_amdgpu_um_pool_create(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, uint64_t grain, uint64_t size,
 +                           bool card, void **out)
@@ -1148,8 +1250,9 @@ index ea78270..750f8d1 100644
 +   bo->um_page_count = DIV_ROUND_UP(size, grain);
 +   bo->um_page_handles = calloc(bo->um_page_count, sizeof(*bo->um_page_handles));
 +   bo->um_page_maps = calloc(bo->um_page_count, sizeof(*bo->um_page_maps));
++   bo->um_page_seq = calloc(bo->um_page_count, sizeof(*bo->um_page_seq));
 +   bo->um_page_card = calloc(bo->um_page_count, sizeof(*bo->um_page_card));
-+   if (!bo->um_page_handles || !bo->um_page_maps || !bo->um_page_card) {
++   if (!bo->um_page_handles || !bo->um_page_maps || !bo->um_page_seq || !bo->um_page_card) {
 +      radv_amdgpu_um_pool_free(ws, bo);
 +      return VK_ERROR_OUT_OF_HOST_MEMORY;
 +   }
@@ -1161,40 +1264,36 @@ index ea78270..750f8d1 100644
 +   }
 +   bo->um_window = window;
 +
++   uint64_t on_card = 0;
 +   for (uint32_t i = 0; i < bo->um_page_count; i++) {
 +      const uint64_t bytes = radv_amdgpu_um_page_size(bo, i);
-+      union drm_amdgpu_gem_create create = {0};
-+      union drm_amdgpu_gem_mmap map = {0};
++      struct radv_amdgpu_um_frame frame;
 +
-+      create.in.bo_size = bytes;
-+      create.in.alignment = bytes == grain ? 65536 : 4096;
-+      create.in.domains = AMDGPU_GEM_DOMAIN_GTT | (card ? AMDGPU_GEM_DOMAIN_VRAM : 0);
-+      create.in.domain_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED | AMDGPU_GEM_CREATE_EXPLICIT_SYNC |
-+                               AMDGPU_GEM_CREATE_VM_ALWAYS_VALID;
-+      if (drm_ioctl_write_read(ws->fd, DRM_AMDGPU_GEM_CREATE, &create, sizeof(create))) {
++      /* A card pool's page that finds no room on the card starts in GTT, as the kernel placed such pages before. */
++      if (!(card && radv_amdgpu_um_frame_create(ws, true, bytes, &frame)) &&
++          !radv_amdgpu_um_frame_create(ws, false, bytes, &frame)) {
 +         fprintf(stderr, "radv/amdgpu: Failed to allocate page %u of %u of a unified memory pool (%d).\n", i,
 +                 bo->um_page_count, errno);
 +         radv_amdgpu_um_pool_free(ws, bo);
 +         return card ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_ERROR_OUT_OF_HOST_MEMORY;
 +      }
-+      bo->um_page_handles[i] = create.out.handle;
-+      bo->um_page_card[i] = card;
++      bo->um_page_handles[i] = frame.handle;
++      bo->um_page_maps[i] = frame.map;
++      bo->um_page_card[i] = frame.card;
++      if (frame.card)
++         on_card += bytes;
 +
-+      map.in.handle = create.out.handle;
-+      if (drm_ioctl_write_read(ws->fd, DRM_AMDGPU_GEM_MMAP, &map, sizeof(map)) ||
-+          mmap((char *)window + (uint64_t)i * grain, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ws->fd,
-+               map.out.addr_ptr) == MAP_FAILED) {
++      if (mmap((char *)window + (uint64_t)i * grain, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ws->fd,
++               frame.map) == MAP_FAILED) {
 +         fprintf(stderr, "radv/amdgpu: Failed to map page %u of a unified memory pool (%d).\n", i, errno);
 +         radv_amdgpu_um_pool_free(ws, bo);
 +         return VK_ERROR_MEMORY_MAP_FAILED;
 +      }
-+      bo->um_page_maps[i] = map.out.addr_ptr;
 +   }
 +
 +   simple_mtx_lock(&um->lock);
 +   list_addtail(&bo->um_pool_link, &um->pools);
-+   if (card)
-+      um->card_bytes += size;
++   um->card_bytes += on_card;
 +   simple_mtx_unlock(&um->lock);
 +
 +   *out = window;
@@ -1202,104 +1301,425 @@ index ea78270..750f8d1 100644
 +}
 +
 +static void
-+radv_amdgpu_um_kick(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, bool wait)
++radv_amdgpu_um_done(struct radv_amdgpu_um *um, uint64_t seq)
 +{
-+   const unsigned dwords = 64;
-+
-+   simple_mtx_lock(&um->kick_lock);
-+   if (!um->kick_ready && !um->kick_failed) {
-+      union drm_amdgpu_gem_create create = {0};
-+      union drm_amdgpu_gem_mmap map = {0};
-+      uint32_t ctx = 0;
-+      bool ready = false;
-+
-+      um->kick_failed = true;
-+      create.in.bo_size = 4096;
-+      create.in.alignment = 4096;
-+      create.in.domains = AMDGPU_GEM_DOMAIN_GTT;
-+      create.in.domain_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED | AMDGPU_GEM_CREATE_VM_ALWAYS_VALID;
-+      if (!ac_drm_cs_ctx_create2(ws->dev, AMDGPU_CTX_PRIORITY_NORMAL, &ctx)) {
-+         if (!drm_ioctl_write_read(ws->fd, DRM_AMDGPU_GEM_CREATE, &create, sizeof(create))) {
-+            map.in.handle = create.out.handle;
-+            uint32_t *ib = MAP_FAILED;
-+            if (!drm_ioctl_write_read(ws->fd, DRM_AMDGPU_GEM_MMAP, &map, sizeof(map)))
-+               ib = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ws->fd, map.out.addr_ptr);
-+            if (ib != MAP_FAILED) {
-+               for (unsigned i = 0; i < dwords; i++)
-+                  ib[i] = ws->info.gfx_ib_pad_with_type2 ? 0x80000000u : 0xffff1000u;
-+               munmap(ib, 4096);
-+               if (!ac_drm_va_range_alloc(ws->dev, amdgpu_gpu_va_range_general, 4096, 4096, 0, &um->kick_va,
-+                                          &um->kick_va_handle, AMDGPU_VA_RANGE_HIGH)) {
-+                  if (!radv_amdgpu_bo_va_op(ws, create.out.handle, 0, 4096, um->kick_va, 0, 0, AMDGPU_VA_OP_MAP))
-+                     ready = true;
-+                  else
-+                     ac_drm_va_range_free(um->kick_va_handle);
-+               }
-+            }
-+            if (!ready)
-+               radv_amdgpu_um_page_close(ws, create.out.handle);
-+         }
-+         if (!ready)
-+            ac_drm_cs_ctx_free(ws->dev, ctx);
-+      }
-+      if (ready) {
-+         um->kick_ctx = ctx;
-+         um->kick_handle = create.out.handle;
-+         um->kick_ready = true;
-+         um->kick_failed = false;
-+      } else {
-+         fprintf(stderr, "radv/amdgpu: Unified memory pages move with the title's next submission only.\n");
-+      }
++   uint64_t done = p_atomic_read(&um->move_done_seq);
++   while (done < seq) {
++      const uint64_t was = p_atomic_cmpxchg(&um->move_done_seq, done, seq);
++      if (was == done)
++         break;
++      done = was;
 +   }
-+   if (um->kick_ready) {
-+      struct drm_amdgpu_cs_chunk_ib ib = {0};
-+      struct drm_amdgpu_cs_chunk chunk = {0};
-+      uint64_t seq = 0;
-+
-+      ib.va_start = um->kick_va;
-+      ib.ib_bytes = dwords * 4;
-+      ib.ip_type = AMDGPU_HW_IP_GFX;
-+      chunk.chunk_id = AMDGPU_CHUNK_ID_IB;
-+      chunk.length_dw = sizeof(ib) / 4;
-+      chunk.chunk_data = (uintptr_t)&ib;
-+      if (!ac_drm_cs_submit_raw2(ws->dev, um->kick_ctx, 0, 1, &chunk, &seq)) {
-+         um->kicks++;
-+         if (wait) {
-+            uint32_t expired = 0;
-+            ac_drm_cs_query_fence_status(ws->dev, um->kick_ctx, AMDGPU_HW_IP_GFX, 0, 0, seq, 1000000000ull, 0,
-+                                         &expired);
-+         }
-+      }
-+   }
-+   simple_mtx_unlock(&um->kick_lock);
 +}
 +
-+static unsigned
++/* Waits up to `timeout` ns for the page copy `seq`, with no lock held: whether it is done. */
++static bool
++radv_amdgpu_um_wait(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, uint64_t seq, uint64_t timeout)
++{
++   uint32_t expired = 0;
++
++   if (seq <= p_atomic_read(&um->move_done_seq))
++      return true;
++   int r = ac_drm_cs_query_fence_status(ws->dev, um->move_ctx, AMDGPU_HW_IP_GFX, 0, 0, seq, timeout, 0, &expired);
++   if (r) {
++      /* A lost context: the copy is not coming. Waiting on would wait forever. */
++      fprintf(stderr, "radv/amdgpu: Waiting for a unified memory page copy failed (%d).\n", r);
++      expired = true;
++   }
++   if (expired)
++      radv_amdgpu_um_done(um, seq);
++   return expired;
++}
++
++/* Waits for the page copy `seq` until it is done, a second at a time: a copy that takes longer is told. */
++static void
++radv_amdgpu_um_wait_done(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, uint64_t seq, const char *what)
++{
++   while (!radv_amdgpu_um_wait(ws, um, seq, 1000000000ull))
++      fprintf(stderr, "radv/amdgpu: A unified memory page copy has run for a second and more (%s); waiting on.\n",
++              what);
++}
++
++bool
++radv_amdgpu_um_move_dep(struct radv_amdgpu_winsys *ws, struct drm_amdgpu_cs_chunk_dep *dep)
++{
++   struct radv_amdgpu_um *um = ws->um;
++
++   if (!um)
++      return false;
++   const uint64_t seq = p_atomic_read(&um->move_seq);
++   if (seq <= p_atomic_read(&um->move_done_seq))
++      return false;
++   memset(dep, 0, sizeof(*dep));
++   dep->ip_type = AMDGPU_HW_IP_GFX;
++   dep->ctx_id = um->move_ctx;
++   dep->handle = seq;
++   return true;
++}
++
++/* The context, IB buffer and copy window of page moves, made at the first move. Called with um->move_lock held. */
++static bool
++radv_amdgpu_um_mover(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um)
++{
++   const uint64_t ib_bytes = RADV_AMDGPU_UM_MOVE_SLOTS * RADV_AMDGPU_UM_SLOT_DW * 4;
++   union drm_amdgpu_gem_create create = {0};
++   union drm_amdgpu_gem_mmap map = {0};
++   uint32_t ctx = 0;
++   void *ib = MAP_FAILED;
++   bool zero;
++
++   if (um->mover_ready || um->mover_failed)
++      return um->mover_ready;
++   um->mover_failed = true;
++   if (ws->info.gfx_level < GFX9)
++      goto fail;
++
++   create.in.bo_size = ib_bytes;
++   create.in.alignment = 4096;
++   create.in.domains = AMDGPU_GEM_DOMAIN_GTT;
++   create.in.domain_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED | AMDGPU_GEM_CREATE_VM_ALWAYS_VALID;
++   if (ac_drm_cs_ctx_create2(ws->dev, AMDGPU_CTX_PRIORITY_NORMAL, &ctx))
++      goto fail;
++   if (drm_ioctl_write_read(ws->fd, DRM_AMDGPU_GEM_CREATE, &create, sizeof(create)))
++      goto fail_ctx;
++   map.in.handle = create.out.handle;
++   if (!drm_ioctl_write_read(ws->fd, DRM_AMDGPU_GEM_MMAP, &map, sizeof(map)))
++      ib = mmap(NULL, ib_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, ws->fd, map.out.addr_ptr);
++   if (ib == MAP_FAILED)
++      goto fail_bo;
++   if (ac_drm_va_range_alloc(ws->dev, amdgpu_gpu_va_range_general, ib_bytes, 4096, 0, &um->move_ib_va,
++                             &um->move_ib_va_handle, AMDGPU_VA_RANGE_HIGH))
++      goto fail_map;
++   if (radv_amdgpu_bo_va_op(ws, create.out.handle, 0, ib_bytes, um->move_ib_va, 0, 0, AMDGPU_VA_OP_MAP))
++      goto fail_ib_va;
++   /* The copy window: frames copied from, frames copied to, and a 64 KiB anchor. */
++   if (ac_drm_va_range_alloc(ws->dev, amdgpu_gpu_va_range_general, 2 * RADV_AMDGPU_UM_COPY_SIDE + 65536,
++                             2 * 1024 * 1024, 0, &um->copy_va, &um->copy_va_handle, AMDGPU_VA_RANGE_HIGH))
++      goto fail_ib_map;
++   simple_mtx_lock(&um->lock);
++   zero = radv_amdgpu_um_zero_bo(ws, um) == VK_SUCCESS &&
++          !radv_amdgpu_um_mirror_zero(ws, um, um->copy_va, 2 * RADV_AMDGPU_UM_COPY_SIDE, 65536, AMDGPU_VA_OP_MAP);
++   simple_mtx_unlock(&um->lock);
++   if (!zero)
++      goto fail_copy_va;
++
++   um->move_ctx = ctx;
++   um->move_ib_handle = create.out.handle;
++   um->move_ib = ib;
++   um->mover_ready = true;
++   um->mover_failed = false;
++   return true;
++
++fail_copy_va:
++   ac_drm_va_range_free(um->copy_va_handle);
++fail_ib_map:
++   radv_amdgpu_bo_va_op(ws, create.out.handle, 0, ib_bytes, um->move_ib_va, 0, 0, AMDGPU_VA_OP_UNMAP);
++fail_ib_va:
++   ac_drm_va_range_free(um->move_ib_va_handle);
++fail_map:
++   munmap(ib, ib_bytes);
++fail_bo:
++   radv_amdgpu_um_page_close(ws, create.out.handle);
++fail_ctx:
++   ac_drm_cs_ctx_free(ws->dev, ctx);
++fail:
++   fprintf(stderr, "radv/amdgpu: Unified memory pages cannot move (no context for their copies).\n");
++   return false;
++}
++
++struct radv_amdgpu_um_move {
++   uint32_t page;
++   uint64_t at; /* in each half of the copy window */
++   struct radv_amdgpu_um_frame from;
++   struct radv_amdgpu_um_frame to;
++};
++
++/* One GFX IB of CP DMA copies, from each move's old frame to its new one through the copy window, submitted on the
++ * move context: its sequence number, 0 if the kernel refused it. The kernel puts a cache flush and invalidate before
++ * the IB (AMDGPU_IB_FLAG_EMIT_MEM_SYNC) and writes L2 back after it (the fence's RELEASE_MEM), so the CPU sees the
++ * copy once the fence signals. */
++static uint64_t __attribute__((noinline))
++radv_amdgpu_um_copy_submit(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, unsigned slot,
++                           const struct radv_amdgpu_um_move *moves, unsigned n)
++{
++   uint32_t *ib = um->move_ib + slot * RADV_AMDGPU_UM_SLOT_DW;
++   const bool l2 = ws->info.cp_dma_use_L2 || ws->info.gfx_level >= GFX12;
++   const uint32_t pad = ws->info.gfx_ib_pad_with_type2 ? PKT2_NOP_PAD : PKT3_NOP_PAD;
++   struct drm_amdgpu_cs_chunk_ib chunk_ib = {0};
++   struct drm_amdgpu_cs_chunk chunk = {0};
++   uint64_t seq = 0;
++   unsigned dw = 0;
++
++   for (unsigned k = 0; k < n; k++) {
++      for (uint32_t done = 0; done < moves[k].from.size; done += RADV_AMDGPU_UM_COPY_PIECE) {
++         const uint32_t bytes = MIN2(RADV_AMDGPU_UM_COPY_PIECE, moves[k].from.size - done);
++         const uint64_t src = um->copy_va + moves[k].at + done;
++         const uint64_t dst = um->copy_va + RADV_AMDGPU_UM_COPY_SIDE + moves[k].at + done;
++         uint32_t header = l2 ? S_501_DST_SEL(V_501_DST_ADDR_USING_L2) | S_501_SRC_SEL(V_501_SRC_ADDR_USING_L2) : 0;
++
++         /* The CP waits for the last copy before it goes on to the fence. */
++         if (k == n - 1 && done + bytes == moves[k].from.size)
++            header |= S_501_CP_SYNC(1);
++         ib[dw++] = PKT3(PKT3_DMA_DATA, 5, 0);
++         ib[dw++] = header;
++         ib[dw++] = src;
++         ib[dw++] = src >> 32;
++         ib[dw++] = dst;
++         ib[dw++] = dst >> 32;
++         ib[dw++] = S_506_BYTE_COUNT(bytes);
++      }
++   }
++   while (dw & ws->info.ip[AMD_IP_GFX].ib_pad_dw_mask)
++      ib[dw++] = pad;
++   assert(dw <= RADV_AMDGPU_UM_SLOT_DW);
++   __atomic_thread_fence(__ATOMIC_SEQ_CST);
++
++   chunk_ib.va_start = um->move_ib_va + slot * RADV_AMDGPU_UM_SLOT_DW * 4;
++   chunk_ib.ib_bytes = dw * 4;
++   chunk_ib.ip_type = AMDGPU_HW_IP_GFX;
++   chunk_ib.flags = AMDGPU_IB_FLAG_EMIT_MEM_SYNC;
++   chunk.chunk_id = AMDGPU_CHUNK_ID_IB;
++   chunk.length_dw = sizeof(chunk_ib) / 4;
++   chunk.chunk_data = (uintptr_t)&chunk_ib;
++   int r = ac_drm_cs_submit_raw2(ws->dev, um->move_ctx, 0, 1, &chunk, &seq);
++   if (r) {
++      fprintf(stderr, "radv/amdgpu: A unified memory page copy was refused (%d).\n", r);
++      return 0;
++   }
++   return seq;
++}
++
++/* Points the GPU addresses that show the moving pages (arena, mirrors) at their slots' frames now, with the page
++ * table update left to the next submit. Called with um->lock held. */
++static void
++radv_amdgpu_um_reshow(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, struct radv_amdgpu_winsys_bo *pool,
++                      const struct radv_amdgpu_um_move *moves, unsigned n)
++{
++   const uint64_t low = (uint64_t)moves[0].page << pool->um_grain;
++   const uint64_t high = ((uint64_t)moves[n - 1].page << pool->um_grain) + moves[n - 1].to.size;
++
++   um->va_delay = true;
++   rb_tree_foreach (struct radv_amdgpu_um_alias, alias, um->keep ? &um->shown : &um->aliases, node) {
++      if (alias->bo != pool || alias->bo_offset >= high || alias->bo_offset + alias->size <= low)
++         continue;
++      for (unsigned k = 0; k < n; k++) {
++         const uint64_t page = (uint64_t)moves[k].page << pool->um_grain;
++         const uint64_t from = MAX2(alias->bo_offset, page);
++         const uint64_t to = MIN2(alias->bo_offset + alias->size, page + moves[k].to.size);
++         if (from < to)
++            radv_amdgpu_um_mirrors_update(ws, um, alias->start + (from - alias->bo_offset), to - from, pool, from);
++      }
++   }
++   um->va_delay = false;
++}
++
++static void
++radv_amdgpu_um_window_protect(struct radv_amdgpu_winsys_bo *pool, const struct radv_amdgpu_um_move *moves, unsigned n,
++                              int prot)
++{
++   for (unsigned k = 0; k < n; k++)
++      mprotect((char *)pool->um_window + ((uint64_t)moves[k].page << pool->um_grain), moves[k].from.size, prot);
++}
++
++/* Moves `n` pages of `pool` to the frames taken for them, one copy submit. Title submits are held off (bo_lock) from
++ * the first address change to the copy submit; after it, each carries the copy as a dependency
++ * (radv_amdgpu_um_move_dep) until the copy is known done.
++ *
++ * GPU order: the copy submit's VM handling clears the copy window's freed mappings (amdgpu_vm_clear_freed), which
++ * waits for every earlier submit of the VM, then updates the moved pages' mappings and the window's, and the copy waits
++ * for that update (vm->last_update). Both updates run on one VM entity in order, so the copy runs after all earlier GPU
++ * work. The anchor is replaced each time so the freed list is never empty.
++ *
++ * CPU: the pool window keeps the old frame, read-only, until settle maps the new frame there. Title CPU views of a
++ * moving page are the caller's to keep off it (retired or never mapped); an alias map with CPU access waits for the
++ * page's copy. Called with um->move_lock held. */
++static VkResult
++radv_amdgpu_um_swap(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, struct radv_amdgpu_winsys_bo *pool,
++                    struct radv_amdgpu_um_move *moves, unsigned n)
++{
++   const unsigned slot = um->move_slot;
++   uint64_t seq = 0;
++   int r = 0;
++
++   um->move_slot = (slot + 1) % RADV_AMDGPU_UM_MOVE_SLOTS;
++   radv_amdgpu_um_wait_done(ws, um, um->move_slot_seq[slot], "a free copy slot");
++
++   simple_mtx_lock(&um->lock);
++   if (um->retiring_capacity - um->retiring_count < n) {
++      const uint32_t capacity = MAX2(um->retiring_count + n, um->retiring_capacity * 2);
++      void *retiring = realloc(um->retiring, capacity * sizeof(*um->retiring));
++      if (!retiring) {
++         for (unsigned k = 0; k < n; k++)
++            radv_amdgpu_um_frame_put(ws, um, &moves[k].to);
++         simple_mtx_unlock(&um->lock);
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++      }
++      um->retiring = retiring;
++      um->retiring_capacity = capacity;
++   }
++
++   u_rwlock_wrlock(&um->bo_lock);
++   for (unsigned k = 0; k < n; k++) {
++      struct radv_amdgpu_um_move *m = &moves[k];
++      m->from = (struct radv_amdgpu_um_frame){
++         .handle = pool->um_page_handles[m->page],
++         .size = m->to.size,
++         .map = pool->um_page_maps[m->page],
++         .card = pool->um_page_card[m->page],
++      };
++      pool->um_page_handles[m->page] = m->to.handle;
++      pool->um_page_maps[m->page] = m->to.map;
++      pool->um_page_card[m->page] = m->to.card;
++   }
++   radv_amdgpu_um_reshow(ws, um, pool, moves, n);
++   for (unsigned k = 0; k < n && !r; k++) {
++      r = radv_amdgpu_bo_va_op(ws, moves[k].from.handle, 0, moves[k].from.size, um->copy_va + moves[k].at, 0,
++                               AMDGPU_VM_DELAY_UPDATE, AMDGPU_VA_OP_REPLACE);
++      if (!r)
++         r = radv_amdgpu_bo_va_op(ws, moves[k].to.handle, 0, moves[k].to.size,
++                                  um->copy_va + RADV_AMDGPU_UM_COPY_SIDE + moves[k].at, 0, AMDGPU_VM_DELAY_UPDATE,
++                                  AMDGPU_VA_OP_REPLACE);
++   }
++   if (!r) {
++      const uint32_t zero = radv_amdgpu_winsys_bo(um->zero_bo)->bo_handle;
++      r = radv_amdgpu_bo_va_op(ws, zero, 0, 65536, um->copy_va + 2 * RADV_AMDGPU_UM_COPY_SIDE, RADEON_FLAG_READ_ONLY,
++                               AMDGPU_VM_DELAY_UPDATE, AMDGPU_VA_OP_REPLACE);
++   }
++   radv_amdgpu_um_window_protect(pool, moves, n, PROT_READ);
++   if (!r)
++      seq = radv_amdgpu_um_copy_submit(ws, um, slot, moves, n);
++
++   if (!seq) {
++      if (r)
++         fprintf(stderr, "radv/amdgpu: Failed to map unified memory pages for their copy (%d).\n", r);
++      for (unsigned k = 0; k < n; k++) {
++         pool->um_page_handles[moves[k].page] = moves[k].from.handle;
++         pool->um_page_maps[moves[k].page] = moves[k].from.map;
++         pool->um_page_card[moves[k].page] = moves[k].from.card;
++      }
++      radv_amdgpu_um_reshow(ws, um, pool, moves, n);
++      radv_amdgpu_um_window_protect(pool, moves, n, PROT_READ | PROT_WRITE);
++      u_rwlock_wrunlock(&um->bo_lock);
++      for (unsigned k = 0; k < n; k++)
++         radv_amdgpu_um_frame_put(ws, um, &moves[k].to);
++      simple_mtx_unlock(&um->lock);
++      return VK_ERROR_DEVICE_LOST;
++   }
++
++   for (unsigned k = 0; k < n; k++) {
++      const struct radv_amdgpu_um_move *m = &moves[k];
++      pool->um_page_seq[m->page] = seq;
++      if (m->to.card)
++         um->card_bytes += m->to.size;
++      if (m->from.card)
++         um->card_bytes -= m->from.size;
++      um->placed[m->to.card]++;
++      um->moves++;
++      um->retiring[um->retiring_count++] = (struct radv_amdgpu_um_retiring){
++         .pool = pool,
++         .page = m->page,
++         .frame = m->from,
++      };
++   }
++   um->move_slot_seq[slot] = seq;
++   p_atomic_set(&um->move_seq, seq);
++   u_rwlock_wrunlock(&um->bo_lock);
++   simple_mtx_unlock(&um->lock);
++   return VK_SUCCESS;
++}
++
++/* Moves the pages of [offset, offset + size) of `pool` that are not where `card` asks to frames there. All their
++ * frames are taken first: with one missing, none moves. The copies are submitted, not waited for
++ * (radv_amdgpu_um_settle). Called with um->move_lock held. */
++static VkResult __attribute__((noinline))
 +radv_amdgpu_um_pool_place(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, struct radv_amdgpu_winsys_bo *bo,
 +                          uint64_t offset, uint64_t size, bool card)
 +{
-+   unsigned moved = 0;
++   const uint64_t first = offset >> bo->um_grain;
++   const uint64_t last = (offset + size - 1) >> bo->um_grain;
++   VkResult result = VK_SUCCESS;
++   unsigned count = 0;
 +
-+   for (uint64_t page = offset >> bo->um_grain; page <= (offset + size - 1) >> bo->um_grain; page++) {
-+      struct drm_amdgpu_gem_op op = {0};
++   if ((1ull << bo->um_grain) > RADV_AMDGPU_UM_COPY_SIDE || !radv_amdgpu_um_mover(ws, um))
++      return VK_ERROR_FEATURE_NOT_PRESENT;
 +
++   struct radv_amdgpu_um_move *moves = malloc((last - first + 1) * sizeof(*moves));
++   if (!moves)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   simple_mtx_lock(&um->lock);
++   for (uint64_t page = first; page <= last; page++) {
 +      if (bo->um_page_card[page] == card)
 +         continue;
-+      op.handle = bo->um_page_handles[page];
-+      op.op = AMDGPU_GEM_OP_SET_PLACEMENT;
-+      op.value = AMDGPU_GEM_DOMAIN_GTT | (card ? AMDGPU_GEM_DOMAIN_VRAM : 0);
-+      if (drm_ioctl_write_read(ws->fd, DRM_AMDGPU_GEM_OP, &op, sizeof(op)))
-+         continue;
-+      bo->um_page_card[page] = card;
-+      const uint64_t bytes = radv_amdgpu_um_page_size(bo, page);
-+      if (card)
-+         um->card_bytes += bytes;
-+      else
-+         um->card_bytes -= bytes;
-+      um->placed[card]++;
-+      moved++;
++      moves[count].page = page;
++      if (!radv_amdgpu_um_frame_take(ws, um, card, radv_amdgpu_um_page_size(bo, page), &moves[count].to)) {
++         result = card ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_ERROR_OUT_OF_HOST_MEMORY;
++         break;
++      }
++      count++;
 +   }
-+   return moved;
++   if (result != VK_SUCCESS) {
++      for (unsigned k = 0; k < count; k++)
++         radv_amdgpu_um_frame_put(ws, um, &moves[k].to);
++      count = 0;
++   }
++   simple_mtx_unlock(&um->lock);
++
++   for (unsigned done = 0; done < count;) {
++      unsigned n = 0, dwords = 0;
++      uint64_t at = 0;
++      while (done + n < count) {
++         const uint32_t bytes = moves[done + n].to.size;
++         const unsigned dw = DIV_ROUND_UP(bytes, RADV_AMDGPU_UM_COPY_PIECE) * 7;
++         if (n && (at + bytes > RADV_AMDGPU_UM_COPY_SIDE || dwords + dw + 16 > RADV_AMDGPU_UM_SLOT_DW))
++            break;
++         moves[done + n].at = at;
++         at += align64(bytes, 65536);
++         dwords += dw;
++         n++;
++      }
++      result = radv_amdgpu_um_swap(ws, um, bo, moves + done, n);
++      done += n;
++      if (result != VK_SUCCESS) {
++         simple_mtx_lock(&um->lock);
++         for (unsigned k = done; k < count; k++)
++            radv_amdgpu_um_frame_put(ws, um, &moves[k].to);
++         simple_mtx_unlock(&um->lock);
++         break;
++      }
++   }
++   free(moves);
++   return result;
++}
++
++/* Ends the moves submitted so far: waits for their copies (or, with !wait, only looks), then maps each moved page's
++ * new frame read-write in its pool window and gives back the frames the pages left. Only the caller waits; title
++ * threads wait only for a page they map with CPU access. Called with um->move_lock held. */
++static void __attribute__((noinline))
++radv_amdgpu_um_settle(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, bool wait)
++{
++   if (!um->retiring_count)
++      return;
++   if (wait)
++      radv_amdgpu_um_wait_done(ws, um, p_atomic_read(&um->move_seq), "settle");
++   else if (!radv_amdgpu_um_wait(ws, um, p_atomic_read(&um->move_seq), 0))
++      return;
++
++   simple_mtx_lock(&um->lock);
++   for (uint32_t i = 0; i < um->retiring_count; i++) {
++      const struct radv_amdgpu_um_retiring *r = &um->retiring[i];
++      struct radv_amdgpu_winsys_bo *pool = r->pool;
++      if (mmap((char *)pool->um_window + ((uint64_t)r->page << pool->um_grain), r->frame.size, PROT_READ | PROT_WRITE,
++               MAP_SHARED | MAP_FIXED, ws->fd, pool->um_page_maps[r->page]) == MAP_FAILED) {
++         /* The window still shows the frame the page left: it must not take another page's bytes. */
++         fprintf(stderr, "radv/amdgpu: Failed to map a moved unified memory page in its pool's window (%d).\n", errno);
++         radv_amdgpu_um_page_close(ws, r->frame.handle);
++         continue;
++      }
++      radv_amdgpu_um_frame_put(ws, um, &r->frame);
++   }
++   um->retiring_count = 0;
++   simple_mtx_unlock(&um->lock);
 +}
 +
 +static bool
@@ -1362,8 +1782,8 @@ index ea78270..750f8d1 100644
 +      simple_mtx_lock(&um->lock);
 +      usage[0] = heap.heap_size;
 +      usage[1] = heap.heap_usage;
-+      usage[2] = um->card_bytes;
-+      usage[3] = um->kicks;
++      usage[2] = um->card_bytes + um->free_card_bytes;
++      usage[3] = um->moves;
 +      simple_mtx_unlock(&um->lock);
 +      return VK_SUCCESS;
 +   }
@@ -1372,23 +1792,25 @@ index ea78270..750f8d1 100644
 +      return radv_amdgpu_um_pool_create(ws, um, offset, size, prot & VK_MEMORY_ALIAS_CARD_BIT_RADV, out);
 +
 +   if (um && (prot & VK_MEMORY_ALIAS_PLACE_BIT_RADV)) {
-+      unsigned moved = 0;
++      VkResult result = VK_SUCCESS;
 +
++      simple_mtx_lock(&um->move_lock);
 +      if (!pool) {
-+         radv_amdgpu_um_kick(ws, um, !(prot & VK_MEMORY_ALIAS_HIDDEN_BIT_RADV));
++         radv_amdgpu_um_settle(ws, um, !(prot & VK_MEMORY_ALIAS_HIDDEN_BIT_RADV));
++         simple_mtx_unlock(&um->move_lock);
 +         return VK_SUCCESS;
 +      }
 +      simple_mtx_lock(&um->lock);
 +      bo = radv_amdgpu_um_pool_find(um, pool);
-+      if (!bo || !size || offset + size > bo->base.size) {
-+         simple_mtx_unlock(&um->lock);
-+         return VK_ERROR_MEMORY_MAP_FAILED;
-+      }
-+      moved = radv_amdgpu_um_pool_place(ws, um, bo, offset, size, prot & VK_MEMORY_ALIAS_CARD_BIT_RADV);
 +      simple_mtx_unlock(&um->lock);
-+      if (moved && !(prot & VK_MEMORY_ALIAS_HIDDEN_BIT_RADV))
-+         radv_amdgpu_um_kick(ws, um, true);
-+      return VK_SUCCESS;
++      if (!bo || !size || offset + size > bo->base.size)
++         result = VK_ERROR_MEMORY_MAP_FAILED;
++      else
++         result = radv_amdgpu_um_pool_place(ws, um, bo, offset, size, prot & VK_MEMORY_ALIAS_CARD_BIT_RADV);
++      if (result == VK_SUCCESS && !(prot & VK_MEMORY_ALIAS_HIDDEN_BIT_RADV))
++         radv_amdgpu_um_settle(ws, um, true);
++      simple_mtx_unlock(&um->move_lock);
++      return result;
 +   }
 +
 +   if (!um || !size || ((offset | size | start) & 4095))
@@ -1402,6 +1824,7 @@ index ea78270..750f8d1 100644
 +      return VK_ERROR_OUT_OF_HOST_MEMORY;
 +   }
 +
++again:
 +   simple_mtx_lock(&um->lock);
 +
 +   if (pool)
@@ -1413,6 +1836,20 @@ index ea78270..750f8d1 100644
 +      free(alias);
 +      free(tail);
 +      return VK_ERROR_MEMORY_MAP_FAILED;
++   }
++
++   if (bo->um_paged && cpu) {
++      /* A page whose copy is not done: its frame does not hold its bytes yet. This thread alone waits, for these
++       * pages alone, without the lock. */
++      uint64_t need = 0;
++      for (uint64_t page = offset >> bo->um_grain; page <= (offset + size - 1) >> bo->um_grain; page++)
++         need = MAX2(need, bo->um_page_seq[page]);
++      if (need > p_atomic_read(&um->move_done_seq)) {
++         simple_mtx_unlock(&um->lock);
++         radv_amdgpu_um_wait_done(ws, um, need, "a CPU map of a moving page");
++         bo = radv_amdgpu_winsys_bo(_bo);
++         goto again;
++      }
 +   }
 +
 +   if (!bo->um_paged) {
@@ -1488,6 +1925,9 @@ index ea78270..750f8d1 100644
 +   int r = 0;
 +
 +   if (um && (prot & VK_MEMORY_ALIAS_POOL_BIT_RADV)) {
++      /* Moves of the pool's pages end first: their copies read and write its frames, and settle maps its window. */
++      simple_mtx_lock(&um->move_lock);
++      radv_amdgpu_um_settle(ws, um, true);
 +      simple_mtx_lock(&um->lock);
 +      struct radv_amdgpu_winsys_bo *pool = radv_amdgpu_um_pool_find(um, start);
 +      if (pool) {
@@ -1498,6 +1938,7 @@ index ea78270..750f8d1 100644
 +         }
 +      }
 +      simple_mtx_unlock(&um->lock);
++      simple_mtx_unlock(&um->move_lock);
 +      if (!pool)
 +         return VK_ERROR_MEMORY_MAP_FAILED;
 +      radv_amdgpu_um_bo_gone(ws, pool);
@@ -1666,7 +2107,7 @@ index ea78270..750f8d1 100644
 +        alias; alias = radv_amdgpu_um_next_overlap(alias, end)) {
 +      const uint64_t from = MAX2(start, alias->start);
 +      const uint64_t to = MIN2(end, alias->start + alias->size);
-+      int r = radv_amdgpu_um_bo_va(ws, alias->bo, alias->bo_offset + (from - alias->start), to - from,
++      int r = radv_amdgpu_um_bo_va(ws, um, alias->bo, alias->bo_offset + (from - alias->start), to - from,
 +                                   va + (from - start));
 +      if (r) {
 +         fprintf(stderr, "radv/amdgpu: Failed to fill a unified memory mirror (%d).\n", r);
@@ -1723,7 +2164,7 @@ index ea78270..750f8d1 100644
  static void
  radv_amdgpu_winsys_virtual_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo *_bo)
  {
-@@ -355,6 +1744,11 @@ radv_amdgpu_winsys_virtual_bo_destroy(struct radeon_winsys *_ws, struct radeon_w
+@@ -355,6 +2176,11 @@ radv_amdgpu_winsys_virtual_bo_destroy(struct radeon_winsys *_ws, struct radeon_w
     struct radv_amdgpu_winsys_bo *bo = radv_amdgpu_winsys_bo(_bo);
     int r;
  
@@ -1735,7 +2176,7 @@ index ea78270..750f8d1 100644
     r = radv_amdgpu_virtual_bo_clear_mapping(ws, bo);
     if (r) {
        fprintf(stderr, "radv/amdgpu: Failed to clear a PRT VA region (%d).\n", r);
-@@ -377,6 +1771,8 @@ radv_amdgpu_winsys_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo
+@@ -377,6 +2203,8 @@ radv_amdgpu_winsys_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo
        return;
     }
  
@@ -1744,7 +2185,7 @@ index ea78270..750f8d1 100644
     if (bo->cpu_map)
        munmap(bo->cpu_map, bo->base.size);
  
-@@ -815,6 +2211,11 @@ radv_amdgpu_winsys_bo_from_ptr(struct radeon_winsys *_ws, void *pointer, uint64_
+@@ -815,6 +2643,11 @@ radv_amdgpu_winsys_bo_from_ptr(struct radeon_winsys *_ws, void *pointer, uint64_
      */
     *out_bo = NULL;
  
@@ -1756,7 +2197,7 @@ index ea78270..750f8d1 100644
     bo = CALLOC_STRUCT(radv_amdgpu_winsys_bo);
     if (!bo)
        return VK_ERROR_OUT_OF_HOST_MEMORY;
-@@ -1212,7 +2613,7 @@ radv_amdgpu_winsys_bo_make_resident(struct radeon_winsys *_ws, struct radeon_win
+@@ -1212,7 +3045,7 @@ radv_amdgpu_winsys_bo_make_resident(struct radeon_winsys *_ws, struct radeon_win
     /* Do not add the BO to the global list if it's a local BO because the
      * kernel maintains a list for us.
      */
@@ -1765,7 +2206,7 @@ index ea78270..750f8d1 100644
        return VK_SUCCESS;
  
     /* Do not add the BO twice to the global list if the allbos debug
-@@ -1324,6 +2725,8 @@ radv_amdgpu_bo_init_functions(struct radv_amdgpu_winsys *ws)
+@@ -1324,6 +3157,8 @@ radv_amdgpu_bo_init_functions(struct radv_amdgpu_winsys *ws)
     ws->base.buffer_virtual_bind = radv_amdgpu_winsys_bo_virtual_bind;
     ws->base.buffer_get_flags_from_fd = radv_amdgpu_bo_get_flags_from_fd;
     ws->base.buffer_make_resident = radv_amdgpu_winsys_bo_make_resident;
@@ -1775,10 +2216,10 @@ index ea78270..750f8d1 100644
     ws->base.dump_bo_log = radv_amdgpu_dump_bo_log;
     ws->base.bo_wait_for_idle = radv_amdgpu_bo_wait_for_idle;
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
-index 5458cf0..315f768 100644
+index 5458cf0..88f1548 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
-@@ -37,6 +37,24 @@ struct radv_amdgpu_winsys_bo {
+@@ -37,6 +37,25 @@ struct radv_amdgpu_winsys_bo {
     void *cpu_map;
  
     bool emulate_sparse_residency;
@@ -1797,28 +2238,31 @@ index 5458cf0..315f768 100644
 +   uint32_t um_page_count;
 +   uint32_t *um_page_handles;
 +   uint64_t *um_page_maps;
++   uint64_t *um_page_seq;
 +   uint8_t *um_page_card;
 +   void *um_window;
 +   struct list_head um_pool_link;
  };
  
  static inline struct radv_amdgpu_winsys_bo *
-@@ -47,4 +65,13 @@ radv_amdgpu_winsys_bo(struct radeon_winsys_bo *bo)
+@@ -47,4 +66,15 @@ radv_amdgpu_winsys_bo(struct radeon_winsys_bo *bo)
  
  void radv_amdgpu_bo_init_functions(struct radv_amdgpu_winsys *ws);
  
 +struct drm_amdgpu_bo_list_entry;
++struct drm_amdgpu_cs_chunk_dep;
 +
 +struct radv_amdgpu_um *radv_amdgpu_um_acquire(uintptr_t cookie);
 +unsigned radv_amdgpu_um_count_bos(struct radv_amdgpu_winsys *ws);
 +unsigned radv_amdgpu_um_copy_bos(struct radv_amdgpu_winsys *ws, struct drm_amdgpu_bo_list_entry *handles, unsigned num,
 +                                 unsigned max);
 +void radv_amdgpu_um_release(struct radv_amdgpu_winsys *ws);
++bool radv_amdgpu_um_move_dep(struct radv_amdgpu_winsys *ws, struct drm_amdgpu_cs_chunk_dep *dep);
 +void radv_amdgpu_um_flush(struct radv_amdgpu_winsys *ws);
 +
  #endif /* RADV_AMDGPU_BO_H */
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
-index 7c01a41..207b753 100644
+index 7c01a41..b01ba90 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
 @@ -945,14 +945,17 @@ radv_amdgpu_get_bo_list(struct radv_amdgpu_winsys *ws, struct ac_cmdbuf **cs_arr
@@ -1885,6 +2329,39 @@ index 7c01a41..207b753 100644
     for (uint32_t i = 0; i < wait_count; ++i) {
        if (waits[i].sync->type == &vk_sync_dummy_type)
           continue;
+@@ -1748,6 +1758,7 @@ radv_amdgpu_cs_submit(struct radv_amdgpu_ctx *ctx, struct radv_amdgpu_cs_request
+    struct drm_amdgpu_cs_chunk *chunks;
+    struct drm_amdgpu_cs_chunk_data *chunk_data;
+    struct drm_amdgpu_bo_list_in bo_list_in;
++   struct drm_amdgpu_cs_chunk_dep um_move;
+    void *wait_syncobj = NULL, *signal_syncobj = NULL;
+    int i;
+    VkResult result = VK_SUCCESS;
+@@ -1758,7 +1769,7 @@ radv_amdgpu_cs_submit(struct radv_amdgpu_ctx *ctx, struct radv_amdgpu_cs_request
+    if (!queue_syncobj)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+-   size = request->number_of_ibs + 1 + (has_user_fence ? 1 : 0) + 1 /* bo list */ + 3;
++   size = request->number_of_ibs + 1 + (has_user_fence ? 1 : 0) + 1 /* bo list */ + 3 + 1 /* unified memory page copy */;
+ 
+    chunks = malloc(sizeof(chunks[0]) * size);
+    if (!chunks)
+@@ -1846,6 +1857,15 @@ radv_amdgpu_cs_submit(struct radv_amdgpu_ctx *ctx, struct radv_amdgpu_cs_request
+       num_chunks++;
+    }
+ 
++   /* A unified memory page copy not known to be done: this submission may read or write the page's new frame, so it
++    * runs after the copy. The caller holds um->bo_lock for read, so a move in progress is either all seen or none. */
++   if (radv_amdgpu_um_move_dep(ctx->ws, &um_move)) {
++      chunks[num_chunks].chunk_id = AMDGPU_CHUNK_ID_DEPENDENCIES;
++      chunks[num_chunks].length_dw = sizeof(um_move) / 4;
++      chunks[num_chunks].chunk_data = (uintptr_t)&um_move;
++      num_chunks++;
++   }
++
+    bo_list_in.operation = ~0;
+    bo_list_in.list_handle = ~0;
+    bo_list_in.bo_number = request->num_handles;
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
 index 8d06821..7ded882 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
@@ -1907,7 +2384,7 @@ index 8d06821..7ded882 100644
  
     ws->chain_ib = !BITSET_TEST(debug_flags, RADV_DEBUG_NO_IB_CHAINING);
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h
-index bf1236b..d56a894 100644
+index bf1236b..dc31bcc 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h
 @@ -13,6 +13,7 @@
@@ -1918,7 +2395,7 @@ index bf1236b..d56a894 100644
  #include "util/rwlock.h"
  #include "util/simple_mtx.h"
  #include "ac_gpu_info.h"
-@@ -37,6 +38,52 @@ struct radv_amdgpu_alloc_tracker {
+@@ -37,6 +38,88 @@ struct radv_amdgpu_alloc_tracker {
     uint32_t refcount;
  };
  
@@ -1926,6 +2403,24 @@ index bf1236b..d56a894 100644
 +   uint64_t start;
 +   uint64_t end;
 +};
++
++/* A frame: one buffer that holds the bytes of a pool page. Its domain is fixed at create, the kernel never moves it
++ * on our behalf (no SET_PLACEMENT). A page moves by taking a frame of the other domain and copying into it. */
++struct radv_amdgpu_um_frame {
++   uint32_t handle;
++   uint32_t size;
++   uint64_t map;
++   bool card;
++};
++
++/* A frame a page left, given back once the copy out of it is done (at settle). */
++struct radv_amdgpu_um_retiring {
++   struct radv_amdgpu_winsys_bo *pool;
++   uint32_t page;
++   struct radv_amdgpu_um_frame frame;
++};
++
++#define RADV_AMDGPU_UM_MOVE_SLOTS 16
 +
 +struct radv_amdgpu_um {
 +   struct radv_amdgpu_um *next;
@@ -1956,22 +2451,40 @@ index bf1236b..d56a894 100644
 +   uint64_t counts[5];
 +   int64_t counted;
 +   struct list_head pools;
-+   simple_mtx_t kick_lock;
-+   bool kick_ready;
-+   bool kick_failed;
-+   uint32_t kick_ctx;
-+   uint32_t kick_handle;
-+   uint64_t kick_va;
-+   amdgpu_va_handle kick_va_handle;
++   /* Set by a page move for its mapping changes: the kernel updates the page tables at the next submit. */
++   bool va_delay;
++   /* Page moves: serialized by move_lock (taken before lock). */
++   simple_mtx_t move_lock;
++   bool mover_ready;
++   bool mover_failed;
++   uint32_t move_ctx;
++   uint32_t move_ib_handle;
++   uint32_t *move_ib;
++   uint64_t move_ib_va;
++   amdgpu_va_handle move_ib_va_handle;
++   uint64_t move_slot_seq[RADV_AMDGPU_UM_MOVE_SLOTS];
++   unsigned move_slot;
++   uint64_t copy_va;
++   amdgpu_va_handle copy_va_handle;
++   /* The last copy submitted, and the newest one known to be done (both on move_ctx, GFX ring 0). */
++   uint64_t move_seq;
++   uint64_t move_done_seq;
++   struct radv_amdgpu_um_frame *free_frames;
++   uint32_t free_count;
++   uint32_t free_capacity;
++   struct radv_amdgpu_um_retiring *retiring;
++   uint32_t retiring_count;
++   uint32_t retiring_capacity;
 +   uint64_t card_bytes;
++   uint64_t free_card_bytes;
 +   uint64_t placed[2];
-+   uint64_t kicks;
++   uint64_t moves;
 +};
 +
  struct radv_amdgpu_winsys {
     struct radeon_winsys base;
     ac_drm_device *dev;
-@@ -53,6 +100,7 @@ struct radv_amdgpu_winsys {
+@@ -53,6 +136,7 @@ struct radv_amdgpu_winsys {
     uint64_t perftest;
  
     struct radv_amdgpu_alloc_tracker *alloc_tracker;

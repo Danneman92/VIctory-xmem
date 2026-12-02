@@ -12,7 +12,7 @@ use crate::inplace::Placed;
 mod cpu_reservation;
 pub mod lazy;
 pub(crate) mod residency;
-pub use residency::window_on_card;
+pub use residency::{WindowHold, hold_window, window_on_card};
 pub(crate) use cpu_reservation::{cpu_ask, cpu_pointer};
 
 const K64: usize = 64 << 10;
@@ -777,6 +777,12 @@ impl Um {
         unsafe { (self.map2)(self.device, &info, &mut out) == 0 }
     }
 
+    /// Ends the page moves placed so far ([`Um::place`] with `later`): waits
+    /// for their copies and gives the pool windows the pages' new frames.
+    fn settle(&self) -> bool {
+        self.place(0, 0, 0, false, false)
+    }
+
     fn usage(&self) -> Option<(u64, u64)> {
         let mut usage = [0u64; 4];
         let alias = AliasInfo {
@@ -824,7 +830,7 @@ impl Um {
         let moved = self.place(window, 0, K64, true, false)
             && unsafe { (window as *const u64).read_volatile() } == MARK
             && self.place(window, 0, K64, false, true)
-            && self.place(0, 0, 0, false, false)
+            && self.settle()
             && unsafe { (window as *const u64).read_volatile() } == MARK
             && self.usage().is_some();
         self.paged_gone(window);
@@ -1809,4 +1815,251 @@ pub(crate) fn line() -> Option<String> {
         skipped >> 20,
         read >> 20
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    use windows::core::Interface;
+
+    /// Pages moved each way (128 MiB), and pages beside them never moved.
+    const MOVED: usize = 2048;
+    const BESIDE: usize = 4;
+
+    fn word(salt: u64, page: usize, i: usize) -> u64 {
+        salt << 56 ^ (page as u64) << 32 ^ (i as u64).wrapping_mul(0x9e37_79b9)
+    }
+
+    /// Writes `salt`'s words into `pages` of the memory at `at`.
+    fn fill(at: usize, pages: std::ops::Range<usize>, salt: u64) {
+        for page in pages {
+            let words = (at + page * K64) as *mut u64;
+            for i in 0..K64 / 8 {
+                // SAFETY: inside the pool's window.
+                unsafe { words.add(i).write_volatile(word(salt, page, i)) };
+            }
+        }
+    }
+
+    /// Of `bytes`, the pages from `first` on, those that do not hold `salt`'s words.
+    fn wrong(bytes: &[u8], first: usize, salt: u64) -> Vec<usize> {
+        bytes
+            .chunks_exact(K64)
+            .enumerate()
+            .filter(|(k, page)| {
+                page.chunks_exact(8).enumerate().any(|(i, w)| {
+                    u64::from_le_bytes(w.try_into().unwrap()) != word(salt, first + k, i)
+                })
+            })
+            .map(|(k, _)| first + k)
+            .collect()
+    }
+
+    /// `pages` of the memory at `at`, read by the CPU.
+    fn cpu(at: usize, pages: std::ops::Range<usize>) -> Vec<u8> {
+        let mut out = vec![0u8; pages.len() * K64];
+        // SAFETY: mapped memory of the test's own, read only.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (at + pages.start * K64) as *const u8,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        out
+    }
+
+    /// `len` bytes of title memory at `at`, read by the card: copied from the
+    /// mirror that shows them into a read-back buffer.
+    fn card(at: usize, len: usize) -> Vec<u8> {
+        use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+        let host = crate::host::host().expect("the D3D12 host");
+        let (mirror, offset) = mirror_at(at as u64, len as u64).expect("a mirror over the pages");
+        let back = host
+            .read_back_buffer(len as u64)
+            .expect("a read-back buffer");
+        // SAFETY: plain object creation and one copy between buffers that
+        // outlive the wait for it.
+        unsafe {
+            let device = &host.device;
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    ..Default::default()
+                })
+                .unwrap();
+            let allocator: ID3D12CommandAllocator = device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .unwrap();
+            let list: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+                .unwrap();
+            list.CopyBufferRegion(&back, 0, &mirror, offset, len as u64);
+            list.Close().unwrap();
+            queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().unwrap())]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            let event = CreateEventW(None, false, false, None).unwrap();
+            queue.Signal(&fence, 1).unwrap();
+            fence.SetEventOnCompletion(1, event).unwrap();
+            WaitForSingleObject(event, INFINITE);
+            let mut data = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut data)).unwrap();
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec();
+            back.Unmap(0, None);
+            bytes
+        }
+    }
+
+    /// Title addresses of our own, under the first mirror.
+    fn title_range(bytes: usize) -> usize {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut requirements = mem::MEM_ADDRESS_REQUIREMENTS {
+            LowestStartingAddress: SPACE.0 as *mut c_void,
+            HighestEndingAddress: (0xE000_0000usize - 1) as *mut c_void,
+            Alignment: CELL,
+        };
+        let mut parameter = mem::MEM_EXTENDED_PARAMETER::default();
+        parameter.Anonymous1._bitfield = mem::MemExtendedParameterAddressRequirements as u64;
+        parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+        // SAFETY: a fresh reservation where the parameter asks.
+        let at = unsafe {
+            mem::VirtualAlloc2(
+                GetCurrentProcess(),
+                std::ptr::null_mut(),
+                bytes.next_multiple_of(CELL),
+                mem::MEM_RESERVE | mem::MEM_COMMIT,
+                mem::PAGE_READWRITE,
+                &mut parameter,
+                1,
+            )
+        } as usize;
+        assert_ne!(at, 0, "title addresses");
+        at
+    }
+
+    /// Pages of known bytes move from RAM to the card and back through the
+    /// unified memory layer ([`Um::place`], [`Um::settle`]); the bytes are
+    /// then the same seen by the CPU (pool window, title addresses) and read
+    /// by the card. A first read of other pages while the copies run does
+    /// not wait for them.
+    #[test]
+    #[ignore = "on the card: run it by name with --ignored --nocapture"]
+    fn pages_move_between_ram_and_card_with_their_bytes() {
+        let Some(um) = get() else {
+            eprintln!("no unified memory: RADV of setup.sh (VK_DRIVER_FILES) and an AMD card");
+            return;
+        };
+        assert!(um.paging(), "the driver does not move pages");
+        let all = MOVED + BESIDE;
+        let bytes = all * K64;
+        let (id, window) = pool(bytes as u64, false, true).expect("a pool of pages in RAM");
+        let at = title_range(bytes);
+        assert!(alias(id, 0, bytes, at), "the pool shown at title addresses");
+        span(at, bytes);
+        fill(window, 0..all, 1);
+        let vram = || um.usage().map_or(0, |(_, used)| used);
+
+        // Up. The pages beside are mapped again first: reading them faults.
+        let before = vram();
+        let beside = at + MOVED * K64;
+        assert!(alias(id, (MOVED * K64) as u64, BESIDE * K64, beside));
+        let t = Instant::now();
+        assert!(
+            um.place(window, 0, MOVED * K64, true, true),
+            "pages moved up"
+        );
+        let place_us = t.elapsed().as_micros();
+        let t = Instant::now();
+        let read = cpu(at, MOVED..all);
+        let read_us = t.elapsed().as_micros();
+        let t = Instant::now();
+        let moving = cpu(window, MOVED - 1..MOVED);
+        let moving_us = t.elapsed().as_micros();
+        let t = Instant::now();
+        assert!(um.settle(), "moves settled");
+        let settle_us = t.elapsed().as_micros();
+        let up_mb = vram().saturating_sub(before) >> 20;
+        println!(
+            "up: {MOVED} pages placed in {place_us} us; {BESIDE} other pages read in {read_us} us and a moving page through the pool window in {moving_us} us during the copies; the copies then took {settle_us} us more; the card's memory used {up_mb} MiB more"
+        );
+        assert_eq!(
+            wrong(&read, MOVED, 1),
+            Vec::<usize>::new(),
+            "other pages read during the move"
+        );
+        assert_eq!(
+            wrong(&moving, MOVED - 1, 1),
+            Vec::<usize>::new(),
+            "a moving page read during its move"
+        );
+        assert!(
+            settle_us > read_us,
+            "the copies were done before the read of other pages ended: no evidence it did not wait"
+        );
+        assert!(
+            up_mb >= (MOVED * K64 >> 20) as u64 * 3 / 4,
+            "the pages are on the card"
+        );
+        let check = |salt_moved: u64, when: &str| {
+            let window_bytes = cpu(window, 0..all);
+            assert_eq!(
+                wrong(&window_bytes[..MOVED * K64], 0, salt_moved),
+                Vec::<usize>::new(),
+                "{when}: pool window"
+            );
+            assert_eq!(
+                wrong(&window_bytes[MOVED * K64..], MOVED, 1),
+                Vec::<usize>::new(),
+                "{when}: pool window beside"
+            );
+            // A map shows a page's frame of now.
+            assert!(alias(id, 0, bytes, at));
+            let title = cpu(at, 0..all);
+            assert_eq!(
+                wrong(&title[..MOVED * K64], 0, salt_moved),
+                Vec::<usize>::new(),
+                "{when}: title addresses"
+            );
+            let read = card(at, bytes);
+            assert_eq!(
+                wrong(&read[..MOVED * K64], 0, salt_moved),
+                Vec::<usize>::new(),
+                "{when}: read by the card"
+            );
+            assert_eq!(
+                wrong(&read[MOVED * K64..], MOVED, 1),
+                Vec::<usize>::new(),
+                "{when}: read by the card beside"
+            );
+        };
+        check(1, "up");
+
+        // Down, with new bytes written while on the card.
+        fill(window, 0..MOVED, 2);
+        let before = vram();
+        let t = Instant::now();
+        assert!(
+            um.place(window, 0, MOVED * K64, false, true),
+            "pages moved down"
+        );
+        // Read by the card while the copies may still run: its submission
+        // carries the last copy as a dependency.
+        let during = card(at, MOVED * K64);
+        assert!(um.settle(), "moves settled");
+        let down_us = t.elapsed().as_micros();
+        assert_eq!(
+            wrong(&during, 0, 2),
+            Vec::<usize>::new(),
+            "down: read by the card during the move"
+        );
+        // (After `check` maps the title addresses again: until then they map
+        // the frames the pages left.)
+        check(2, "down");
+        let down_mb = before.saturating_sub(vram()) >> 20;
+        println!("down: {MOVED} pages in {down_us} us; the card's memory used {down_mb} MiB less");
+
+        assert!(unalias(at, bytes));
+        pool_gone(id);
+    }
 }

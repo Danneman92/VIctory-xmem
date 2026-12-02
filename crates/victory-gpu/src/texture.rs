@@ -1331,6 +1331,9 @@ impl Staging {
                 size
             });
         }
+        // The window's pages held while read: a page that moves meanwhile
+        // would show its old frame until its move ends.
+        let _held = window.map(|window| crate::um::hold_window(window, size));
         // SAFETY: committed memory of the texture's layout size: the pool's
         // window, or the title's own memory, which mapping pages leaves be.
         let tiled = unsafe {
