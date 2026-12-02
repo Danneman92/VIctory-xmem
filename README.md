@@ -45,6 +45,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_FSR=quality` | FSR 4 (`quality`, `balanced`, `performance`) to the `VICTORY_OUTPUT` size, after `./setup.sh fsr4` |
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
 | `VICTORY_WARM=0` | Open the game without preparing pipelines first; they are made at first use |
+| `VICTORY_MESH_ONE_DIM=0` | Indirect mesh records with a zero second or third count run no group, as before (beaches shaded black). By default they run as their first count alone |
 | `VICTORY_POOL_MOVE=1` | Drain occupied texture blocks under VRAM pressure |
 | `VICTORY_PLACED_COPIED=1` | A GPU copy into a texture also goes into the views the title placed over it before (baked prints, tattoos, make-up). Off by default |
 | `MUTE=1` | No sound |

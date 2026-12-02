@@ -7431,7 +7431,7 @@ impl Meter {
                 .each_ref()
                 .map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames);
             tracing::info!(
-                "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22); {flat:.1} mesh records a frame with y or z at 0, run as {} (VICTORY_MESH_ONE_DIMENSIONAL=1: (x, 1, 1)); {empty:.1} indirect dispatch records a frame of no group",
+                "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22); {flat:.1} mesh records a frame with y or z at 0, run as {} (VICTORY_MESH_ONE_DIM=0: no group); {empty:.1} indirect dispatch records a frame of no group",
                 if crate::indirect::mesh_one_dimensional() {
                     "(x, 1, 1)"
                 } else {
