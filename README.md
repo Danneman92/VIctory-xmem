@@ -10,7 +10,8 @@ It is a fork of [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem). That
 project is developed on an RX 9070 XT (the RDNA 4 generation). This one is
 developed and measured on an RX 7900 XT (RDNA 3), so the two differ on
 purpose. Changes from there and from other forks are picked in batches, each
-after a measured run on this card.
+after a measured run on this card. See
+[what changed from upstream](docs/CHANGES-FROM-UPSTREAM.md).
 
 There are no game files here. You need your own dump of the game.
 
