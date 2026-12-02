@@ -29,7 +29,8 @@ draws a frame. Averages over five seconds ranged from 24 to 34 fps. The card
 was busy 98 % of the time, and about 2.5 GB of its 20 GB stayed free. Frame
 time follows the scene, at about 1.2 ms more for every 1,000 draws.
 
-The `run.conf` behind that figure, besides `GAME`:
+The `run.conf` behind that figure, besides `GAME` (`run.conf.example` is the
+same file with comments: copy it to `run.conf` and set `GAME`):
 
 ```sh
 CONSOLE=series-x
