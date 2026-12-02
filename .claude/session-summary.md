@@ -31,9 +31,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 - Open, in order:
   1. A copy on the card beside a page's own memory (`docs/DESIGN-UM-COPIES.md`), on the branch `um-replica` off
      `main`. Stage 1 ran (`play-20261202-203523`): most pages up get a copy and moving time fell, but touch waits
-     only fell from 30.7 to 19.7 ms, since pages the card writes still move whole. Stage 2 is built (such a page
-     stays in RAM once the CPU came back to it) and its run is not done; what it should show is in section 10 of
-     `docs/ARCHITECTURE-PERF.md`. It is the item's second run of three at most.
+     only fell from 30.7 to 19.7 ms, since pages the card writes still move whole. Stage 2 (such a page stays in RAM
+     once the CPU came back to it) ran (`play-20261202-204700`): no touch wait in 22 of 25 windows, but the drive's
+     frame is 2.0 ms above stage 1 at the same draws. Not decided: keep stage 2, or stage 1 alone (6ceacea is the
+     rule). One run of the item is left.
   2. Resolved records (size it first in the harness); the floor test for mesh draws as state-template executions.
   3. Later, accepted for now: the drive's preparing, 7.2 ms a frame against 4.3 before the texture thread. It follows
      the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves, 6.3 ms a frame of all threads

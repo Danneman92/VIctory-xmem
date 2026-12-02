@@ -987,3 +987,28 @@ Next, stage 2 (built): a page the card writes that the CPU has come back to once
 minute, `longest_touch_wait_ms` is 0 in most windows [inference], frame time at 9,000 draws not above 30.4 / 34.8 ms.
 Not built: a CPU read that leaves the copy. With no wait at a touch it would only save copies up, and those cost
 7.7 s of the residency thread in two minutes, not frame time.
+
+### The run of the copies, stage 2 (`play-20261202-204700`, go 19:49:33 UTC)
+
+| Figure | `main` (`play-20261202-194149`) | Stage 1 (`play-20261202-203523`) | This run | Expected |
+|---|---|---|---|---|
+| fps, frame time, draws | 29.6, 34.1 ms, 9,742 | 31.5, 32.2 ms, 8,733 | 30.1, 33.7 ms, 9,060 | |
+| frame time at 9,000 draws, walk | 31.5 ms | 30.4 ms | 30.9 ms | not above 30.4: 0.5 above, within the route [inference] |
+| frame time at 9,000 draws, drive | 35.4 ms | 34.8 ms | 36.8 ms | not above 34.8: wrong, 2.0 above |
+| waiting for the card, a frame | | 13.2 ms | 14.6 ms | |
+| preparing a frame | 6.4 ms | 5.8 ms | 5.9 ms | |
+| `longest_touch_wait_ms`, mean of the 5 s windows | 30.7 | 19.7 | 3.4 | 0 in most windows: held |
+| windows of 5 s without a touch wait over 10 ms | 1 of 25 | 7 of 27 | 22 of 25 | |
+| pages up whole in the two minutes | about 5,500 | 553 | 64 | toward none: held |
+| pages given a copy; copies taken away at a CPU touch / at a window write | | 4,357; 1,619 / 3,693 | 4,554; 1,073 / 3,509 | |
+| seconds moving in the two minutes | 11 to 24 | 7.7 | 7.0 | |
+| `written_to_shown` from the go mark | 32.5 ms | 41.0 ms | 44.8 ms | |
+
+- The touch waits are gone from 22 of 25 windows; the three left (24, 25, 37 ms) are the 64 pages that still went up
+  whole, first moves of pages the card writes.
+- The drive's frame time is 2.0 ms above stage 1 and 1.4 ms above `main` at the same draws, outside what four runs
+  before spread over (34.2 to 35.5 ms). The wait for the card rose with it (14.6 against 13.2 ms), preparing did not.
+  What the rule changed in where memory is: pool 7 has 42 MB on the card at the end where it had 57. [inference] the
+  card reads and writes those 15 MB in RAM now, over the bus, and the drive pays for it; one run does not tell that
+  from the route.
+- `written_to_shown` is 12 ms later than on `main` in both runs of the copies. Cause not known.
