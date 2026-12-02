@@ -568,6 +568,17 @@ fn load() -> Option<Um> {
     let map2: Map2 = symbol(library, c"vkMapMemory2")?;
     let unmap2: Unmap2 = symbol(library, c"vkUnmapMemory2")?;
 
+    // The legacy lsfg-vk layer looks up presentation commands on every
+    // device, even this one, which never creates a swapchain. Advertise them
+    // only when the launcher explicitly selected a legacy LSFG profile.
+    let legacy_lsfg = std::env::var("VICTORY_LSFG_V1_BRIDGE").is_ok_and(|value| value == "1");
+    let surface = [
+        c"VK_KHR_surface".as_ptr().cast::<u8>(),
+        c"VK_KHR_win32_surface".as_ptr().cast::<u8>(),
+    ];
+    if legacy_lsfg {
+        tracing::info!("unified memory: exposing WSI for the legacy frame generation layer");
+    }
     let application = ApplicationInfo {
         kind: APPLICATION_INFO,
         next: std::ptr::null(),
@@ -584,8 +595,12 @@ fn load() -> Option<Um> {
         application: &application,
         layers: 0,
         layer_names: std::ptr::null(),
-        extensions: 0,
-        extension_names: std::ptr::null(),
+        extensions: if legacy_lsfg { surface.len() as u32 } else { 0 },
+        extension_names: if legacy_lsfg {
+            surface.as_ptr()
+        } else {
+            std::ptr::null()
+        },
     };
     let mut instance = 0usize;
     if unsafe { create_instance(&instance_info, std::ptr::null(), &mut instance) } != 0 {
@@ -641,7 +656,10 @@ fn load() -> Option<Um> {
         count: 1,
         priorities: &priority,
     };
-    let extension = c"VK_KHR_external_memory_win32".as_ptr().cast::<u8>();
+    let extensions = [
+        c"VK_KHR_external_memory_win32".as_ptr().cast::<u8>(),
+        c"VK_KHR_swapchain".as_ptr().cast::<u8>(),
+    ];
     let device_info = DeviceCreateInfo {
         kind: DEVICE_CREATE_INFO,
         next: std::ptr::null(),
@@ -650,8 +668,8 @@ fn load() -> Option<Um> {
         queue_infos: &queue,
         layers: 0,
         layer_names: std::ptr::null(),
-        extensions: 1,
-        extension_names: &extension,
+        extensions: 1 + u32::from(legacy_lsfg),
+        extension_names: extensions.as_ptr(),
         features: std::ptr::null(),
     };
     let mut device = 0usize;
