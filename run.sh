@@ -83,7 +83,6 @@ if [ "${VERBOSE:-0}" != 1 ]; then
   export WINEDEBUG=-all VKD3D_DEBUG=none VKD3D_SHADER_DEBUG=none DXVK_LOG_LEVEL=none
 fi
 unset MLFG_UPGRADE FSR_FG_WATERMARK || true
-if [ "${MUTE:-0}" = 1 ]; then source "$root/tools/mute.sh"; mute; fi
 # Re-apply user overrides from run.conf (so VICTORY_* settings in run.conf stick),
 # then apply explicit CLI VAR=value arguments on top.
 if [ -f "$root/run.conf" ]; then
@@ -104,6 +103,7 @@ for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
 # on the card and the picture flickers less (RESEARCH-FRAME-RATE-HOST.md (in the history, commit 71955de),
 # section 3.3).
 if [ "${NOSAM:-0}" = 1 ]; then export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"; fi
+if [ "${MUTE:-0}" = 1 ]; then source "$root/tools/mute.sh"; mute; fi
 # lsfg-vk (Lossless Scaling frame generation, a Vulkan layer) only when asked for, by naming the profile
 # (lsfg-vk 2.x: LSFGVK_PROFILE=<profile name>) or the entry (lsfg-vk 1.0: LSFG_PROCESS=<exe name>) in the
 # environment, run.conf or as an argument. victory.exe keeps it off in its pipeline workers (run.rs).
