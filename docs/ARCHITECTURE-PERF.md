@@ -1396,3 +1396,29 @@ and `play-20261202-211919`, walk / drive:
 | pass time a frame | 4.7 to 5.5 / 11.1 to 11.6 ms | not above |
 | frame time at 9,000 draws | 30.2 to 31.4 / 34.8 to 34.9 ms | not above |
 | seen | | smoke and dust indoors no longer pale; nothing else changed |
+
+### The run of `upstream-1202` (`play-20261202-223930`, go 21:42:24 UTC)
+
+29.3 fps, 34.5 ms a frame at 9,840 draws. Beside `play-20261202-211919` (`main` before the picks) and
+`play-20261202-215841`, walk / drive:
+
+| Figure | `-211919` | `-215841` | This run | Expected |
+|---|---|---|---|---|
+| frame time at 9,000 draws | 31.4 / 34.8 ms | 30.2 / 34.9 ms | 31.6 / 34.7 ms | not above: held |
+| host copies let go, go mark to end | 8,836 MB, 96,639 copies | 8,644 MB, 95,076 | 8,903 MB, 97,784 | clearly less: wrong |
+| `written_to_shown`; intervals over 50 ms | 23.5 ms; 88, 97 | 37.5 ms; 122, 66, 235 | 35.3 ms; 179, 56, 295 | fewer and lower: wrong |
+| `texture_mb` a frame | 4.1 / 10.7 | 4.0 / 9.5 | 4.4 / 11.6 | the drive lower: wrong |
+| `looks_same` a frame | 186 / 333 | 161 / 338 | 176 / 310 | lower: within what runs differ by |
+| pass time a frame | 5.5 / 11.1 ms | 4.7 / 11.6 ms | 5.2 / 11.6 ms | not above: held |
+| preparing a frame | 5.1 / 6.4 ms | 4.7 / 6.5 ms | 5.2 / 7.2 ms | the drive has read 6.2 to 7.2 over the day's runs |
+| card memory in use at the end | 88.7 % | 87.0 % | 85.1 % | |
+
+- Nothing of the frame or of the textures moved. The two picks meant for it (4c6afc9, 114a947) do nothing that
+  this route shows: as many copies go as before, in the same waves.
+- Why 4c6afc9 does not bite here was not read. It changes only the copies that go for room inside blocks that
+  stay, while more textures are admitted and the blocks have free space; the waves here may go the other ways
+  (blocks emptied to give back to the card, or with admissions closed) [inference]. Issue 2 stays open, with this
+  noted on it.
+- Kept all the same, the user's to overrule: they are upstream's, they cost nothing here, upstream measured both
+  in other scenes, and having them keeps later picks from conflicting. The fixes (photos, indoor light, build,
+  input, intro) do not depend on the run.
