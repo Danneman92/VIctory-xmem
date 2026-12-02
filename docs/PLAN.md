@@ -40,7 +40,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue. The copy on the card is told of DirectStorage's writes | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | next; its condition held in the audit; not designed |
+| 1 | A copy on the card beside a page's own memory for pages the card does not write: the CPU's views never change, coming down copies nothing, and whoever writes the page takes the copy away first (`docs/DESIGN-UM-COPIES.md`) | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if every write of the card to title memory is declared, stale buffers if not | stage 1 built on `um-replica`, checked on the card; its run is next. Stage 2 (CPU reads leave the copy) only if 1 holds |
 | 2 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |
 | 3 | Indirect mesh draws as state-template executions | at most about 1.5 ms | none | a floor test decides, no game run |
 | 4 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | highest risk; last |

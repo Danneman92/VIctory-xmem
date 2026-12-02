@@ -29,10 +29,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. A copy in RAM and a copy on the card for pages the card only reads, first a move that does not wait for the
-     queue (`docs/RESEARCH-UNIFIED-MEMORY-STACK.md`, 6.C and 6.G), on the branch `um-replica` off `main`. Its
-     condition held in the audit: with every window write told, the card changed none of 1,473 pages the CPU reached;
-     the writers through the window are DirectStorage's, and the copy on the card has to be told of them.
+  1. A copy on the card beside a page's own memory (`docs/DESIGN-UM-COPIES.md`), on the branch `um-replica` off
+     `main`: stage 1 is built and checked offline (both card tests pass), its measured run is not done. What the run
+     should show is in section 10 of `docs/ARCHITECTURE-PERF.md`. Stage 2 (a read by the CPU leaves the copy) only
+     if stage 1 holds. Two runs for the item in all.
   2. Resolved records (size it first in the harness); the floor test for mesh draws as state-template executions.
   3. Later, accepted for now: the drive's preparing, 7.2 ms a frame against 4.3 before the texture thread. It follows
      the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves, 6.3 ms a frame of all threads
