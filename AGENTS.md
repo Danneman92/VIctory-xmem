@@ -63,6 +63,7 @@ The user plays; the agent arms, marks and analyses.
    - The `page residency:` line at the go mark and at the end: pages up, seen-only, down at a CPU touch, seconds moving, MB of the card free.
    - The driver's `unified memory page moves in` lines: pages a copy, and where the time went.
    - The `picked_textures` frame line: `longest_touch_wait_ms`, `longest_settle_ms`, `longest_page_move_ms`, `longest_print_parts_ms`.
+   - The `texture_late` lines count since the start: take a kind's figure as the difference between the line at the go mark and the last line of play. A line after the game went to its menu (a `stats: frame` line near 100 fps) is left out: slots that waited for seconds are shown there at once and move a two-minute mean by tens of ms. Give the 5 s intervals with a mean over 50 ms beside the mean.
    - Copies of "a second and more", refused copies, gaps over 1.4 s between `stats: clock` lines, windows far under the rest.
 7. Done when the report gives each expected figure beside the run before, names what did not move, and the record is written.
 

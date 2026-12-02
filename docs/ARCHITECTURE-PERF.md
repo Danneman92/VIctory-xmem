@@ -1142,3 +1142,26 @@ The same build as stage 2 but for the `waits` counts. Run for those counts and f
   that bounds a host compute queue is therefore the events asked of fences that a compute queue signals, and how
   many are not met when asked: the `sender` line now has `events` (a frame: asked of a fence a compute queue
   signalled last, there already and not; of another fence, there already and not). Not measured yet.
+
+### `written_to_shown` did not rise with the copies (read from the four logs, no run)
+
+The `texture_late` lines count since the start. Taken per 5 s interval from the go mark, the mean of
+`written_to_shown` is 4 to 20 ms in most intervals of every run, with a few intervals of 60 to 220 ms on the drive in
+each. The rise reported above came from one line: the last of `play-20261202-203523` (2,228 slots at 1,276 ms) and of
+`play-20261202-211919` (4,731 slots at 1,723 ms), both taken after the game went to its menu (the frame line there
+reads 100 fps), where slots that had waited for seconds are shown at once.
+
+| Run | From the go mark, all lines | The last line left out | Intervals over 50 ms |
+|---|---|---|---|
+| `main` before the copies (`-194149`) | 32.5 ms | 33.0 ms | 112, 146, 87, 60 |
+| Stage 1 (`-203523`) | 41.0 ms | 26.4 ms | 83, 219 |
+| Stage 2 (`-204700`) | 44.8 ms | 45.9 ms | 57, 174, 102, 107, 176 |
+| The run after (`-211919`) | 67.6 ms | 23.5 ms | 88, 97 |
+
+- With the menu's line left out the four runs read 33.0, 26.4, 45.9 and 23.5 ms: no rise, and a spread of a factor
+  of two between runs of one build, set by how many of the drive's intervals have a burst.
+- The pass itself is the same in all four: 8.3 to 9.4 ms of pass time a frame, 1.2 to 1.4 passes cut for time, none
+  left out.
+- Not read: what a burst is (which slots wait 100 ms and more on the drive, in every run).
+
+The 71 ms given for `main` before was the session's mean with the loading in it; from the go mark it was 32.5 ms.

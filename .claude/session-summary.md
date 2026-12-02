@@ -32,7 +32,8 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   1. Done and on `main`: a copy on the card beside a page's own memory (`docs/DESIGN-UM-COPIES.md`), and a page the
      card writes stays in RAM once the CPU came back to it. Three runs: the longest touch wait is 3.4 to 14.0 ms on
      average where 30.7 was; frame time at the same draws is unchanged (the 36.8 ms of one drive was variance).
-     Open: `written_to_shown` rose to 41, 45 and 68 ms from 32.5 over those runs; cause not read.
+     `written_to_shown` did not rise with them: the 68 ms of one run was a line taken in the game's menu (rule
+     now in `AGENTS.md`); without such lines the runs read 23.5 to 45.9 ms, 33.0 before the copies.
   2. Resolved records are sized on the floor and dropped (0.1 to 0.67 ms a frame; section 10 of the record).
      Mesh draws as state-template executions are tried on the floor and dropped too (the game's runs are 2.25
      executions long, a template wins from 3.5). Next: the title's compute queues on a host compute queue
