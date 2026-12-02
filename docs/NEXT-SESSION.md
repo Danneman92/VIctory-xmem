@@ -35,4 +35,4 @@ Branch `perf`. The full record of the day's runs is `docs/ARCHITECTURE-PERF.md`,
 
 `AGENTS.md` at the repository's root: the build, the tests and their known failures, a measured run and its analysis, the record, other people's changes.
 
-The suites on 2026-12-02, beside the known failures: `victory-gpu` 308 passed on `perf`, 310 on `perf-rdna`; `victory-hle` 152 passed on `perf`, 156 on `perf-rdna`. `descriptor::tests::views_die_with_their_resource` crashes the whole run since the dependencies were rebuilt that day (cause not known), and is skipped.
+The suites on 2026-12-02, beside the known failures: `victory-gpu` 308 passed on `perf`, 310 on `perf-rdna`; `victory-hle` 152 passed on `perf`, 156 on `perf-rdna`. `descriptor::tests::views_die_with_their_resource` crashes the whole run with the dependencies as built that day, and is skipped (whether it did before, and why, is not known).
