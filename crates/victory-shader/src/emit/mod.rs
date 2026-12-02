@@ -107,6 +107,7 @@ mod rect;
 mod sampler;
 mod shader;
 pub mod shadow_mask;
+pub mod glass_dither;
 pub mod sick;
 #[cfg(all(test, windows))]
 mod size_tests;
@@ -918,6 +919,7 @@ fn emit_program(
                 && db_shader_control & DEPTH_OR_COVERAGE_EXPORT == 0
     ) && !outputs.iter().any(|out| matches!(out.kind, 14 | 17..=20))
         && blake3::hash(c.bytes).to_hex().as_str() == CELL_WINDOW_PREPASS;
+    glass_dither::set(glass_dither::applies_to(c.bytes));
     let l = lower::lower_with_exits(
         &lower::Parts {
             native,
