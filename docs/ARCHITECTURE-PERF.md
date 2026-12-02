@@ -1277,3 +1277,44 @@ What the run should show, beside `play-20261202-211919` (walk / drive):
   not looked at on the screen.
 - The drive's preparing (6.4 ms a frame against 4.3 before the texture thread) is where it was. What is known of
   it now: it is not the bytes (`texture_ms` 0.2 ms), and not uploads ahead of a stream.
+
+### The bursts of late textures on the drive: read from the logs, and a trial by a setting (branch `texture-bursts`)
+
+Read in `play-20261202-215841` (the lines every 5 s) and in source, no run:
+
+- A burst is a wave of host copies let go. The card's memory in use by us climbs through the run: 74.5 % of the
+  budget at the go mark (13,145 of 17,640 MB), 81.6 % at the end of the walk, 86.3 to 86.7 % in the last 20 s of the
+  drive (15,240 to 15,311 of 17,664 MB). From 80 % on, host copies of textures idle for 4 s are let go
+  (`host::vram_keep_at`), from 86 % those idle for 2 s, and at 86 % no new texture is made (`resource::room`).
+  The three intervals of 5 s with `written_to_shown` over 50 ms (122, 66, 235 ms) are the ones in which copies
+  went: 1,344 MB (15,352 copies) in the 10 s around 21:01:24, 3,137 MB (33,861 copies) in the 10 s around 21:02:15.
+  What is let go and comes into view again is made and uploaded again; what is new waits for the room.
+- "A texture already on the card is brought up to date although the card has no room for new ones" is logged for
+  every 500th such upload: 70 times in the minute of 21:01 and 118 in 21:02, in every run of the day about as often.
+- The texture pool holds 7,808 MB at the end. The rest of the 15.2 GB: title memory on the card 3,301 MB, the
+  render targets and other copies about 4 GB.
+- Of the title memory on the card, 2,909 MB are the two write-combined pools (1 and 5), all of them on the card,
+  of which the card read 492 MB lately (`page residency:` line, pools `1w:2199/243/0/2199 5w:710/250/0/710`). With
+  pools 7 and 15 the card read about 1,150 MB of title memory lately and holds 3,137 MB of it.
+- Nothing takes title memory off the card for the textures: `down cold` and `down for room` read 0 in every run.
+  The residency moves pages down for room only when the title's share is over its room (8,176 MB here, never
+  reached) or the card has under its low mark free; the textures stop at their line long before that.
+- The pass's thread is not the limit: it empties its queue in about three passes a frame.
+
+The trial, by a setting that exists (`VICTORY_TITLE_VRAM_MB=1536`, the card's room for title memory; no code
+changed): the residency then moves the coldest 1.6 GB of title memory down, the textures get that much of the
+card, and what the card reads of title memory still fits.
+
+What the run should show, beside `play-20261202-215841` (walk / drive):
+
+| Figure | That run | Expected |
+|---|---|---|
+| `page residency:` on the card, and `down for room` | 3,137 MB; 0 pages | about 1,536 MB; about 25,000 pages, most before the go mark |
+| card memory in use by us at the end of the drive | 86.7 % of the budget | about 78 % [inference: 1.6 GB less at the same textures] |
+| host copies let go for room or age, go mark to end | 6.9 GB, 76,780 copies | a small part of it |
+| "although the card has no room" lines on the drive | 188 | none or few |
+| `written_to_shown` from the go mark; intervals over 50 ms | 37.5 ms; 122, 66, 235 | under 20 ms; none over 100 [inference] |
+| `texture_mb` a frame | 4.0 / 9.5 | the drive lower: fewer copies made again |
+| frame time at 9,000 draws | 30.2 / 34.9 ms | not above by more than the 1 ms the route moves; the risk is the card reading title memory in RAM (0.7 to 2.6 ms for all of it, section 9) |
+| `pages wait for room` | 0 | may be above 0: the warm 1,150 MB have to fit |
+| `longest_touch_wait_ms` | 3.4 to 14.0 | higher before the go mark (pages of the two pools move down whole), not after |

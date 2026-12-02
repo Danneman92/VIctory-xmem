@@ -41,6 +41,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
+| 1 | The bursts of late textures on the drive. Read: they are waves of host copies let go as the card fills to its line for textures (86 % of the budget in the drive's last 20 s); 2.4 GB of the title memory on the card was not read by it lately | intervals of 5 s with textures 60 to 235 ms late; copies made again | none | a trial by `VICTORY_TITLE_VRAM_MB=1536` (no code) is next, on `texture-bursts` |
 | later | The drive's preparing (6.4 ms a frame against 4.3 before the texture thread) | the drive's 1.3 ms a frame | none | accepted by the user. Read and tried: it is not the bytes (0.2 ms), and holding a slot back while a DirectStorage request is on its way to its texture moved 13 slots a frame and no figure of the frame (`docs/tried/stream-uploads.patch`). Not read: what the other 65 slots a frame uploaded before a write are |
 
 ## Dropped
