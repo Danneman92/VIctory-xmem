@@ -596,3 +596,11 @@ Design: `docs/DESIGN-UM-PAGE-MOVES.md`, chosen by the user over turning moves of
 - Checked: the card test moves 128 MiB of patterned pages up and back down and checks the bytes from the CPU and the card; reads of four other pages during the moves took 138 µs while the copies ran some 20 ms more. Suite: 290 passed, the 11 known failures.
 - Some pages no longer move (a view that cannot be kept off the CPU, a write-watched view); the residency line counts them.
 - The next run: the same trace (`local/perf/wine-trace.bt`, its probes moved to the new place, settle and copy calls). `FAULT-IDLE` should fall to about none, waits for the shared reservation and slow submits should fall, and the 20-47 ms first touches and reads with them [inference until measured].
+
+The run with frame swap and the trace (`play-20261202-012813`, go at 00:43:34 UTC, trace `local/perf/wine-trace-20261202-002815.log`): 25 windows, 28.0 fps, 40.1 ms a frame (median 35.4 ms) at 9,945 draws; fit 40.8 ms at 9,000 draws, spread 18.7 ms; one second at 113 ms. Worse than every run before it. No copy waited a second.
+
+- The stall that held up everyone is gone. Against the trace before (same two minutes, events of 5 ms and more): waits for a move to finish 0 (132), Wine faults waiting for `virtual_mutex` 3 (221), holds of `virtual_mutex` 3 (52), long `mmap_lock` holds 18 (136), slow submits 4 (140), waits for the shared reservation 348 at a median of 12.1 ms (435 at 15.4 ms).
+- A new stall of our own replaced it: a title thread that touches a page being moved waits for the whole wave of moves to settle, not for its page's copy. Those waits took 64-255 ms at the longest in every window, growing over the run (the frame line's `longest_touch_wait_ms`); the fingerprint's reads waited as long.
+- Moves got slower: 13.5 s of moving in the two minutes (4 s before) for about 14,000 pages up and 7,400 down. Single place calls took 11 ms at the median, 31 ms at the longest.
+- 1,031 pages were not moved as a view of theirs could not be kept off the CPU.
+- Next: end a page's wait when its own copy is done (settle each run, not each wave), and keep a wave short enough that a wait stays within a frame.
