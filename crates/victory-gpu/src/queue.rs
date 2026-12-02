@@ -41,6 +41,13 @@ struct Queue {
 }
 const _: () = assert!(std::mem::offset_of!(Queue, kind) == 0x10);
 
+/// The title asks for an event at a value of `fence`, there already (`met`)
+/// or not: counted by the kind of queue that signalled the fence last.
+#[cfg(windows)]
+pub(crate) fn event_asked(fence: usize, met: bool) {
+    behind::event_asked(fence, met);
+}
+
 /// Before a submission of ours that is waited for, or a wait for flights by
 /// a thread of the title's: what the title gave its queues before goes to the
 /// card first ([`behind`]).

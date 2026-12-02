@@ -817,6 +817,23 @@ pub(super) fn signalled(kind: u32, fence: usize) {
     }
 }
 
+/// Events the title asks of a fence a frame (`SetEventOnCompletion`), by
+/// the queue that signalled the fence last: a compute queue, the value there
+/// already or not; another queue or none, the same. The title orders its
+/// queues with these on its own threads (run `play-20261202-211919`: no
+/// queue wait at all in 122 lines of 5 s): an event not met is a thread
+/// that may hold back what it sends next until the card has finished.
+static EVENTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+pub(super) fn event_asked(fence: usize, met: bool) {
+    let compute = SIGNALLED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|&(f, kind)| f == fence && kind == COMPUTE);
+    EVENTS[usize::from(!compute) * 2 + usize::from(!met)].fetch_add(1, Relaxed);
+}
+
 /// Queue of `kind` waits for `value` of `fence`.
 pub(super) fn waited(kind: u32, fence: usize, value: u64) {
     let by = SIGNALLED
@@ -1068,6 +1085,13 @@ pub(super) fn line(frames: f64) {
             "{:.2},{:.2}",
             WAITS[4].swap(0, Relaxed) as f64 / frames,
             WAITS[5].swap(0, Relaxed) as f64 / frames
+        ),
+        events = format_args!(
+            "{:.2},{:.2},{:.2},{:.2}",
+            EVENTS[0].swap(0, Relaxed) as f64 / frames,
+            EVENTS[1].swap(0, Relaxed) as f64 / frames,
+            EVENTS[2].swap(0, Relaxed) as f64 / frames,
+            EVENTS[3].swap(0, Relaxed) as f64 / frames
         ),
         "sender"
     );

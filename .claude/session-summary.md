@@ -29,16 +29,16 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and 437 MB/s streamed; placed copies and joints take 0.13 ms of card time a frame, clamp passes 0.57 ms.
 - `docs/PLAN.md` is the one-screen overview of what is done and what is left; keep it current.
 - Open, in order:
-  1. Done, on the branch `um-replica` (not on `main` yet): a copy on the card beside a page's own memory
-     (`docs/DESIGN-UM-COPIES.md`), and a page the card writes stays in RAM once the CPU came back to it. The longest
-     touch wait is 3.4 ms on average where 30.7 was. The drive's frame was 36.8 ms at 9,000 draws in the last run
-     (35.4 on `main`); the user takes it as variance: look at it in the next run.
+  1. Done and on `main`: a copy on the card beside a page's own memory (`docs/DESIGN-UM-COPIES.md`), and a page the
+     card writes stays in RAM once the CPU came back to it. Three runs: the longest touch wait is 3.4 to 14.0 ms on
+     average where 30.7 was; frame time at the same draws is unchanged (the 36.8 ms of one drive was variance).
+     Open: `written_to_shown` rose to 41, 45 and 68 ms from 32.5 over those runs; cause not read.
   2. Resolved records are sized on the floor and dropped (0.1 to 0.67 ms a frame; section 10 of the record).
      Mesh draws as state-template executions are tried on the floor and dropped too (the game's runs are 2.25
      executions long, a template wins from 3.5). Next: the title's compute queues on a host compute queue
      (`docs/RESEARCH-VICTORY-PERF.md`, 4.B), the plan's last and riskiest item. Two queues overlap in full on the
-     floor (`floor_queues`). Not designed: read `waits` and `waits_unmet` of the `sender` line in the next run
-     first (how often the direct queue waits for a compute queue's signal).
+     floor (`floor_queues`). Not designed: the title never uses the queue's wait (`waits` 0); read `events` of the
+     `sender` line in the next run (events asked of fences a compute queue signals, met or not).
   3. Later, accepted for now: the drive's preparing, 7.2 ms a frame against 4.3 before the texture thread. It follows
      the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves, 6.3 ms a frame of all threads
      waiting for the guards (`play-20261202-195019`). Not read: which step of an upload opens the blocks and waits.

@@ -26,7 +26,7 @@ The figures and the reasoning are in `docs/ARCHITECTURE-PERF.md` (section 10), `
 | The audit's gap (writes it was not told of) | closed and run (`play-20261202-192011`): of 1,473 pages on the card the CPU reached, the card changed none | `um::window_written` |
 | The passes over textures picked by index on a thread of their own (in place of the texture cache on the card, which the record does not carry) | built, one run (`play-20261202-191006`): textures 74 ms late where they were 1.6 s; the walk's frame time the same, the drive's 2.5 ms more | `docs/DESIGN-TEXTURE-PASS.md`, `crates/victory-gpu/src/texture/pass.rs` |
 | A look leaves a broken write guard open for a while (`inplace::follow_texture`) | built, two runs (`play-20261202-194149`, diagnostics `play-20261202-195019`): guards set 27 times less often on the walk and 3 times less on the drive; the walk's preparing back to 4.7 ms a frame from 5.9; the drive's unchanged | `docs/ARCHITECTURE-PERF.md` section 10 |
-| A copy on the card beside a page's own memory; a page the card writes stays in RAM once the CPU came back to it | built, two runs (`play-20261202-203523`, `play-20261202-204700`): the longest touch wait 3.4 ms on average where 30.7 was, none in 22 of 25 windows; moving 7.0 s in two minutes where 11 to 24 were; the walk's frame time the same. The drive's frame was 36.8 ms at 9,000 draws in the second run (34.8 in the first, 35.4 on `main`): taken as variance, to be looked at in the next run | `docs/DESIGN-UM-COPIES.md` |
+| A copy on the card beside a page's own memory; a page the card writes stays in RAM once the CPU came back to it | built, two runs (`play-20261202-203523`, `play-20261202-204700`): the longest touch wait 3.4 ms on average where 30.7 was, none in 22 of 25 windows; moving 7.0 s in two minutes where 11 to 24 were; the walk's frame time the same. The drive's 36.8 ms at 9,000 draws of the second run was variance: 34.8 in the third (`play-20261202-211919`), where the touch wait was 14.0 ms. Open: `written_to_shown` rose to 41, 45 and 68 ms from 32.5 | `docs/DESIGN-UM-COPIES.md` |
 
 What the run showed:
 
@@ -41,7 +41,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | the premise holds on the floor (`floor_queues`): two chains on two queues take as long as one. Every part of the submit path assumes one queue (read in source): weeks, highest risk. Before a design: the `waits` counts of the `sender` line from the next run say how much the title lets run beside its draws |
+| 1 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | the premise holds on the floor (`floor_queues`): two chains on two queues take as long as one. Every part of the submit path assumes one queue (read in source): weeks, highest risk. The title never uses the queue's wait (`play-20261202-211919`); it orders its queues on its own threads with fence events. Before a design: the `events` counts of the `sender` line from the next run |
 | later | The drive's preparing (7.2 ms a frame against 4.3 before the texture thread): it follows the uploads, 138 a frame where 57 were, each with blocks opened by ourselves and a wait for the guards. Read which step of an upload opens the blocks and waits | the drive's 1.3 ms a frame | none | accepted for now by the user: the price of textures on time |
 
 ## Dropped

@@ -1114,3 +1114,31 @@ Read in source (`queue/behind.rs`, `host.rs`), no run:
 
 The design waits for those counts from the next run, whatever that run is for: with them the 2.7 ms either stands
 as the bound or shrinks to the part the title lets run beside its draws.
+
+### The run of `main` with the copies, a second time (`play-20261202-211919`, go 20:21:08 UTC)
+
+The same build as stage 2 but for the `waits` counts. Run for those counts and for the drive's figure.
+
+| Figure | `main` before (`-194149`) | Stage 1 (`-203523`) | Stage 2 (`-204700`) | This run |
+|---|---|---|---|---|
+| fps, frame time, draws | 29.6, 34.1 ms, 9,742 | 31.5, 32.2 ms, 8,733 | 30.1, 33.7 ms, 9,060 | 29.9, 33.6 ms, 9,638 |
+| frame time at 9,000 draws, walk / drive | 31.5 / 35.4 ms | 30.4 / 34.8 ms | 30.9 / 36.8 ms | 31.4 / 34.8 ms |
+| preparing a frame | 6.4 ms | 5.8 ms | 5.9 ms | 5.8 ms |
+| `longest_touch_wait_ms`, mean of the 5 s windows | 30.7 | 19.7 | 3.4 | 14.0 |
+| windows of 5 s without a touch wait over 10 ms | 1 of 25 | 7 of 27 | 22 of 25 | 10 of 24 |
+| pages up whole in the two minutes | about 5,500 | 553 | 64 | 98 |
+| seconds moving in the two minutes | 11 to 24 | 7.7 | 7.0 | 7.8 |
+| `written_to_shown` from the go mark | 32.5 ms | 41.0 ms | 44.8 ms | 67.6 ms |
+
+- The drive's 36.8 ms of stage 2 did not come back: 34.8 ms, as stage 1. It was the variance of one run.
+- The touch waits vary as much between two runs of one build: 3.4 and 14.0 ms, no wait in 22 of 25 windows and in
+  10 of 24, with 64 and 98 pages up whole. Both are below `main` before (30.7 ms, 1 of 25). What the copies give for
+  the touch waits is between a half and nine tenths, not the nine tenths of the stage 2 run alone.
+- `written_to_shown` rose over the three runs with copies: 41.0, 44.8, 67.6 ms against 32.5. Its half and nine
+  tenths stayed in the same classes in the first run; the later ones were not looked at by class. Cause not known;
+  it is the next thing to read.
+- The title's queues never wait for a fence (`waits` 0 in all 122 lines of 5 s): the title does not use the queue's
+  wait at all. What order it keeps between its queues it keeps on its own threads, with fence events. The count
+  that bounds a host compute queue is therefore the events asked of fences that a compute queue signals, and how
+  many are not met when asked: the `sender` line now has `events` (a frame: asked of a fence a compute queue
+  signalled last, there already and not; of another fence, there already and not). Not measured yet.

@@ -123,7 +123,10 @@ extern "system" fn completed_called(this: This) -> u64 {
 extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c_void) -> HRESULT {
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
-    if fence.value.load(Ordering::Acquire) >= value {
+    let met = fence.value.load(Ordering::Acquire) >= value;
+    #[cfg(windows)]
+    crate::queue::event_asked(this as usize, met);
+    if met {
         if !event.is_null() {
             set_event(event as usize);
         }
