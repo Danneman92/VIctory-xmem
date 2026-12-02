@@ -42,6 +42,9 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_BVH_HARDWARE=0` | Ray tracing without the card's own node test |
 | `VICTORY_PAGES=0` | Title memory stays where it starts, RAM or card |
 | `VICTORY_PAGES_SEEN=1` | Title memory the card was shown and the processor never touched moves to the card too. Off by default |
+| `VICTORY_TITLE_VRAM_MB=<MB>` | The card's room for title memory. By default what the processor reaches of the card minus 12 GiB (8 GiB on a 20 GB card), at least 1 GiB |
+| `VICTORY_TEXTURE_ROOM_PERCENT`, `VICTORY_TEXTURE_ROOM_CAP_PERCENT` | Where new host textures stop (86) and the cap (92), in percent of the card's budget |
+| `VICTORY_TEXTURE_KEEP=line` | Idle texture copies are let go by the room line, not at a fixed 80/86/92 %: needed with a room line under 80. Off by default |
 | `VICTORY_FSR=quality` | FSR 4 (`quality`, `balanced`, `performance`) to the `VICTORY_OUTPUT` size, after `./setup.sh fsr4` |
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
 | `VICTORY_WARM=0` | Open the game without preparing pipelines first; they are made at first use |
