@@ -2244,10 +2244,75 @@ impl ValueWait {
     }
 }
 
+/// The kind of list that wrote a value at each address last (bottom of the
+/// pipe), for [`VALUES`].
+static VALUE_WRITERS: std::sync::Mutex<Vec<(u64, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Since the last [`value_counts`]: waits for a memory value recorded in a
+/// direct list for a value a direct list wrote last, a compute list, no list
+/// known; the same three for waits in a compute list; values written at the
+/// bottom of the pipe by direct lists and by compute lists. The title orders
+/// its queues with these (no queue wait and no fence event in two runs,
+/// `play-20261202-211919` and `-212949`): a wait in a direct list for a
+/// value of a compute list is work the draws stand behind.
+static VALUES: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+const COMPUTE_LIST: u32 = 2;
+
+pub(crate) fn value_counts() -> [u64; 8] {
+    std::array::from_fn(|i| VALUES[i].swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+fn kind_of(this: This) -> Option<u32> {
+    // SAFETY: the title passes one of our lists.
+    (!this.is_null()).then(|| unsafe { (*this.cast::<List>()).kind })
+}
+
+fn count_value_wait(this: This, address: u64) {
+    let Some(kind) = kind_of(this) else {
+        return;
+    };
+    let writer = VALUE_WRITERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(at, _)| *at == address)
+        .map(|&(_, kind)| kind);
+    let by = match writer {
+        Some(COMPUTE_LIST) => 1,
+        Some(_) => 0,
+        None => 2,
+    };
+    VALUES[usize::from(kind == COMPUTE_LIST) * 3 + by]
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn count_value_write(this: This, address: u64) {
+    let Some(kind) = kind_of(this) else {
+        return;
+    };
+    VALUES[6 + usize::from(kind == COMPUTE_LIST)]
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut writers = VALUE_WRITERS.lock().unwrap_or_else(|e| e.into_inner());
+    match writers.iter_mut().find(|(at, _)| *at == address) {
+        Some(known) => known.1 = kind,
+        None => {
+            // (The title's values are a few places used again every frame;
+            // should they not be, the table starts over.)
+            if writers.len() >= 4096 {
+                writers.clear();
+            }
+            writers.push((address, kind));
+        }
+    }
+}
+
 /// The waits lists recorded since their last reset, by list.
 static VALUE_WAITS: std::sync::Mutex<Vec<(usize, ValueWait)>> = std::sync::Mutex::new(Vec::new());
 
 fn wait_for(this: This, address: u64, comparison: u32, reference: u64, wide: bool) {
+    count_value_wait(this, address);
     let wait = ValueWait {
         address,
         comparison,
@@ -2377,6 +2442,7 @@ extern "system" fn write64(this: This, address: u64, value: u64, _flush: u32, fl
 /// to there, as on the console: every such write would end a host list, and
 /// each part be a submission of its own.
 fn value_written(this: This, address: u64, value: u64) {
+    count_value_write(this, address);
     #[cfg(windows)]
     {
         if address == 0 || this.is_null() {

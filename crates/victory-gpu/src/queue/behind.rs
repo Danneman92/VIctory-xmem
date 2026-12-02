@@ -1093,6 +1093,10 @@ pub(super) fn line(frames: f64) {
             EVENTS[2].swap(0, Relaxed) as f64 / frames,
             EVENTS[3].swap(0, Relaxed) as f64 / frames
         ),
+        values = format_args!("{}", {
+            let v = crate::list::value_counts();
+            v.map(|n| format!("{:.2}", n as f64 / frames)).join(",")
+        }),
         "sender"
     );
 }

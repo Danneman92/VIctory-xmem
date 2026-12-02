@@ -1165,3 +1165,20 @@ reads 100 fps), where slots that had waited for seconds are shown at once.
 - Not read: what a burst is (which slots wait 100 ms and more on the drive, in every run).
 
 The 71 ms given for `main` before was the session's mean with the loading in it; from the go mark it was 32.5 ms.
+
+### How the title orders its queues (run `play-20261202-212949`, and read in source)
+
+- `events` read 0 in all 217 lines of 5 s, as `waits` did the run before: the title asks neither a queue to wait
+  nor a fence for an event. Two sessions went to counters of calls the title does not make.
+- Read in source after that (`list.rs`, `wait_for` and `value_written`): the title orders its queues on the card.
+  A list holds waits for a memory value, and lists write values at the bottom of the pipe; the source names one
+  chain (the compute list that builds the depth pyramid waits for a value, and the meshlet culling of the same frame
+  reads that pyramid). The log has the first 12 such waits of every run. The line cuts a list at a wait and sends
+  the part behind it when the value is in memory or the flight that writes it is in the air (`behind.rs`
+  `Job::Value`, `host::late_met`).
+- So a value wait is met today as soon as the writing flight is sent, because one queue runs flights in the order
+  sent. On two host queues it would have to become a wait of one queue for the other on the card.
+- The `sender` line now has `values` (a frame): waits recorded in direct lists for a value a direct list wrote
+  last, a compute list, no list known; the same three for waits in compute lists; values written by direct lists
+  and by compute lists. A wait in a direct list for a compute list's value is work the draws stand behind. Not
+  measured yet; it is in every run from here on.

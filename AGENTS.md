@@ -19,7 +19,7 @@ Fork of lobomfz/VIctory-xmem (remote `origin`; ours is `fork`). The work is fram
 4. One measured run (below). Report what it showed against what was expected, also where the expectation was wrong.
 5. Record it (below) and commit.
 6. Nothing got better: take it out, keep its diff as `docs/tried/<name>.patch`, and say so in the record.
-7. A large item is planned so that it needs few measured runs: two or three for the whole of it, each of a stage that stands by itself. No run for every small step, and no row of runs that differ by a switch. What can be settled by reading, a test, the harness or the logs already there is settled so.
+7. A large item is planned so that it needs few measured runs: two or three for the whole of it, each of a stage that stands by itself. No run for every small step, and no row of runs that differ by a switch. What can be settled by reading, a test, the harness or the logs already there is settled so. A counter that needs a session is added only after the source and a log already there show that the thing it counts happens: a count that reads 0 costs the user a session.
 
 Mark every claim that was not measured or read in source as `[inference]`, in the docs and in reports.
 

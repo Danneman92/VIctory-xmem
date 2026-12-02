@@ -41,7 +41,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | the premise holds on the floor (`floor_queues`): two chains on two queues take as long as one. Every part of the submit path assumes one queue (read in source): weeks, highest risk. The title never uses the queue's wait (`play-20261202-211919`); it orders its queues on its own threads with fence events. Before a design: the `events` counts of the `sender` line from the next run |
+| 1 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | the premise holds on the floor (`floor_queues`): two chains on two queues take as long as one. Every part of the submit path assumes one queue (read in source): weeks, highest risk. The title orders its queues on the card, with waits for memory values in its lists (read in source; queue waits and fence events both read 0 in a run). Before a design: the `values` counts of the `sender` line, in whatever run comes next |
 | later | The drive's preparing (7.2 ms a frame against 4.3 before the texture thread): it follows the uploads, 138 a frame where 57 were, each with blocks opened by ourselves and a wait for the guards. Read which step of an upload opens the blocks and waits | the drive's 1.3 ms a frame | none | accepted for now by the user: the price of textures on time |
 
 ## Dropped
