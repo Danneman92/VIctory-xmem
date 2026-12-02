@@ -23,13 +23,13 @@ The figures and the reasoning are in `docs/ARCHITECTURE-PERF.md` (section 10), `
 | RADV's pipeline cache key pinned | built, checked: a Mesa rebuild kept the key | `setup.sh` `RADV_BUILD_ID` |
 | Counters: first touches by read or write, the audit of card writes, scopes of our own passes | built, one run (`play-20261202-170019`) | `docs/ARCHITECTURE-PERF.md` section 10 |
 | Who writes pages on the card through the window | read in source: DirectStorage, and one fill of zeros | the same section |
-| The audit's gap (writes it was not told of) | closed in code, not yet run | `um::window_written` |
+| The audit's gap (writes it was not told of) | closed and run (`play-20261202-192011`): of 1,473 pages on the card the CPU reached, the card changed none | `um::window_written` |
 | The passes over textures picked by index on a thread of their own (in place of the texture cache on the card, which the record does not carry) | built, one run (`play-20261202-191006`): textures 74 ms late where they were 1.6 s; the walk's frame time the same, the drive's 2.5 ms more | `docs/DESIGN-TEXTURE-PASS.md`, `crates/victory-gpu/src/texture/pass.rs` |
 
 What the run showed:
 
-- Of 1,986 audited pages on the card that the CPU reached, 8 were changed there. Those 8 may be writes of ours the
-  audit was not told of.
+- Of 1,986 audited pages on the card that the CPU reached, 8 were changed there: writes of ours the audit was not
+  told of. With those told, the second run found none in 1,473.
 - 3,396 pages of pool 15 were left out: DirectStorage wrote them while they were on the card.
 - Pool 15's bouncing pages are read first (2,252 of 3,095); pool 7's are written first (806 of 811).
 - The CPU reads the card at 27 MB/s with plain loads, 437 MB/s with streaming loads.
@@ -39,9 +39,9 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 1 | What the submitting thread's 2.9 ms more of preparing on the drive are, now that textures go up as they are written (14 MB a frame against 5.7) | 2.5 ms a frame while driving | none | a diagnostics run splits the preparing; then decide |
-| 2 | A short run with `VICTORY_PAGE_AUDIT=1` | whether the card writes any page that bounces | none | waits for a run |
-| 3 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | after 2 |
+| 1 | The drive's preparing: the submitting thread copies the same bytes in twice the time beside the texture thread (lists' steps +1.9 ms, wait for the heaps' records +0.5 ms; `play-20261202-192011`). Find what the two threads wait for in common; the thread's looks (331 a frame against 14) are the first suspect | 2.5 ms a frame while driving | none if looks only wait a little longer | to decide with the user: bound the looks a frame and run, or measure the waits first |
+| 2 | (done) A short run with `VICTORY_PAGE_AUDIT=1` | whether the card writes any page that bounces | none | done: it writes none |
+| 3 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue. The copy on the card is told of DirectStorage's writes | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | its condition held in the audit; not designed |
 | 4 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |
 | 5 | Indirect mesh draws as state-template executions | at most about 1.5 ms | none | a floor test decides, no game run |
 | 6 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | highest risk; last |

@@ -831,3 +831,32 @@ The run (`play-20261202-191006`, go at 18:13:00 UTC, the release binary of bdde1
 - Lock waits: not above the run before.
 - The thread's passes are cut for their 4 ms 1.3 times a frame and followed at once; no pass was left out.
 - Kept: textures on time for 2.5 ms a frame while driving. Open: what the 2.9 ms of preparing on the drive are (the diagnostics build splits the preparing).
+
+### The diagnostics run for the drive's preparing, with the audit
+
+`play-20261202-192011`, go at 18:25:21 UTC, the diagnostics binary of 54b416f with `VICTORY_PAGE_AUDIT=1`; 133 s, 27 windows, 29.7 fps, 33.9 ms a frame at 9,904 draws. Beside it the diagnostics run from before the thread (`play-20261202-170019`, which had the audit and `VICTORY_PORT_TIMES=1` on). Not a frame-time comparison. The first half of each is the walk, the second the drive.
+
+The submitting thread's preparing, ms a frame (the line `preparing per frame, the submitting thread`):
+
+| | Before, walk | Before, drive | Now, walk | Now, drive |
+|---|---|---|---|---|
+| Waiting for the submission lock | 0.93 | 1.04 | 1.18 | 1.20 |
+| Waiting for flights | 0.69 | 0.67 | 0.77 | 0.81 |
+| The heaps' records and what is swept | 0.56 | 0.50 | 0.66 | 0.64 |
+| Asking the write watch | 0.10 | 0.11 | 0.42 | 0.22 |
+| The lists' steps | 3.54 | 3.58 | 4.22 | 5.46 |
+| of them the refreshes | 1.28 | 1.39 | 2.06 | 2.62 |
+| Waiting for the heaps' records | 0.82 | 1.14 | 1.20 | 1.64 |
+| Sending the lists | 0.60 | 0.78 | 0.48 | 0.70 |
+
+- Where the drive's preparing grew: the lists' steps by 1.9 ms (the refreshes of title buffers 1.2 of it, the rest of the steps 0.7), the wait for the heaps' records by 0.5 ms.
+- The refreshes copy the same bytes as before (`copy_mb` 0.12 a frame both times) in twice the time (`copy_ms` 2.6 against 1.3). So the time is not more work of the submitting thread: it waits, or runs slower, beside the thread [inference: the thread looks at 331 textures a frame on the drive where 14 were looked at, each a 48 KiB read of title memory through the kernel (`host::copy_mapped`), and takes the journal of the heaps' records shared 59 times a frame where it was 18; what the two threads wait for in common was not measured].
+- Title textures in this run: 45 ms from the write to the screen on average, nine tenths under 66 ms.
+
+The audit, with every write through a window told (27a9c8f):
+
+- From the go mark to the end: of 1,473 pages on the card the CPU reached, none was changed on the card. In the whole session: 1 of 2,799 (title address 0xfe6380000, no buffer the card uses in place there).
+- 3,419 pages were left out as written by us through the window, all of pool 15 (DirectStorage).
+- First touches of pages on the card, go to end: pool 7 2 reads and 802 writes, pool 15 1,651 reads and 612 writes: as in the first run.
+- CPU reads of the card: 27 MB/s plain, 400 to 422 MB/s streamed.
+- So the 8 changed pages of the first run were writes of ours it was not told of, and the card writes none of the pages that bounce, as far as one run shows. The condition for a copy in RAM and a copy on the card holds; the copy on the card has to be told of DirectStorage's writes.
