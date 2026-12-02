@@ -8345,7 +8345,17 @@ impl Host {
             } else {
                 (p.width, p.height)
             };
-            p.panel.draw(self, copy, panel_target, panel_size, format);
+            // The panel is laid out at the size it is drawn on, but reports
+            // the title's frame: with black bars that is the frame, not the
+            // window ([`crate::pillarbox`]).
+            p.panel.draw(
+                self,
+                copy,
+                panel_target,
+                panel_size,
+                (width, height),
+                format,
+            );
             if let Some(u) = &ui {
                 u.finish(copy);
             }
