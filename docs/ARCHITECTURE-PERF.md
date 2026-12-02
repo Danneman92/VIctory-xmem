@@ -768,3 +768,22 @@ What it decides:
   So the 3,396 pages are DirectStorage requests landing in pages the card already reads [inference for the share: the run did not count by caller]. They are writes we make, at a known place and length: a copy on the card can be told of each.
 - The audit of 2fa6df9 had a gap: it took a page out only in `safecopy::copy`. `write_physical` wrote pages on the card without telling it, and the in-place paths check "on the card" before they hold the pages, so a page that went up in between was written untold as well. A page written so shows as "changed on the card". The 8 changed pages can be these; the run cannot tell them from writes of the card [inference].
 - Closed in the commit after: every write through a window tells the audit (`um::window_written`, called in `safecopy.rs`, `xmem::write_physical`, `PageWindow::bytes`, `dstorage.rs` `into_bound`), and the `page touches:` line names the first 16 changed pages by title address, each with whether a title buffer the card uses in place is there. With that, a page still found changed was written by the card. It needs a run with `VICTORY_PAGE_AUDIT=1` to show; none was made yet.
+
+### The texture cache on the card, checked against the record before building it
+
+`docs/RESEARCH-VICTORY-PERF.md` (4 C) puts a compute-shader detile and compare first, to take the byte work out of the passes over textures picked by index and so end the need for their allowance. The last normal run (`play-20261202-150300`, means of its last 26 frame lines) does not carry that:
+
+| Per frame | Time |
+|---|---|
+| The pass, all of it (`pass_ms`) | 5.0 ms; 88 % of passes cut for time |
+| Phase 1, the 48 KiB fingerprint of a slot looked at again | 0.77 ms |
+| Phase 4, the whole source read and compared (`compare_source`) | 0.63 ms |
+| Detile and hash at submission (`texture_ms`, 5.0 MB a frame) | 0.14 ms |
+| Byte work a shader could take: the three above | 1.5 ms |
+| Phases with no byte work: 0 setup 0.52, 5 `ahead::take` 0.20, 6 `readable` 0.83, 9 and 10 the placed texture and host copy 0.51 | 2.1 ms |
+| Not in any phase (slot bookkeeping, locks) | about 1.4 ms |
+
+- The detile itself is 0.14 ms a frame on the submitting thread, which works 4.3 ms and waits 14 ms a frame: moving it to the card gains nothing measurable.
+- With all byte work on the card the pass would still take about 3.5 ms a frame of the recording threads [inference: the phases are independent], and 88 % of passes are cut for time today, so the allowance would still be needed and textures would still be late.
+- The looks are nearly all for nothing: 41 a frame found the texture as it was, 0.24 found it changed. Slots are made due by ranges written under texture views (66 a frame).
+- So the report's first candidate does not reach its target as written. What the figures point to instead: the pass does not belong on the threads that record the frame. First uploads of untouched placed textures already run on threads and a queue of their own (`texture/ahead.rs`); the looks need no list at all (`draw.rs`, the branch of `texture_slot_checked` that ends in `texture_slot_recheck`). Not designed yet, nothing built.
