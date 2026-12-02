@@ -1013,6 +1013,15 @@ fn tick(ticks: u64) {
                     }
                     continue;
                 }
+                // A page the card writes gets no copy and moves whole, and
+                // a touch of a page on the move waits for the card's queue:
+                // 17 to 38 ms at the longest in 20 of 27 windows of 5 s with
+                // 553 such pages going up in two minutes (run
+                // `play-20261202-203523`). One the CPU came back to stays
+                // in memory.
+                if flags & STRIKES != 0 && copies() && card_written(paged, index) {
+                    continue;
+                }
             }
             up.push(Move {
                 id: *id,

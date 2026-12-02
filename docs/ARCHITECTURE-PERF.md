@@ -957,3 +957,33 @@ What the run should show, beside `play-20261202-194149` (`main`, 29.6 fps, 34.1 
 | frame time at 9,000 draws, walk / drive | 31.5 / 35.5 ms | not above |
 | title textures late | 71 ms | the same |
 | seen | | nothing stale: no wrong culling, no old geometry or buffers |
+
+### The run of the copies, stage 1 (`play-20261202-203523`, go 19:38:38 UTC)
+
+| Figure | `main` (`play-20261202-194149`) | This run | Expected |
+|---|---|---|---|
+| fps, frame time, draws | 29.6, 34.1 ms, 9,742 | 31.5, 32.2 ms, 8,733 | |
+| frame time at 9,000 draws, walk / drive | 31.5 / 35.4 ms | 30.4 / 34.8 ms | not above: held |
+| preparing a frame | 6.4 ms | 5.8 ms | |
+| `longest_touch_wait_ms`, mean of the 5 s windows | 30.7 | 19.7 | under 5: wrong |
+| windows of 5 s without a touch wait over 10 ms | 1 of 25 | 7 of 27 | |
+| pages up in the two minutes; of them given a copy | about 5,500; none | 4,910; 4,357 | most: held |
+| copies taken away at a CPU touch / at a write through the window / before a card write | | 1,619 / 3,693 / 0 | |
+| seconds moving in the two minutes | 11 to 24 | 7.7 | about half: held |
+| `written_to_shown` from the go mark | 32.5 ms | 41.0 ms | the same: 8.5 ms later, cause not known |
+
+- The expectation for the touch waits was wrong. 553 pages still went up whole in the two minutes: pages the card
+  writes. A touch of one of them on the move waits as long as before, and one such wait sets a window's longest. The
+  count of waits is not logged; only the longest is.
+- 3,693 of 4,357 copies were taken away by a write of ours through the pool window: DirectStorage fills pages that
+  have a copy, and they get one again when the card reads them. It costs no wait, and the moving time fell all the
+  same.
+- No copy was taken away before a card write: no submission declared a write to a page that had a copy.
+- Frame time at the same draws is 0.6 to 1.1 ms lower on both halves, which is within what the route moves
+  [inference].
+
+Next, stage 2 (built): a page the card writes that the CPU has come back to once stays in RAM
+(`residency::tick`, with `STRIKES`). What its run should show: whole moves up fall toward none after the first
+minute, `longest_touch_wait_ms` is 0 in most windows [inference], frame time at 9,000 draws not above 30.4 / 34.8 ms.
+Not built: a CPU read that leaves the copy. With no wait at a touch it would only save copies up, and those cost
+7.7 s of the residency thread in two minutes, not frame time.
