@@ -1016,3 +1016,34 @@ Not built: a CPU read that leaves the copy. With no wait at a touch it would onl
 Kept, the user's decision: what the stage was built for improved (the longest touch wait, 19.7 to 3.4 ms; pages up
 whole, 553 to 64). The drive's 36.8 ms is taken as the variance of one run and was not run again; it is the figure to
 look at in the next run on this spot, whatever that run is for.
+
+### Resolved records, sized on the floor before building (no game run)
+
+`indirect::floor::floor_records` (new, with the chains a resolved record would leave). One list of 2,355 one-group
+dispatches, a precise barrier after every one, best of 8 lists, two passes within 0.005 of each other, shader clock
+2,804 to 2,835 MHz. Microseconds a dispatch, each chain four times in the shader:
+
+| Chain | A dispatch | Above the barrier alone |
+|---|---|---|
+| The barrier alone | 0.425 | |
+| Range, today: record, row of the records' table, data | 0.911 | +0.49 |
+| Range, resolved: record, data | 0.717 | +0.29 |
+| Range, the same loads independent | 0.443 | +0.02 |
+| Slot, today: record, two probes of the places table, view, data | 0.897 | +0.47 |
+| Slot, today, the probes at new lines of 256 MB every dispatch | 1.531 | +1.11 |
+| Slot, resolved: record, view, data | 0.719 | +0.29 |
+| Slot, the same loads independent | 0.581 | +0.16 |
+
+- A resolved record saves a dispatch that waits 0.18 to 0.19 microseconds when the table lines it skips are in the
+  card's cache, and 0.81 when the two probes miss. The four chains of a shader run beside each other: the saving is
+  for a level of the chain, not for each chain.
+- A frame has 560 to 830 dispatches behind a waiting barrier (sections 6 and 9): 0.1 to 0.15 ms a frame with the
+  lines cached, 0.45 to 0.67 ms if every probe misses. A title dispatch behind a waiting barrier takes 11.5 to
+  13 microseconds; the level a resolved record removes is 2 to 7 % of it.
+- Draws are not sized by this: dispatches and draws that do not wait overlap, and the floor shows no cost of a chain
+  for them (section 6).
+- Against it: one to two weeks, every pipeline translated again, and a stale resolved record shows the wrong
+  texture.
+
+Not built. At most 0.67 ms of a 33 ms frame, for the dispatches, does not carry that work and risk [inference for the
+judgment; the figures are measured]. The stand-ins read zeroed tables; the title's shaders were not timed.

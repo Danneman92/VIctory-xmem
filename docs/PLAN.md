@@ -41,7 +41,6 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| 2 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |
 | 3 | Indirect mesh draws as state-template executions | at most about 1.5 ms | none | a floor test decides, no game run |
 | 4 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | highest risk; last |
 | later | The drive's preparing (7.2 ms a frame against 4.3 before the texture thread): it follows the uploads, 138 a frame where 57 were, each with blocks opened by ourselves and a wait for the guards. Read which step of an upload opens the blocks and waits | the drive's 1.3 ms a frame | none | accepted for now by the user: the price of textures on time |
@@ -50,6 +49,7 @@ What the run showed:
 
 | What | Why |
 |---|---|
+| Resolved records in the card's copy of the descriptor heap | sized on the floor (`floor_records`): 0.18 microseconds a waiting dispatch with the skipped lines cached, 0.81 if both probes miss; 0.1 to 0.67 ms a frame for one to two weeks, a retranslation of every pipeline and the risk of a wrong texture |
 | Fewer full waits of our own | the run: 0.13 ms a frame |
 | Pages kept on the card by touch kind | fits pool 7 only; pool 15's pages are read first, at 27 MB/s |
 | All title memory in VRAM, or all in RAM | about 5 GB too much for the card; or the card pays PCIe latency after every barrier |

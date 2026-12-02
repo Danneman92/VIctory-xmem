@@ -520,6 +520,8 @@ struct Params {
     second: Option<u32>,
     data: Option<u32>,
     heap_table: Option<u32>,
+    /// The probes of a chain read `Plan::src`, a new line each dispatch.
+    second_big: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -534,6 +536,10 @@ enum Chain {
     /// the data (`record_slot`).
     Slot,
     SlotFlat,
+    /// What a resolved record would leave of `Range`: the record, the data.
+    RangeResolved,
+    /// And of `Slot`: the record, the view from the heap, the data.
+    SlotResolved,
 }
 
 /// One compute shader: V0's single `InterlockedAdd` and what a variant adds.
@@ -580,7 +586,7 @@ ByteAddressBuffer src : register(t3);
 #if CHAIN
 ByteAddressBuffer records : register(t4);
 ByteAddressBuffer second : register(t5);
-#if CHAIN <= 2
+#if CHAIN <= 2 || CHAIN == 5
 ByteAddressBuffer data : register(t6);
 #else
 ByteAddressBuffer bufs[64] : register(t0, space1);
@@ -627,8 +633,13 @@ void main() {
 #elif CHAIN == 3
     [unroll] for (uint r = 0; r < 4; r++) {
         uint4 rec = records.Load4(r * 16);
+#if FRESH
+        uint a = ((rec.y + prev + r) * 0x9E3779B1u) & 0x0FFFFFF0u;
+        uint b = ((rec.z + prev + r) * 0x85EBCA77u) & 0x0FFFFFF0u;
+#else
         uint a = ((rec.y * 0x9E3779B1u) >> 24) * 16;
         uint b = ((rec.z * 0x85EBCA77u) >> 24) * 16;
+#endif
         uint4 pa = second.Load4(a);
         uint4 pb = second.Load4(b);
         uint slot = ((pa.x == rec.y ? pa.z : 0u) | (pb.y == rec.z ? pb.z : 0u)) & 63u;
@@ -642,6 +653,18 @@ void main() {
         uint4 pb = second.Load4(r * 32 + 16);
         uint4 v = bufs[r].Load4(r * 16);
         s += rec.y + rec.z + pa.z + pb.z + v.x + v.w;
+    }
+#elif CHAIN == 5
+    [unroll] for (uint r = 0; r < 4; r++) {
+        uint4 rec = records.Load4(r * 16);
+        uint4 v = data.Load4((rec.z + rec.y) & 0xFFF0u);
+        s += v.x + v.w + rec.w;
+    }
+#elif CHAIN == 6
+    [unroll] for (uint r = 0; r < 4; r++) {
+        uint4 rec = records.Load4(r * 16);
+        uint4 v = bufs[rec.w & 63u].Load4(r * 16);
+        s += v.x + v.w;
     }
 #endif
     if (s == 0xDEADBEEFu) hits.Store(4, s);
@@ -674,8 +697,12 @@ impl Spec {
         }
         if self.chain != Chain::None {
             p.records = add(&mut rs, "SRV(t4)");
+            p.second_big = self.fresh;
             p.second = add(&mut rs, "SRV(t5)");
-            if matches!(self.chain, Chain::Range | Chain::RangeFlat) {
+            if matches!(
+                self.chain,
+                Chain::Range | Chain::RangeFlat | Chain::RangeResolved
+            ) {
                 p.data = add(&mut rs, "SRV(t6)");
             } else {
                 p.heap_table = add(
@@ -690,6 +717,8 @@ impl Spec {
             Chain::RangeFlat => 2,
             Chain::Slot => 3,
             Chain::SlotFlat => 4,
+            Chain::RangeResolved => 5,
+            Chain::SlotResolved => 6,
         };
         let head = format!(
             "#define RS \"{}\"\n#define CONSTS {}\n#define VIEWS {}\n#define LOADS {}\n#define FRESH {}\n#define CHAIN {}\n#define SALT {}u\n",
@@ -1206,7 +1235,12 @@ impl Card {
                 l.SetComputeRootShaderResourceView(at, self.chain[0].GetGPUVirtualAddress());
             }
             if let Some(at) = p.second {
-                l.SetComputeRootShaderResourceView(at, self.chain[1].GetGPUVirtualAddress());
+                let second = if p.second_big {
+                    plan.src
+                } else {
+                    self.chain[1].GetGPUVirtualAddress()
+                };
+                l.SetComputeRootShaderResourceView(at, second);
             }
             if let Some(at) = p.data {
                 l.SetComputeRootShaderResourceView(at, self.chain[2].GetGPUVirtualAddress());
@@ -1853,6 +1887,85 @@ fn floor_followup() {
     s2_rows(&card, &v0, src);
     wait_rows(&card, &v0, src);
     measure(&card, "V0 again (drift check)", &plain(one, src), false);
+}
+
+/// What resolved records could save a dispatch that waits: the chains of
+/// today beside the ones a resolved record would leave, each four times
+/// behind a barrier after every dispatch.
+#[test]
+#[ignore = "a measurement on the card: run it by name with --ignored --nocapture"]
+fn floor_records() {
+    let Some(card) = Card::new() else {
+        eprintln!("no hardware adapter or no DXC; skipped");
+        return;
+    };
+    header(&card, "compute floor, record chains");
+    let v0 = card.compute(V0, false);
+    let chains = [
+        ("range chain (record, table row, data) x4", Chain::Range, false),
+        ("range resolved (record, data) x4", Chain::RangeResolved, false),
+        ("range loads independent x4", Chain::RangeFlat, false),
+        ("slot chain (record, 2 probes, view, data) x4", Chain::Slot, false),
+        (
+            "slot chain, the probes at new lines of 256 MB x4",
+            Chain::Slot,
+            true,
+        ),
+        ("slot resolved (record, view, data) x4", Chain::SlotResolved, false),
+        (
+            "slot resolved, the counter read as for new lines x4",
+            Chain::SlotResolved,
+            true,
+        ),
+        ("slot loads independent x4", Chain::SlotFlat, false),
+    ]
+    .map(|(name, chain, fresh)| {
+        (
+            name,
+            card.compute(
+                Spec {
+                    chain,
+                    fresh,
+                    ..V0
+                },
+                false,
+            ),
+        )
+    });
+    // SAFETY: a live buffer.
+    let src = unsafe { card.big[0].GetGPUVirtualAddress() };
+    let _awake = Awake::start(&card.device);
+    println!("-- clocks held by: warm-up + keep-awake load beside");
+    let behind = Some((
+        if card.precise {
+            Wait::Precise(crate::waits::COMPUTE)
+        } else {
+            Wait::Legacy
+        },
+        1,
+    ));
+    for pass in 0..2 {
+        measure(
+            &card,
+            &format!("pass {pass}: V0 + barrier after every dispatch"),
+            &Plan {
+                wait: behind,
+                ..plain(std::slice::from_ref(&v0), src)
+            },
+            false,
+        );
+        for (name, pipe) in &chains {
+            measure(
+                &card,
+                &format!("pass {pass}: {name} + barrier after every dispatch"),
+                &Plan {
+                    wait: behind,
+                    ..plain(std::slice::from_ref(pipe), src)
+                },
+                false,
+            );
+        }
+    }
 }
 
 #[test]

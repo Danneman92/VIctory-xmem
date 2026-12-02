@@ -33,7 +33,8 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
      (`docs/DESIGN-UM-COPIES.md`), and a page the card writes stays in RAM once the CPU came back to it. The longest
      touch wait is 3.4 ms on average where 30.7 was. The drive's frame was 36.8 ms at 9,000 draws in the last run
      (35.4 on `main`); the user takes it as variance: look at it in the next run.
-  2. Resolved records (size it first in the harness); the floor test for mesh draws as state-template executions.
+  2. Resolved records are sized on the floor and dropped (0.1 to 0.67 ms a frame; section 10 of the record).
+     Next: the floor test for mesh draws as state-template executions (`docs/RESEARCH-VICTORY-PERF.md`, 4.D).
   3. Later, accepted for now: the drive's preparing, 7.2 ms a frame against 4.3 before the texture thread. It follows
      the uploads (138 a frame where 57 were): 26 blocks a frame opened by ourselves, 6.3 ms a frame of all threads
      waiting for the guards (`play-20261202-195019`). Not read: which step of an upload opens the blocks and waits.
