@@ -1,0 +1,63 @@
+# Where the work stands
+
+A short overview of what the research of 2026-12-02 found, what has been done since, and what is left, in order.
+The figures and the reasoning are in `docs/ARCHITECTURE-PERF.md` (section 10), `docs/RESEARCH-VICTORY-PERF.md` and
+`docs/RESEARCH-UNIFIED-MEMORY-STACK.md`. Keep this file to one screen: change a row when its state changes.
+
+## What the research found
+
+- The card is the limit, not the CPU: busy about 98 %, the host waits about 14 ms of a 33 ms frame for it.
+- A frame is about 12,000 small draws and dispatches that run one after another, so the card's extra units sit idle
+  (board power 57 %). Each piece is longer than the console's: translated shaders wait for memory 3.4 to 3.8 times as
+  often.
+- No single change gives a large gain for the mean frame. The bounded candidates add up to roughly 5 to 10 ms of
+  33 ms, several of them by inference.
+- Where title memory lives barely moves the mean frame (0.7 to 2.6 ms). What it costs is hitches: a title thread that
+  touches a moving page waits 20 to 42 ms.
+
+## Done
+
+| What | State | Where |
+|---|---|---|
+| The two research reports | written, citations not checked line by line | `docs/RESEARCH-*.md` |
+| RADV's pipeline cache key pinned | built, checked: a Mesa rebuild kept the key | `setup.sh` `RADV_BUILD_ID` |
+| Counters: first touches by read or write, the audit of card writes, scopes of our own passes | built, one run (`play-20261202-170019`) | `docs/ARCHITECTURE-PERF.md` section 10 |
+| Who writes pages on the card through the window | read in source: DirectStorage, and one fill of zeros | the same section |
+| The audit's gap (writes it was not told of) | closed in code, not yet run | `um::window_written` |
+
+What the run showed:
+
+- Of 1,986 audited pages on the card that the CPU reached, 8 were changed there. Those 8 may be writes of ours the
+  audit was not told of.
+- 3,396 pages of pool 15 were left out: DirectStorage wrote them while they were on the card.
+- Pool 15's bouncing pages are read first (2,252 of 3,095); pool 7's are written first (806 of 811).
+- The CPU reads the card at 27 MB/s with plain loads, 437 MB/s with streaming loads.
+- Our own placed copies and joints take 0.13 ms of card time a frame; clamp passes 0.57 ms.
+
+## To do, in order
+
+| # | What | Targets | Fidelity | State |
+|---|---|---|---|---|
+| 1 | Texture cache on the card: detile and compare in a compute shader | 5.15 ms a frame of texture passes; textures 1.48 s late | gives back the lateness the 5 ms allowance caused | next |
+| 2 | A short run with `VICTORY_PAGE_AUDIT=1` | whether the card writes any page that bounces | none | waits for a run |
+| 3 | A copy in RAM and a copy on the card for pages the card only reads; first a move that does not wait for the queue | touch waits of 20 to 42 ms; 3,600 of 5,500 moved pages bouncing back | none if the class of pages is right, flicker if not | after 2 |
+| 4 | Resolved records in the card's copy of the descriptor heap | 3.5 ms of light waiting dispatches | gives the records copy, a flicker suspect, a defined update point | size it first in the harness |
+| 5 | Indirect mesh draws as state-template executions | at most about 1.5 ms | none | a floor test decides, no game run |
+| 6 | The title's compute queues on a host compute queue | at most 2.7 ms | none if fences are kept exactly | highest risk; last |
+
+## Dropped
+
+| What | Why |
+|---|---|
+| Fewer full waits of our own | the run: 0.13 ms a frame |
+| Pages kept on the card by touch kind | fits pool 7 only; pool 15's pages are read first, at 27 MB/s |
+| All title memory in VRAM, or all in RAM | about 5 GB too much for the card; or the card pays PCIe latency after every barrier |
+| userptr, the kernel's own buffer moves, sparse binding | each waits for all GPU work, was measured at 20 to 47 ms stalls, or is the call the mover already makes |
+| Sampling title textures in place | not shown possible on this card's tiling |
+
+## Not measured yet
+
+- What a title mesh draw's 1.56 microseconds is made of (decides 5 and how far 4 reaches the draws).
+- How much of the 12 ms of compute is the translation's and how much the title's (sizes 4).
+- Context rolls a frame.
+- DirectStorage's CPU time and its share of late textures.
