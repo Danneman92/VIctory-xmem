@@ -74,6 +74,17 @@ The trace needs the user's sudo: `sudo ./local/perf/wine-trace.sh --check`, then
 - `docs/NEXT-SESSION.md`: where things are, and the open items in the order to take them.
 - A new switch gets a row in `README.md`.
 
+## Commits
+
+[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): description`.
+
+- Type: `feat` (new behaviour or switch), `fix`, `perf` (meant to change frame time or stalls), `refactor`, `test`, `docs`, `build` (`setup.sh`, `build.sh`, `patches/`, dependencies), `chore`, `revert`.
+- Scope: the part touched, as the code names it: `um`, `residency`, `radv`, `vkd3d`, `indirect`, `pipeline`, `texture`, `hle`, `loader`, `run`, `readme`. Leave it out when the change spans several.
+- Description: lower case, imperative, no full stop, the whole subject within 72 characters: `perf(um): move a batch's pages in one copy submit`.
+- Body, after a blank line: what changed and why, and for a `perf` commit the run and its figures beside the run before.
+- A change others must act on (a renamed or removed switch, a new default, a cache key that changes) gets `!` after the type or scope and a `BREAKING CHANGE:` footer saying what to do.
+- One commit holds one change with its record in `docs/`. A cherry-pick keeps its author and subject as they are; `-x` adds where it came from.
+
 ## Other people's changes
 
 Upstream (`origin/main`) and other forks are taken by choice:
