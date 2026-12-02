@@ -72,7 +72,7 @@ unsafe extern "system" fn relay(me: *mut c_void, event: *const Event) {
     static MENU_WAS_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let menu_open = victory_core::menu::is_open();
     if MENU_WAS_OPEN.swap(menu_open, Ordering::Relaxed) != menu_open && menu_open {
-        release_all_held();
+        release_all_held(true);
     }
     if menu_open {
         return;
@@ -465,7 +465,7 @@ fn watch_menus(base: usize) {
             // that opened it stays down, or the wheel would close at once.
             if !wheel {
                 *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                release_all_held();
+                release_all_held(menu);
                 if !menu {
                     press_again(base, veh);
                 }
@@ -598,7 +598,7 @@ fn apply_release(held: &mut Vec<HeldKey>, key: u32, mut emit: impl FnMut(u32, u3
 }
 
 /// Pad events made outside a key's own event (by [`watch_menus`]: held keys
-/// released into a menu, pressed again out of it, or taken over by a vehicle),
+/// released and pressed again out of a menu, or taken over by a vehicle),
 /// until [`flush`] sends them ahead of the next key's.
 ///
 /// Sent at once, on their own, any of them put up the title's "controller
@@ -726,16 +726,29 @@ pub fn held_axes() -> [f32; 6] {
     ]
 }
 
-/// Releases all held translated pad sources (e.g. when entering/exiting a menu so movement doesn't stick).
-fn release_all_held() {
-    if RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
+/// Releases all held translated pad sources (e.g. when entering/exiting a menu so movement doesn't
+/// stick). Into a menu at once, where they did not bring up the controller screen (and a menu
+/// that saw W's trigger held would act on it); out of one with the next key ([`PENDING`]).
+fn release_all_held(into_menu: bool) {
+    let Some((object, handler)) = *RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner()) else {
         return;
-    }
+    };
     let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
     let keys: Vec<u32> = held.iter().map(|h| h.key).collect();
     for k in keys {
-        apply_release(&mut held, k, |src, kind, val| {
-            send_pad_event(src, kind, val)
+        apply_release(&mut held, k, |source, kind, value| {
+            if into_menu {
+                let ev = Event {
+                    source: source << 8 | PAD_INDEX,
+                    kind,
+                    extra: 0,
+                    value,
+                };
+                // SAFETY: the title's event buffer handler locks object+8 internally before appending.
+                unsafe { handler(object as *mut c_void, &ev) };
+            } else {
+                send_pad_event(source, kind, value);
+            }
         });
     }
 }
