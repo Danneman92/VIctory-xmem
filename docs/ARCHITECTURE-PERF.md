@@ -652,3 +652,13 @@ The run (`play-20261202-132409`, go at 12:38:51 UTC, no trace): 24 windows, 29.6
 - A touch of a moving page waited 22-49 ms at the longest in each window (32-62 ms); the settle 35-49 ms (28-49 ms). The fingerprint's read took 12-35 ms in 8 of 24 windows.
 - In the two minutes: 10,900 pages up (6,800 of them only seen by the card), 5,550 down when the CPU touched them, 16.8 s moving (19.3 and 19.9 before). As many pages as before: a tick still moves one batch, and the plan is never empty.
 - Frame rate as before (29.4 fps at 9,707 draws).
+
+### The run of `perf-upstream`: the chosen parts of upstream, seen-only moves off
+
+What the branch holds: `docs/NEXT-SESSION.md`. The run (`play-20261202-140534`, go at 13:21:45 UTC, no trace): 26 windows, 30.2 fps, 33.8 ms a frame (median 32.6 ms) at 8,983 draws. No copy waited a second, none was refused. One window at 17.5 fps (13:23:08-13, the frame clock went on; cause not known).
+
+- Frame rate as on `perf` for its draws: 33.8 ms at 8,983 draws here, 34.6 ms at 9,658 in the run before, about the 1.2 ms for each 1,000 draws of the earlier fits. Fewer draws though mesh records of (n, 0, 0) now run (2.9 a frame): the route differs more from run to run than they add.
+- With the seen-only up moves off, in 132 s: 4,430 pages up (10,900 before), 3,450 down when the CPU touched them (5,550), 9.6 s moving (16.8). While walking the mover had little to do (about 260 pages in 22 copies each 10 s); while driving it ran at its rate (about 1,200 in 48).
+- So most of what still goes up comes down again: 3,450 of 4,430. The warm pages (read by the card lately, kept off the CPU for 2 s) are mostly pages the CPU uses too.
+- A touch of a moving page still waited 24-43 ms at the longest in every window; the settle 27-45 ms; place calls 7-14 ms (20 once). The fingerprint's read took over 20 ms in 2 of 26 windows.
+- The card's free memory at the end: 1,842 MB (2,167 MB in the run before), with the frames now in the driver's tally.
