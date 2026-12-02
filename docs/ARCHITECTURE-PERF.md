@@ -1047,3 +1047,50 @@ dispatches, a precise barrier after every one, best of 8 lists, two passes withi
 
 Not built. At most 0.67 ms of a 33 ms frame, for the dispatches, does not carry that work and risk [inference for the
 judgment; the figures are measured]. The stand-ins read zeroed tables; the title's shaders were not timed.
+
+### Mesh draws as state-template executions, tried on the floor (no game run)
+
+`indirect::floor::floor_mesh`, new rows: a pipeline with five root constants, set by a call before every draw (as
+`bind` does today) or carried in each record of an `ExecuteIndirect` whose signature has a constant argument (a state
+template; vkd3d-proton sends it through device-generated commands). 2,355 draws of one group and one small triangle,
+best of 8 lists, clocks held (2,805 to 2,832 MHz). Microseconds a draw:
+
+| Row | A draw |
+|---|---|
+| Constants set, then a direct `DispatchMesh` | 0.016 |
+| Constants set, then an indirect execution of one record (today) | 0.195 |
+| State template, executions of 1 record | 0.597 |
+| State template, executions of 4 records | 0.169 |
+| State template, executions of 16 records | 0.069 |
+| State template, executions of 64 records | 0.047 |
+
+- An execution with a state template costs about 0.55 microseconds by itself and about 0.04 for each record. It
+  beats today's execution from about 3.5 records on.
+- The game's runs are shorter. Of 9,306 indirect executions a frame on the drive (`play-20261202-204700`), 5,175
+  follow one of the same pipeline with only the binding or the constants changed, and 4,131 start a run for another
+  reason (another pipeline 2,249, kept alone 1,401, after a title call that records 411, others 70): 2.25 executions
+  a run on average. At that length a template costs 0.29 microseconds a draw against 0.195.
+- How the lengths are spread is not logged. The most it could give, if all 5,175 sat in runs of 16 and more:
+  0.62 ms a frame [inference from the two figures above]. The research's 1.5 ms left the execution's own cost out.
+
+Not built: the research's rule was to stop if the template does not beat the indirect row, and at the game's run
+length it does not. What would open it again: a count of runs by length that shows most joinable executions in runs
+of 8 and more.
+
+### Does a compute queue run beside the direct queue on this card (floor, no game run)
+
+`indirect::floor::floor_queues`, new. The same 40 lists of 2,355 dispatches, a precise barrier after each, sent to the
+direct queue, to a host queue of the compute kind, or one copy to each at once. Wall time of the CPU from the first
+list sent to the last fence, best of 8, in ms:
+
+| The chain | Direct queue alone | Compute queue alone | One on each at once | Both on the direct queue |
+|---|---|---|---|---|
+| A dispatch and a barrier | 39.3 | 50.3 | 47.4 | 78.5 |
+| Four slot chains with probes at new lines, and a barrier | 144.7 | 156.0 | 144.8 | 289.3 |
+
+- The two queues overlap in full: both chains at once take as long as the longer one alone, where one queue takes
+  them in a row. A chain of small pieces that wait for each other leaves the card free for a second such chain.
+- This is the premise of the plan's last item (the title's compute queues on a host compute queue, research 4.B),
+  and it holds on the floor. What the floor does not show: how much of the 2.7 ms a frame of the title's compute
+  queues the draws wait for anyway (the title's fences between the queues), and the cost of a hand-over.
+- The compute queue alone is 7 to 28 % slower than the direct queue alone. Not looked into.

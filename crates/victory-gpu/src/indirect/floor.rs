@@ -1820,7 +1820,9 @@ fn floor_compute() {
 // Step 4: small mesh draws.
 
 const MESH: &str = r#"
+#ifndef RS
 #define RS "RootFlags(0)"
+#endif
 struct V { float4 p : SV_Position; };
 [RootSignature(RS)]
 [outputtopology("triangle")]
@@ -1887,6 +1889,131 @@ fn floor_followup() {
     s2_rows(&card, &v0, src);
     wait_rows(&card, &v0, src);
     measure(&card, "V0 again (drift check)", &plain(one, src), false);
+}
+
+/// Whether a compute queue runs beside the direct queue on this card: the
+/// same chain of dispatches, each behind a barrier, sent to the direct queue
+/// alone, to a compute queue alone, and to both at once. Wall time of the
+/// CPU from the first list sent to the last fence. Together about as long
+/// as the longer one: the queues overlap. As long as both in a row: the
+/// card takes them in turn, and a host compute queue for the title's
+/// compute queues can give nothing.
+#[test]
+#[ignore = "a measurement on the card: run it by name with --ignored --nocapture"]
+fn floor_queues() {
+    let Some(card) = Card::new() else {
+        eprintln!("no hardware adapter or no DXC; skipped");
+        return;
+    };
+    header(&card, "two queues");
+    let v0 = card.compute(V0, false);
+    let probes = card.compute(
+        Spec {
+            chain: Chain::Slot,
+            fresh: true,
+            ..V0
+        },
+        false,
+    );
+    // SAFETY: a live buffer.
+    let src = unsafe { card.big[0].GetGPUVirtualAddress() };
+    let behind = Some((
+        if card.precise {
+            Wait::Precise(crate::waits::COMPUTE)
+        } else {
+            Wait::Legacy
+        },
+        1,
+    ));
+    // SAFETY: plain object creation; lists are recorded one at a time and
+    // sent only closed; the card is done with all of them before an
+    // allocator is reset.
+    unsafe {
+        let queue: ID3D12CommandQueue = card
+            .device
+            .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
+                ..Default::default()
+            })
+            .unwrap();
+        let allocator: ID3D12CommandAllocator = card
+            .device
+            .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE)
+            .unwrap();
+        let lists: Vec<ID3D12GraphicsCommandList7> = (0..LISTS)
+            .map(|_| {
+                let l: ID3D12GraphicsCommandList7 = card
+                    .device
+                    .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &allocator, None)
+                    .unwrap();
+                l.Close().unwrap();
+                l
+            })
+            .collect();
+        let fence: ID3D12Fence = card.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+        let event = CreateEventW(None, false, false, None).unwrap();
+        let mut sent = 0u64;
+        for (name, pipe) in [
+            ("a dispatch and a barrier", &v0),
+            ("four slot chains with probes at new lines, and a barrier", &probes),
+        ] {
+            let plan = Plan {
+                wait: behind,
+                ..plain(std::slice::from_ref(pipe), src)
+            };
+            card.allocator.Reset().unwrap();
+            allocator.Reset().unwrap();
+            for (k, (a, b)) in card.lists.iter().zip(&lists).enumerate() {
+                a.Reset(&card.allocator, None).unwrap();
+                card.record(a, k as u32, &plan);
+                a.Close().unwrap();
+                b.Reset(&allocator, None).unwrap();
+                card.record(b, k as u32, &plan);
+                b.Close().unwrap();
+            }
+            let mut go = |direct: u32, compute: bool| {
+                let started = std::time::Instant::now();
+                for _ in 0..direct {
+                    for l in &card.lists {
+                        card.queue
+                            .ExecuteCommandLists(&[Some(l.cast::<ID3D12CommandList>().unwrap())]);
+                    }
+                }
+                if compute {
+                    for l in &lists {
+                        queue.ExecuteCommandLists(&[Some(l.cast::<ID3D12CommandList>().unwrap())]);
+                    }
+                    sent += 1;
+                    queue.Signal(&fence, sent).unwrap();
+                }
+                if direct != 0 {
+                    card.wait();
+                }
+                if compute {
+                    fence.SetEventOnCompletion(sent, event).unwrap();
+                    WaitForSingleObject(event, INFINITE);
+                }
+                started.elapsed().as_secs_f64() * 1e3
+            };
+            // Clocks up first; then the best of eight of each, in turn.
+            for _ in 0..8 {
+                go(1, true);
+            }
+            let mut best = [f64::MAX; 4];
+            for _ in 0..8 {
+                for (i, (direct, compute)) in
+                    [(1, false), (0, true), (1, true), (2, false)].into_iter().enumerate()
+                {
+                    best[i] = best[i].min(go(direct, compute));
+                }
+            }
+            println!(
+                "Q {LISTS} lists of {N} of [{name}], ms: direct queue alone {:.2}, compute queue alone {:.2}, one on each at once {:.2}, both on the direct queue {:.2}",
+                best[0], best[1], best[2], best[3]
+            );
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(event);
+    }
 }
 
 /// What resolved records could save a dispatch that waits: the chains of
@@ -1984,8 +2111,16 @@ fn floor_mesh() {
         .dxc
         .compile(&format!("#define EMPTY 0\n{MESH}"), "ps", "ps_6_0")
         .expect("pixel shader");
-    let pipelines = [false, true].map(|empty| {
-        let source = format!("#define EMPTY {}\n{MESH}", u32::from(empty));
+    let pipeline = |empty: bool, constants: bool| {
+        let source = format!(
+            "{}#define EMPTY {}\n{MESH}",
+            if constants {
+                "#define RS \"RootConstants(num32BitConstants=5, b0)\"\n"
+            } else {
+                ""
+            },
+            u32::from(empty)
+        );
         let ms = card
             .dxc
             .compile(&source, "ms", "ms_6_5")
@@ -2056,7 +2191,45 @@ fn floor_mesh() {
                 .unwrap();
             (root, pso)
         }
-    });
+    };
+    let pipelines = [false, true].map(|empty| pipeline(empty, false));
+    // With five root constants a draw: what a title draw's binding changes
+    // most often, set by a call before each execution (today) or carried in
+    // each record of an execution with a state template.
+    let (const_root, const_pso) = pipeline(false, true);
+    let template_args = [
+        D3D12_INDIRECT_ARGUMENT_DESC {
+            Type: D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT,
+            Anonymous: D3D12_INDIRECT_ARGUMENT_DESC_0 {
+                Constant: D3D12_INDIRECT_ARGUMENT_DESC_0_1 {
+                    RootParameterIndex: 0,
+                    DestOffsetIn32BitValues: 0,
+                    Num32BitValuesToSet: 5,
+                },
+            },
+        },
+        D3D12_INDIRECT_ARGUMENT_DESC {
+            Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH,
+            ..Default::default()
+        },
+    ];
+    let mut template: Option<ID3D12CommandSignature> = None;
+    // SAFETY: plain object creation; the descriptions outlive the call.
+    let made = unsafe {
+        card.device.CreateCommandSignature(
+            &D3D12_COMMAND_SIGNATURE_DESC {
+                ByteStride: STEP as u32,
+                NumArgumentDescs: 2,
+                pArgumentDescs: template_args.as_ptr(),
+                NodeMask: 0,
+            },
+            &const_root,
+            &mut template,
+        )
+    };
+    if let Err(e) = &made {
+        println!("no command signature with a state template: {e}");
+    }
     let arg = D3D12_INDIRECT_ARGUMENT_DESC {
         Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH,
         ..Default::default()
@@ -2172,6 +2345,88 @@ fn floor_mesh() {
                     None,
                 );
             }
+        }
+        let Some(template) = &template else {
+            continue;
+        };
+        let scene = |l: &ID3D12GraphicsCommandList7| {
+            // SAFETY: an open list; live objects.
+            unsafe {
+                l.SetGraphicsRootSignature(&const_root);
+                l.SetPipelineState(&const_pso);
+                l.OMSetRenderTargets(1, Some(&rtv), false, None);
+                l.RSSetViewports(&[D3D12_VIEWPORT {
+                    Width: SIDE as f32,
+                    Height: SIDE as f32,
+                    MaxDepth: 1.0,
+                    ..Default::default()
+                }]);
+                l.RSSetScissorRects(&[RECT {
+                    left: 0,
+                    top: 0,
+                    right: SIDE as i32,
+                    bottom: SIDE as i32,
+                }]);
+            }
+        };
+        let words = [0u32; 5];
+        for direct in [false, true] {
+            let args = card.args.clone();
+            let run = card.run(&mut |l, _| {
+                scene(l);
+                // SAFETY: an open list; live objects; five words.
+                unsafe {
+                    for i in 0..N {
+                        l.SetGraphicsRoot32BitConstants(0, 5, words.as_ptr().cast(), 0);
+                        if direct {
+                            l.DispatchMesh(1, 1, 1);
+                        } else {
+                            l.ExecuteIndirect(&sig, 1, &args, u64::from(i) * STEP, None, 0);
+                        }
+                    }
+                }
+            });
+            line(
+                &format!(
+                    "T five root constants set, then a {} DispatchMesh of one group (one small triangle)",
+                    if direct { "direct" } else { "indirect" },
+                ),
+                N,
+                &run,
+                None,
+            );
+        }
+        // A record of the template: five constants, then the three counts.
+        // Read 12 bytes into the records of one execution each, it is the
+        // zeros behind one record's counts and the counts of the next.
+        for each in [1u32, 4, 16, 64] {
+            let records = (N - 1) / each * each;
+            let args = card.args.clone();
+            let run = card.run(&mut |l, _| {
+                scene(l);
+                // SAFETY: an open list; live objects; the last record read
+                // ends inside the buffer.
+                unsafe {
+                    for i in (0..records).step_by(each as usize) {
+                        l.ExecuteIndirect(
+                            template,
+                            each,
+                            &args,
+                            u64::from(i) * STEP + 12,
+                            None,
+                            0,
+                        );
+                    }
+                }
+            });
+            line(
+                &format!(
+                    "T state template: executions of {each} records, each five constants and a DispatchMesh of one group (one small triangle)"
+                ),
+                records,
+                &run,
+                None,
+            );
         }
     }
 }
