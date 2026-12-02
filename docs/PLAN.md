@@ -41,7 +41,7 @@ What the run showed:
 
 | # | What | Targets | Fidelity | State |
 |---|---|---|---|---|
-| later | The drive's preparing (7.2 ms a frame against 4.3 before the texture thread): it follows the uploads, 138 a frame where 57 were, each with blocks opened by ourselves and a wait for the guards. Read which step of an upload opens the blocks and waits | the drive's 1.3 ms a frame | none | accepted for now by the user: the price of textures on time |
+| 1 | The drive's uploads. Read: the pass uploads a texture from what its memory held before its stream filled it, and again with its bytes (77 of 87 written slots a frame had been uploaded before, 29 of 82 while the pass was late) | the drive's 1.3 ms a frame; 10.6 MB of texture bytes a frame against 5.7 | better if anything: no upload of bytes that are not the texture's | built on `stream-uploads`: a slot waits while a DirectStorage request is on its way to its texture. Its run is next |
 
 ## Dropped
 

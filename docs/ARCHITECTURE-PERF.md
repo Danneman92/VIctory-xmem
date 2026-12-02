@@ -1210,3 +1210,45 @@ The 71 ms given for `main` before was the session's mean with the loading in it;
 Not built, and off the list of things to do: weeks of work on every part of the submit path, for a part of 2.7 ms
 that the title's own order mostly rules out [inference for the judgment]. What would open it again: a count that
 shows the direct queue recording a large share of its draws between starting a compute run and waiting for it.
+
+### The drive's uploads: what was read, and a texture is no longer uploaded ahead of its stream (branch `stream-uploads`)
+
+Read in source and in the logs already there, for the row "which step of an upload opens the blocks and waits":
+
+- The blocks "opened by ourselves" are not a step of an upload. They are the end of a DirectStorage request
+  (`watch::stream_completed` to `watch::writing`): the request's bytes land in memory whose blocks are guarded,
+  that is, in a texture that was uploaded and followed before its bytes arrived.
+- An upload by the pass is always of the whole texture: every level from the view's first is read, hashed,
+  detiled and copied (`draw.rs` `heap_textures` lets the staging buffer go after each upload, `texture::unstage`,
+  and with it what was known of each level).
+- The pass comes within a frame of a slot's write since it has its own thread. On the drive 87 slots a frame have
+  content written under them, as before the thread (82); but 77 of them had been uploaded before the write, where
+  29 had (`written_uploaded_again`, `play-20261202-211919` and `play-20261202-150300`). On the walk 52 of 55, where
+  42 of 54. So on the drive about 48 textures a frame are uploaded from what their memory held before the stream
+  filled it, and again with their bytes [inference: the count is of slots, and the title's own rewrites are in it
+  on both sides].
+- That is the bytes too: 10.6 MB a frame brought up on the drive against 5.7 before the thread.
+- The byte work on the submitting thread is small (`texture_ms` 0.23 ms a frame on the drive); what an upload
+  costs there is its prelude (barriers, a copy for every level) and, at the stream's end, the guards.
+
+What changed: the title's streaming tells of a request when the title asks for it (`dstorage.rs`
+`enqueue_request` to `watch::stream_expected`, for the destination or the places its pages are shown at), and the
+pass leaves a slot for later while a request is on its way to the texture's memory (`watch::streaming`,
+`draw.rs`). The request's end makes the slot due at once, as before. A request that never ends (cancelled) stops
+counting after 2 s. Until now such a slot showed, for a few frames, whatever its memory held before: zeros or
+another texture's bytes.
+
+Checked: all builds; `victory-gpu` 311 passed and the 11 known failed (one new test), `victory-hle` 156 passed
+and the 5 known failed.
+
+What the run should show, beside `play-20261202-211919` (walk / drive):
+
+| Figure | That run | Expected |
+|---|---|---|
+| `left_for_stream`, slots a frame (new) | | tens on the drive; near 0 means the title writes the slot before it asks for the bytes, and the change is taken out |
+| `written_uploaded_again`, slots a frame | 51.5 / 77.7 | the drive toward 30 to 40 |
+| `texture_mb`, a frame | 3.9 / 10.6 | the drive toward 6 to 7 |
+| preparing a frame | 5.0 / 6.2 ms | the drive toward 5 [inference] |
+| frame time at 9,000 draws | 31.4 / 34.8 ms | not above |
+| `written_to_shown` from the go mark, menu lines left out | 23.5 ms (23.5 to 45.9 over four runs) | in that range; a slot left for a stream counts with those that waited for their memory (`after_memory`) |
+| seen | | no texture stays blurred or empty longer than before; fewer flashes of a wrong texture |

@@ -802,6 +802,11 @@ fn work(scheduler: &'static Scheduler) {
         let traced = Traced::start(&job);
         let reading = victory_gpu::timeline::span("streaming: a request");
         let result = execute(&job.request);
+        // (Also after a request that filled its destination, should that be
+        // shown at other places than when it was asked for.)
+        for (at, len) in destinations(&job.request) {
+            victory_gpu::stream_ended(at, len);
+        }
         reading.end();
         walls_request(&job.request, &result, started);
         stream_log::request(&job, started, &result);
@@ -1350,8 +1355,32 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
     let Some(&request) = (unsafe { request.as_ref() }) else {
         return;
     };
+    // Told before the read: a texture at the destination is not uploaded
+    // from what lies there now.
+    for (at, len) in destinations(&request) {
+        victory_gpu::stream_expected(at, len);
+    }
     let note = Note::enqueued(&request);
     queue(this, Command::Read(Read { request, note }));
+}
+
+/// Where in the title's address space `request` writes: the destination
+/// itself, or the places its pages are shown at now.
+fn destinations(request: &Request) -> Vec<(usize, usize)> {
+    let len = if request.options & (ZLIB | BCPACK) == 0 {
+        request.source_size.min(request.destination_size)
+    } else {
+        request.destination_size
+    } as usize;
+    if request.destination.is_null() || len == 0 {
+        return Vec::new();
+    }
+    if request.options & PAGE_DESTINATION == 0 {
+        return vec![(request.destination as usize, len)];
+    }
+    let offset = (request.page_offset & 0xffff) as usize;
+    let pages = read_list(request.destination.cast(), offset, len);
+    super::xmem::shown_at(&pages, offset, len)
 }
 
 extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
