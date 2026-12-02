@@ -2063,29 +2063,34 @@ mod host {
     /// Debugging aid: `VICTORY_KEYS=<seconds>:<key>,...` holds each key for
     /// 0.2 s that long after input starts (`<from>-<to>:<key>`: all that
     /// time), with or without focus. A key is a
-    /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
+    /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Space`, `Shift`, `Up`, `Down`,
     /// `Left`, `Right` (the stand-in pad's table maps them to buttons).
     #[cfg(feature = "diagnostics")]
     fn scripted() -> Vec<u8> {
         type Keys = Vec<(Duration, Duration, u8)>;
+        fn vk(key: &str) -> Option<u8> {
+            Some(match key.trim() {
+                "Enter" => 0x0D,
+                "Esc" => 0x1B,
+                "Tab" => 0x09,
+                "Back" => 0x08,
+                "Space" => 0x20,
+                "Shift" => 0xA0,
+                "Up" => 0x26,
+                "Down" => 0x28,
+                "Left" => 0x25,
+                "Right" => 0x27,
+                k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
+                    k.as_bytes()[0].to_ascii_uppercase()
+                }
+                _ => return None,
+            })
+        }
         fn parse(name: &str) -> Keys {
             let list = std::env::var(name).unwrap_or_default();
             let keys = list.split(',').filter_map(|entry| {
                 let (at, key) = entry.split_once(':')?;
-                let vk = match key.trim() {
-                    "Enter" => 0x0D,
-                    "Esc" => 0x1B,
-                    "Tab" => 0x09,
-                    "Back" => 0x08,
-                    "Up" => 0x26,
-                    "Down" => 0x28,
-                    "Left" => 0x25,
-                    "Right" => 0x27,
-                    k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
-                        k.as_bytes()[0].to_ascii_uppercase()
-                    }
-                    _ => return None,
-                };
+                let vk = vk(key)?;
                 let time = |t: &str| Duration::try_from_secs_f64(t.trim().parse().ok()?).ok();
                 let (from, to) = match at.split_once('-') {
                     Some((from, to)) => (time(from)?, time(to)?),
@@ -2102,6 +2107,25 @@ mod host {
                 parse("VICTORY_KEYS_WORLD"),
             )
         });
+        // `VICTORY_KEYS_FILE=<path>`: the keys named in that file (by
+        // whitespace) are held for as long as they are there; read at most
+        // every 30 ms. Drives a running game from a shell, by hand.
+        static FILE: LazyLock<Option<std::path::PathBuf>> =
+            LazyLock::new(|| std::env::var_os("VICTORY_KEYS_FILE").map(Into::into));
+        static FROM_FILE: Mutex<(Option<Instant>, Vec<u8>)> = Mutex::new((None, Vec::new()));
+        let mut held = Vec::new();
+        if let Some(path) = &*FILE {
+            let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
+            if from.0.is_none_or(|at| at.elapsed() >= Duration::from_millis(30)) {
+                from.0 = Some(Instant::now());
+                from.1 = std::fs::read_to_string(path)
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .filter_map(vk)
+                    .collect();
+            }
+            held.clone_from(&from.1);
+        }
         let (start, boot, world) = &*SCRIPT;
         let (now, keys) = if !world.is_empty()
             && let Some(t) = victory_gpu::frame::scripted_world()
@@ -2110,10 +2134,12 @@ mod host {
         } else {
             (start.elapsed(), boot)
         };
-        keys.iter()
-            .filter(|&&(from, to, _)| (from..to).contains(&now))
-            .map(|&(_, _, vk)| vk)
-            .collect()
+        held.extend(
+            keys.iter()
+                .filter(|&&(from, to, _)| (from..to).contains(&now))
+                .map(|&(_, _, vk)| vk),
+        );
+        held
     }
 
     /// Whether pads are read only while our window has focus
