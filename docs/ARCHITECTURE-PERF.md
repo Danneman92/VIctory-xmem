@@ -674,3 +674,12 @@ What the branch and `run.conf` hold: `docs/NEXT-SESSION.md`, `config/profile-20g
 - For a later look: pages refused in `move_batch` take the wave's budget again at every wave; a refused page should stand back for a while.
 - `gpu_wait_ms` fell from 14.4 to 0.75 ms a frame [inference: `VICTORY_LATE_MOST=512`, the sender no longer waits for lists in the air].
 - The card had 5,628 MB free at the end (1,842 MB before): what the profile is for. Lines of "no room for new" textures: 60 in the window; the run before had 124 in its whole log, so not new.
+
+### The run of `perf-rdna` with the settings of before: the twelve commits by themselves
+
+`run.conf` as in the runs before the profile (kept as `local/run.conf.before-rdna-profile`; the profile's as `local/run.conf.rdna-profile`). The run (`play-20261202-150300`, go at 14:06:54 UTC, no trace): 26 windows, 30.4 fps, 33.2 ms a frame (median 32.9 ms) at 9,354 draws; windows from 24.0 to 34.4 fps. No copy waited a second, no device lost, no gap in the frame clock.
+
+- About 1 ms a frame better than the runs before for its draws: brought to 9,354 draws at 1.2 ms for each 1,000, the four runs before stand at 33.9 to 34.2 ms, this one at 33.2 ms. One run; the spread from run to run is not much smaller than that.
+- On the threads the commits are for: preparing 4.28 ms a frame (4.48 in the run of `perf`), copies 1.48 ms (1.72). The wait for the card as before (14.0 ms; 14.5).
+- The mover as on `perf`: in 132 s 4,790 pages up, 3,740 down when the CPU touched them, 11.0 s moving (4,430, 3,450 and 9.6 s); a touch of a moving page waited 20-42 ms at the longest in each window, the fingerprint's read took 17 ms and more in 4 of 26 windows. The 710 MB pool was on the card again.
+- Against the profile run at the same 9,354 draws: 33.2 ms here, 36.7 ms there. The profile's settings cost about 3.5 ms a frame on this code; they kept 5.6 GB of the card free where this run left 2.5 GB.
