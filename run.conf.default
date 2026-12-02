@@ -1,5 +1,5 @@
-# Every setting the in-game menu (VICTORY_MENU=1, F1) lists, with what it does.
-# Add a switch here and it shows up in the menu.
+# Every setting the in-game menu (F1; VICTORY_MENU=0 turns it off) lists, with
+# what it does. Add a switch here and it shows up in the menu.
 #
 # Format: comment lines above a NAME=default line are its description;
 # "# choices: a|b|c" lists the values the menu cycles through (default 0|1);
