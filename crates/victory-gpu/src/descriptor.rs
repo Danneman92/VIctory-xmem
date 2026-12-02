@@ -1534,39 +1534,6 @@ extern "system" fn desc(this: This, out: *mut HeapDesc) {
         // SAFETY: checked non-null; the title passes room for a description.
         unsafe { out.write(heap(this).desc) };
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn take_waiting_for_dedups_and_batches_removals() {
-        let mut waiting = std::collections::BTreeMap::new();
-        waiting.insert(10usize, vec![100u64, 104]);
-        waiting.insert(20usize, vec![]);
-        waiting.insert(30usize, vec![300u64]);
-        waiting.insert(40usize, vec![400u64]);
-
-        let taken = take_waiting_for(&mut waiting, vec![30, 10, 30, 20, 99, 10]);
-        assert_eq!(taken, vec![(10, vec![100, 104]), (30, vec![300])]);
-        assert!(!waiting.contains_key(&10));
-        assert!(!waiting.contains_key(&20));
-        assert!(!waiting.contains_key(&30));
-        assert_eq!(waiting.get(&40), Some(&vec![400]));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn take_made_late_fast_paths_when_clear_and_clears_pending_when_drained() {
-        let list = std::sync::Mutex::new(vec![0x1111usize]);
-        let pending = std::sync::atomic::AtomicBool::new(false);
-        // Fast path skips the mutex when `pending` is false.
-        assert!(take_made_late(&list, &pending).is_empty());
-        assert_eq!(list.lock().unwrap().len(), 1);
-
-        push_made_late(&list, &pending, 0x2222);
-        assert!(pending.load(std::sync::atomic::Ordering::Acquire));
-        assert_eq!(take_made_late(&list, &pending), vec![0x1111, 0x2222]);
-        assert!(!pending.load(std::sync::atomic::Ordering::Acquire));
-        assert!(take_made_late(&list, &pending).is_empty());
-    }
 }
 /// The same address for the CPU and the GPU start.
 extern "system" fn start(this: This) -> u64 {
@@ -1825,5 +1792,38 @@ mod tests {
         // A size that does not match the count is not a placement.
         assert_eq!(create(desc, Placement { address, size: 7 }, &mut h), S_OK);
         assert_ne!(slot::<extern "system" fn(This) -> u64>(h, 0x48)(h), address);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn take_waiting_for_dedups_and_batches_removals() {
+        let mut waiting = std::collections::BTreeMap::new();
+        waiting.insert(10usize, vec![100u64, 104]);
+        waiting.insert(20usize, vec![]);
+        waiting.insert(30usize, vec![300u64]);
+        waiting.insert(40usize, vec![400u64]);
+
+        let taken = take_waiting_for(&mut waiting, vec![30, 10, 30, 20, 99, 10]);
+        assert_eq!(taken, vec![(10, vec![100, 104]), (30, vec![300])]);
+        assert!(!waiting.contains_key(&10));
+        assert!(!waiting.contains_key(&20));
+        assert!(!waiting.contains_key(&30));
+        assert_eq!(waiting.get(&40), Some(&vec![400]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn take_made_late_fast_paths_when_clear_and_clears_pending_when_drained() {
+        let list = std::sync::Mutex::new(vec![0x1111usize]);
+        let pending = std::sync::atomic::AtomicBool::new(false);
+        // Fast path skips the mutex when `pending` is false.
+        assert!(take_made_late(&list, &pending).is_empty());
+        assert_eq!(list.lock().unwrap().len(), 1);
+
+        push_made_late(&list, &pending, 0x2222);
+        assert!(pending.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(take_made_late(&list, &pending), vec![0x1111, 0x2222]);
+        assert!(!pending.load(std::sync::atomic::Ordering::Acquire));
+        assert!(take_made_late(&list, &pending).is_empty());
     }
 }
