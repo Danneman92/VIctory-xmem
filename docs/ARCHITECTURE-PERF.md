@@ -604,3 +604,14 @@ The run with frame swap and the trace (`play-20261202-012813`, go at 00:43:34 UT
 - Moves got slower: 13.5 s of moving in the two minutes (4 s before) for about 14,000 pages up and 7,400 down. Single place calls took 11 ms at the median, 31 ms at the longest.
 - 1,031 pages were not moved as a view of theirs could not be kept off the CPU.
 - Next: end a page's wait when its own copy is done (settle each run, not each wave), and keep a wave short enough that a wait stays within a frame.
+
+### Built after it: settle per batch (commit 11fb300), and its run
+
+- The residency settles each batch of up to 32 pages and frees their moving marks at once; a wave's moves are queued and drained with 8 ms of moving a tick. Copy addresses are made once per frame; free RAM frames are kept; GPU-address updates of moved pages are no longer delayed into our copy submit (it held the shared reservation for the batch's page-table work). A reviewer checked in kernel source that the undelayed updates still wait for earlier GPU work and that the copy runs after them.
+
+The run (`play-20261202-021016`, go at 01:24:31 UTC, trace `local/perf/wine-trace-20261202-011018.log`): 24 windows, 29.4 fps, 34.4 ms a frame (median 33.6 ms) at 9,707 draws; fit 32.3 / 33.5 / 34.7 ms at 8,000 / 9,000 / 10,000 draws, spread 3.2 ms; the slowest second 43.6 ms. Title textures 0.96 s late on average (142,066 in the window), the least since the cap went in. No copy waited a second. The pipelines were compiled again before it: the driver rebuild changed the cache key (`pipeline/known.rs` `fingerprint`, through the serialized pipeline library's driver id).
+
+- Back to where the runs before frame swap were (fit 32.4-34.6 ms), with the shared stall still gone: in two minutes, waits for the shared reservation 121 at a median of 10.0 ms (348 and 435 before), Wine faults waiting for `virtual_mutex` 2, its long holds 7, long `mmap_lock` holds 9.
+- A title thread touching a moving page still waits 26-65 ms at the longest in each window (one batch: place, copy after the GPU queue, settle; settle 29 ms at the median, 53 at the longest). The fingerprint's read waited as long in about half of the windows.
+- Moving costs much: 19.3 s of the residency thread's two minutes, 9,500 pages up (6,300 of them only seen by the card) and 4,450 down because the CPU touched them. `GEM_VA` calls over 1 ms: 247 (5.8 ms at the median, 37 at the longest); buffer creates over 1 ms: 151.
+- So the frame swap removed the stall that held up every thread, and made the moves themselves and a touch of a moving page the cost. No fps gain yet. Where to go from here: `docs/NEXT-SESSION.md`.
