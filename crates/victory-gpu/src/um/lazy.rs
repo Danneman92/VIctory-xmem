@@ -259,7 +259,9 @@ fn want_as(at: usize, len: usize, who: Who) {
 }
 
 /// How far onward of a root view's address the card is taken to read, in
-/// bytes: `VICTORY_ONWARD_MB`, 64 without it (1024 is what it was). Nine in
+/// bytes: `VICTORY_ONWARD_MB`, 16 without it (1024 is what it was; with 64
+/// the user saw all of a walk and a drive but the text of some signs, which
+/// may have been missing before, run `play-20261203-210227`). Nine in
 /// ten pages shown to the card at once lay in such a stretch, and half of
 /// the shown pages of a drive, 1,578 a second, were unmapped again without
 /// any reader having named them (run `play-20261203-205207`); each is a
@@ -271,7 +273,7 @@ fn onward() -> usize {
         let mb = std::env::var("VICTORY_ONWARD_MB")
             .ok()
             .and_then(|mb| mb.trim().parse::<usize>().ok())
-            .unwrap_or(64)
+            .unwrap_or(16)
             .clamp(CELL >> 20, 1024);
         tracing::info!(mb, "lazy pages: the card is taken to read this far onward of a root view's address");
         mb << 20

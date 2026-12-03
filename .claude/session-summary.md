@@ -49,8 +49,9 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   stretch is 64 MB (`VICTORY_ONWARD_MB`, 1024 is as it was). Shown at once fell by a sixth only (many root
   views, their stretches overlap), but a copy taken away holds the driver's lock a twentieth as long (16 to
   66 ms in 10 s where 366 to 1,107) and maps wait half as long; the drive 34.9 ms a frame at 9,500 draws, the
-  day's lowest. A flush's longest hold is as it was. Open: what the user saw; then narrower, and a traced run.
-  Issue 18 has no comment yet.
+  day's lowest. A flush's longest hold is as it was. The user saw barely any flicker and everything there but
+  the text of some signs (may be older; noted only). Built, traced run pending: the stretch at 16 MB (64 is the
+  setting known to look right). Issue 18 has no comment yet.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the

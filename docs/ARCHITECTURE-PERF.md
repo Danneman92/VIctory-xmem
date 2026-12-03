@@ -2719,3 +2719,21 @@ staging blocks; the drive, lock figures in the 10 s lines:
 - The frame on the drive is the lowest of the day at the same draws (34.9 ms; 35.0 to 36.5 before) and the
   slowest window the highest (25.6 fps); one run.
 - What the card read past 64 MB and no one named is not in any figure: the user's eyes.
+- The user: barely any flicker, and all of the walk and the drive was there but the text on some signs, not on
+  all; it may have been missing in earlier runs too. Noted, not looked into; if it is this change,
+  `VICTORY_ONWARD_MB=1024` brings it back.
+
+### Built: the stretch is 16 MB
+
+The default of `VICTORY_ONWARD_MB` is 16; 64 is the setting known to look right. Checked as before (the known 6,
+the two card tests). Its run is traced, so its frame figures do not compare. Expected, on the drive:
+
+| Figure | The 64 MB run, the third trace | Expected |
+|---|---|---|
+| Pages shown at once, a second | 2,570 | lower again |
+| `GEM_VA` calls, a second (trace) | 1,800 to 5,600 with 1 GiB | lower by a third and more |
+| Stalls where a `GEM_VA` waits for the kernel's pool (trace) | 35 on the drive with 1 GiB | fewer; how many is what the run is for |
+| Flushes of 300 `GEM_VA` calls and more (trace) | 48 of the 133 of 5 ms and more | fewer |
+| Copies taken away: ms the lock is held in 10 s | 16 to 66 | the same or lower |
+
+The user's eyes again for what is missing.
