@@ -6,6 +6,7 @@ for kv in "${given[@]}"; do
   case "$kv" in VICTORY_BENCH=*|VICTORY_BENCH_MINUTES=*) ;; *) restart_env+=("$kv");; esac
 done
 source "$(dirname "$(readlink -f "$0")")/env.sh"
+source "$root/tools/built.sh"
 mode=$1; shift
 case "$mode" in
   shaders|warm|play) ;;
@@ -32,7 +33,7 @@ if [ ! -d "${GAME:-}" ] && [ ! -f "$root/run.conf" ] && [ -t 0 ]; then
     echo "No game_scarlett_master.exe in '$answer'. Try again (Ctrl+C to quit)."
   done || exit 1
 fi
-if [ ! -d "${GAME:-}" ]; then echo "no game: write GAME=/path/to/your/dump in $root/run.conf"; exit 1; fi
+if [ ! -d "${GAME:-}" ]; then stop "no game" "write GAME=/path/to/your/dump in $root/run.conf"; fi
 if [ -z "${EXE:-}" ]; then
   if [ -f "$root/target/x86_64-pc-windows-msvc/release/victory.exe" ]; then
     exe="$root/target/x86_64-pc-windows-msvc/release/victory.exe"
@@ -42,7 +43,13 @@ if [ -z "${EXE:-}" ]; then
 else
   exe="$EXE"
 fi
-if [ ! -f "$exe" ] || [ ! -f "$VK_DRIVER_FILES" ]; then echo "not built yet: run $root/setup.sh"; exit 1; fi
+if [ ! -f "$exe" ] || [ ! -f "$VK_DRIVER_FILES" ]; then stop "not built yet" "run $root/setup.sh"; fi
+# A binary built from other source than the checkout's (after a git pull):
+# the new switches would do nothing, without a word. EXE names a binary of
+# the user's own choice, and RUN_STALE=1 starts the one there is.
+if [ -z "${EXE:-}" ] && [ "${RUN_STALE:-0}" != 1 ] && want=$(source_id) && [ "$(cat "${exe%.exe}.source" 2>/dev/null)" != "$want" ]; then
+  stop "the game is built from an older version" "Run ./setup.sh victory in $root, then start again. (RUN_STALE=1 starts the old build.)"
+fi
 for dev in /sys/bus/pci/devices/*; do
   if [ "$(cat "$dev/vendor")" = 0x1002 ] && [[ $(cat "$dev/class") = 0x03* ]]; then
     echo on | sudo -n tee "$dev/power/control" >/dev/null 2>&1
@@ -134,6 +141,9 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
   mkdir -p "$benchdir"
   export VICTORY_BENCH_DIR=$(win "$benchdir")
   echo "Benchmark (ray tracing $([ "$bench" = rt ] && echo on || echo off)): the game closes itself after $VICTORY_BENCH_MINUTES min of frames. Results: $benchdir"
+fi
+if [ "${VICTORY_FIDELITYFX_FRAMEGEN:-}" = 1 ] && [ "$mode" = play ] && [ ! -f "$root/deps/fsr4/amd_fidelityfx_framegeneration_dx12.dll" ]; then
+  stop "frame generation is not installed" "Run ./setup.sh fsr4 in $root, then start again. (Or take VICTORY_FIDELITYFX_FRAMEGEN out of run.conf.)"
 fi
 if [ "${MUTE:-0}" = 1 ]; then source "$root/tools/mute.sh"; mute; fi
 # lsfg-vk (Lossless Scaling frame generation, a Vulkan layer) only when asked for, by naming the profile

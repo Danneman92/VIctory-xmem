@@ -117,6 +117,35 @@ minutes and 8 GB of disk on the test machine. If you stop it, the next
 
 Saves, caches and logs all stay in the `local/` folder inside this one.
 
+## Updating
+
+```sh
+git pull
+./setup.sh victory
+```
+
+If you use FSR, also run `./setup.sh fsr4` once: frame generation needs a
+file it fetches. Your `run.conf`, saves and caches stay as they are, and
+neither the shaders nor the pipelines are made again.
+
+If you forget the build, `./run.sh` does not start the old game: it stops with
+`the game is built from an older version` and what to run, in the terminal
+and as a desktop notification (KDE, GNOME, Hyprland), so that you also see it
+when you start the game from Steam or a launcher.
+
+What changes with the update of 2026-12-03 without you changing a setting:
+
+- `F1` opens a settings menu. Saving in it writes to `run.conf`
+  (`VICTORY_MENU=0` turns the menu off).
+- Without a `VICTORY_FRAME_INTERVAL_MS` line the game now runs at its own
+  pace, about 30 fps in the world, where it ran uncapped. `run.conf.example`
+  has the line; `VICTORY_FRAME_INTERVAL_MS=10` is the old behaviour.
+- On the keyboard the arrow keys are the d-pad (`VICTORY_ARROWS_DPAD=0` for
+  before).
+- At `VICTORY_OUTPUT=1920x1080` without FSR the interface is drawn on a 4K
+  plane of its own (`VICTORY_UI_PLANE=0` for before).
+- Wine and vkd3d-proton no longer write to the log (`VERBOSE=1` for before).
+
 ## Saves
 
 The game saves by itself as you play. You do not have to set anything up. Its
@@ -183,6 +212,9 @@ performance panel. Keyboard, mouse and Sony controllers:
 | `install first: ...` | Install the listed programs or libraries, then run `./setup.sh` again |
 | `not built yet: run .../setup.sh` | The build did not finish. Run `./setup.sh` and read its last lines |
 | `no game: write GAME=...` | `run.conf` is missing or its `GAME=` line does not point at a folder |
+| `the game is built from an older version: ...` | The code is newer than the build, as after `git pull`. Run `./setup.sh victory`. `RUN_STALE=1` starts the old build anyway |
+| `frame generation is not installed: ...` | `VICTORY_FIDELITYFX_FRAMEGEN=1` is set and its file is not there. Run `./setup.sh fsr4` |
+| The game does not start from Steam or a launcher and nothing shows | These messages also come as a desktop notification. Run `./run.sh play` in a terminal to read them |
 | A build step fails | The last 30 lines of that step's log are printed. The full log is `deps/<name>.log` |
 | The log says the CPU reaches too little of the card's memory | Resizable BAR is off. Turn it on in the firmware settings |
 | The game is very slow or closes | Look at the newest file in `local/run/`. `local/run/last.log` always points at it |

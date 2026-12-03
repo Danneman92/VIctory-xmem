@@ -1598,3 +1598,30 @@ otherwise `run.conf` as it is: no interface plane, no PC keyboard layout. Beside
   say nothing of that; direct generation is not usable here as run. This run had no interface plane, so the
   interface was interpolated with the scene [inference: that is the glitching; the run with the proxy had the
   plane and was not reported so]. Direct generation with `VICTORY_UI_PLANE=3840x2160` is not tried.
+
+### For someone on `main` who pulls this
+
+Read on the branch against `main`: no switch is removed or renamed (52 are new), `patches/`, the Mesa version and
+`RADV_BUILD_ID` are as they were, the shader key and the pipelines hold (above), `run.conf` and `local/` are not
+in git. What a pull does not do is build, and `run.sh` started the binary there was without a word.
+
+- `build.sh` writes `victory.source` beside the game's binary: one word for the trees of `crates`, `apps`,
+  `Cargo.toml`, `Cargo.lock` and `rust-toolchain.toml` at `HEAD`. `run.sh` stops when it is not the checkout's,
+  or not there (every binary built before this), and says to run `./setup.sh victory`. A commit of documents or
+  scripts changes nothing; `EXE=` is not checked; `RUN_STALE=1` starts the binary there is; outside a git
+  checkout there is no check.
+- `run.sh` stops as well when `VICTORY_FIDELITYFX_FRAMEGEN=1` is set and the generation DLL is not in
+  `deps/fsr4` (the default `./setup.sh` does not fetch it).
+- Every stop of `run.sh` before the game (these two, no game, not built) is also a desktop notification, for a
+  start from Steam or a launcher: `notify-send`, else the notification service by `gdbus`, else `hyprctl notify`
+  (`tools/built.sh`). Tried on GNOME: `notify-send` and the `gdbus` call both return success. KDE and Hyprland
+  are not tried [inference: both serve `org.freedesktop.Notifications`, Hyprland through a daemon such as mako
+  or dunst; `hyprctl notify` is for one without].
+- Tried: no `victory.source`, a wrong one, the right one, a folder that is no checkout, frame generation asked
+  for with its DLL moved away. The game started in none of the stops.
+- The README has "Updating" with the defaults that change by themselves (the `F1` menu, the frame clock at the
+  title's pace without `VICTORY_FRAME_INTERVAL_MS`, arrow keys as the d-pad, the split plane at 1920x1080
+  without FSR, no Wine lines in the log), and a warning that frame generation wants
+  `VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1` and `VICTORY_UI_PLANE=3840x2160` with it. The user tried the three
+  together: the interface is whole again, fast moving objects still ghost (no sampler was armed for that
+  session).
