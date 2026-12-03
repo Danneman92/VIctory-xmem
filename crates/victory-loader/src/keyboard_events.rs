@@ -165,7 +165,7 @@ const MAP_ACCEPT_ACTION: u32 = 0x8ddd_c16e; // INPUT_MAP_MENU_ACCEPT
 /// walking is off. In the first mission's boat, looking through the binoculars (run
 /// play-1201-1845), the keys found `INPUT_AIM`, `INPUT_SKIP_CUTSCENE` and `INPUT_SCRIPT_PAD_*`
 /// active and every one of these not.
-const MENU_ACTIONS: [u32; 12] = [
+const MENU_ACTIONS: [u32; 14] = [
     joaat("INPUT_FRONTEND_ACCEPT"),
     joaat("INPUT_FRONTEND_CANCEL"),
     joaat("INPUT_FRONTEND_UP"),
@@ -178,6 +178,8 @@ const MENU_ACTIONS: [u32; 12] = [
     joaat("INPUT_MAP_MENU_CANCEL"),
     joaat("INPUT_CURSOR_ACCEPT"),
     joaat("INPUT_FRONTEND_MAP_MOVE_LR"),
+    joaat("INPUT_FRONTEND_RDOWN"),
+    joaat("INPUT_FRONTEND_RRIGHT"),
 ];
 /// The arrow keys' virtual keys: left, up, right, down.
 const ARROWS: [u32; 4] = [0x25, 0x26, 0x27, 0x28];
@@ -1764,5 +1766,30 @@ mod tests {
         assert!(!is_plane_context(false, true, false));
         assert!(!is_plane_context(true, true, true));
         assert!(!is_plane_context(true, false, false));
+    }
+
+    #[test]
+    fn default_native_keys_allow_confirm_cancel_in_play_footers() {
+        let map = parse_native_keys(include_str!("../../../config/native-keys.default.txt"));
+        let find_play = |vk: u32| {
+            map.iter()
+                .find(|(k, _, _)| *k == vk)
+                .map(|(_, play, _)| play.as_slice())
+                .expect("key missing from default native keys")
+        };
+        for vk in [0x20u32, 0x0d] {
+            let play = find_play(vk);
+            assert!(play.contains(&joaat("INPUT_FRONTEND_ACCEPT")));
+            assert!(play.contains(&joaat("INPUT_FRONTEND_RDOWN")));
+            assert!(play.contains(&joaat("INPUT_GAME_MENU_ACCEPT")));
+        }
+        for vk in [0x08u32, 0x1b] {
+            let play = find_play(vk);
+            assert!(play.contains(&joaat("INPUT_FRONTEND_CANCEL")));
+            assert!(play.contains(&joaat("INPUT_FRONTEND_RRIGHT")));
+            assert!(play.contains(&joaat("INPUT_GAME_MENU_CANCEL")));
+        }
+        assert!(MENU_ACTIONS.contains(&joaat("INPUT_FRONTEND_RDOWN")));
+        assert!(MENU_ACTIONS.contains(&joaat("INPUT_FRONTEND_RRIGHT")));
     }
 }
