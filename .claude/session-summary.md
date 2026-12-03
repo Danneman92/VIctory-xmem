@@ -10,12 +10,17 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 ## Latest session
 
 - 2026-12-03, evening: issues 14 and 3 are closed, their branches merged into `main` (8af3ff0) and deleted.
-  Issue 6 of the fork (the guards' lock on the drive) is on the branch `guards-lock`, section 14 of the record.
-  Read: the issue's suspect is out (29 pages made for the kernel in 132 s); on the drive a first touch of lazy
-  memory takes 18 to 43 ms in every 5 s and holds the lock shared while it makes the page; faults under the
-  lock go from 1.5 to 4.5 to 8 a frame. Built: a line of the frame lines with every taker of the lock (takings,
-  wait, hold, longest) and the parts of a fault's hold. Open: one normal run for that line, then the fix it
-  names (section 14 has what each outcome decides).
+  Issue 6 of the fork (the guards' lock on the drive) is on the branch `guards-lock` (not pushed, not on
+  `main`), section 14 of the record. The issue's suspect is out (the kernel's read and write take the lock 0.2
+  times a frame). Built: a line of the frame lines with every taker of the lock and the parts of a page's
+  making. Its run (`play-20261203-172854`): a fault on lazy memory held the lock shared up to 39 ms while the
+  driver mapped its page, and all others waited 3.3 ms a frame. Built: the page is made before the lock is
+  taken (`watch::open_touched`). Its run (`play-20261203-173829`): waits 0.21 ms a frame, none over 6 ms; the
+  frame and the dips unchanged (the slowest windows 21.7 to 22.9 fps, preparing up 0.5 to 1 ms, not explained).
+  The dips go with the making of pages, not with this lock: the driver's mapping call (27 to 35 ms) and waits
+  for `Um::state` (12 to 46 ms). Open: the user's word on what was seen and whether the change stays; then who
+  waits for `Um::state` and why the mapping call takes a frame (the residency holds that lock across its calls
+  of the driver).
 - 2026-12-03, later still: issue 3 of the fork, on the branch `ram-pools-card-reads` (off `floor-l2-mode2`, not
   pushed, not on `main`), section 13 of the record. Built: the `page reads:` line (`VICTORY_PAGE_READS=1`). Its
   run (`play-20261203-164235`): pool 15 is one buffer use in 9,000, so the two unbuilt changes of

@@ -2048,3 +2048,39 @@ What the run should show, beside `play-20261203-172854`, on the drive:
 | Preparing, walk / drive | 4.5 / 5.9 ms | the walk the same, the drive a little lower at most |
 | Frame time | 32.9 ms at 9,061 draws | the same at the same draws |
 | Seen | | nothing stale: no texture or buffer left a frame behind |
+
+### The run with the page made before the lock (`play-20261203-173829`, go 16:40:41 UTC)
+
+24 windows, 30.0 fps, 33.9 ms a frame at 9,307 draws; walk to 16:41:41 (59 lines of the lock), drive after (58).
+No copy waited a second. The warnings of the log are those of the run before, in kind and number.
+
+| Figure, on the drive | The run before (`play-20261203-172854`) | This run | Expected |
+|---|---|---|---|
+| A fault's hold of the lock, a frame; the longest | 3.44 ms; 39.1 ms | 0.18 ms; 6.3 ms | under 0.5; under 12: held |
+| Seconds with a hold of a fault over 10 ms | 17 of 63 | 0 of 58 | |
+| Waits for the lock, all places, a frame | 3.3 ms | 0.21 ms | under 0.5: held |
+| The longest wait: our writes / unmappings / a refresh's look | 30.8 / 31.5 / 29.5 ms | 6.1 / 5.4 / 2.4 ms | each under 12: held |
+| Making the page, a frame; the longest | 3.06 ms; 39.1 ms | 3.66 ms; 46.2 ms | the same: held |
+| Of it the driver's mapping call / the wait for the memory's lock, the longest | 39.1 / 11.4 ms | 34.9 / 46.1 ms | |
+| The longest slot of the texture pass, lines of the drive | 27 to 47 ms in 11 of 13 | 26 to 39 ms in every line read | lower if the slots waited for this lock: they did not |
+| Preparing, walk / drive | 4.5 / 5.9 ms | 5.0 / 6.9 ms | the walk the same, the drive a little lower: wrong, both higher |
+| Frame time, walk | 30.5 ms at 8,838 draws | 30.8 ms at 8,705 | the same: held |
+| Frame time, drive | 36.1 ms at 9,617 draws | 37.0 ms at 9,910 | the same: 0.5 above at the same draws, within the route [inference] |
+| The slowest windows | 24.8, 25.6, 25.6 fps | 21.7, 22.6, 22.9 fps (16:42:23 to 16:42:34) | |
+
+- The lock is settled: nobody holds it over 9 ms any more and nobody waits for it over 6 ms; 3.1 ms a frame of
+  waiting, all threads together, is gone on the drive.
+- The dips are not the lock. This run's three slowest windows have no wait for it in any second (5.8 ms at the
+  longest), and preparing is at 7.0 to 9.6 ms a frame in them. What those seconds do have is the making of
+  pages: 4 to 20 ms a frame of it against 3.7 on average, single makings of 24 to 46 ms, the driver's mapping
+  call at 27 to 35 ms in four of them and the wait for the memory's lock (`Um::state`) at 12 to 46 ms in three.
+  [inference: the title's threads that touch new memory stand in those calls, and what waits for the memory's
+  lock beside them; who does was not counted.] The pick of issue 6 for the dips was wrong in this: the lock's
+  waits were real, and were not what makes the slow windows.
+- Preparing is higher in both halves than in the run before, and the three slow windows are slower than that
+  run's. One run on a route; no way was read by which the change would cause either, and the walk's 0.5 ms is
+  not explained.
+- Seen on screen: the user's to say.
+- What it leaves: the driver's mapping call for a page (up to 35 to 39 ms in both runs) and the lock of the
+  memory's state, which the residency holds across its calls of the driver and which every mapping, unmapping
+  and placing takes. Both are counted now, a second, in the line this issue added.
