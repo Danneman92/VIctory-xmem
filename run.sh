@@ -49,15 +49,31 @@ for dev in /sys/bus/pci/devices/*; do
   fi
 done
 for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do unset "$k"; done
+# The menu used to keep its settings in local/menu.conf, over run.conf: put
+# them in run.conf, once.
+if [ -f "$root/local/menu.conf" ]; then
+  touch "$root/run.conf"
+  cp "$root/run.conf" "$root/local/run.conf.before-menu"
+  [ -z "$(tail -c1 "$root/run.conf")" ] || echo >> "$root/run.conf"
+  while IFS='=' read -r name value; do
+    [[ $name =~ ^[A-Za-z0-9_]+$ && $value =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    grep -q "^$name=" "$root/run.conf.default" || continue
+    if grep -q "^$name=" "$root/run.conf"; then
+      sed -i "s|^$name=.*|$name=$value|" "$root/run.conf"
+    elif grep -q "^#$name=" "$root/run.conf"; then
+      sed -i "0,/^#$name=.*/s//$name=$value/" "$root/run.conf"
+    else
+      echo "$name=$value" >> "$root/run.conf"
+    fi
+  done < "$root/local/menu.conf"
+  mv "$root/local/menu.conf" "$root/local/menu.conf.moved"
+  echo "Moved the menu's settings from local/menu.conf into run.conf."
+fi
 export VICTORY_BVH_BUILDER=1 VICTORY_BVH_IN_PLACE=1
-# A preset is a base below run.conf, the menu's settings and the command line.
+# A preset is a base below run.conf and the command line.
 preset=
 if [ -f "$root/run.conf" ]; then
   preset=$(sed -n 's/^VICTORY_PRESET=//p' "$root/run.conf" | tail -n 1)
-fi
-if [ -f "$root/local/menu.conf" ]; then
-  value=$(sed -n 's/^VICTORY_PRESET=//p' "$root/local/menu.conf" | tail -n 1)
-  if [ -n "$value" ]; then preset=$value; fi
 fi
 for kv in "$@"; do case "$kv" in VICTORY_PRESET=*) preset=${kv#VICTORY_PRESET=};; esac; done
 case "$preset" in
@@ -96,13 +112,7 @@ if [ -f "$root/run.conf" ]; then
   source "$root/run.conf"
   set +a
 fi
-export VICTORY_MENU_FILE=$(win "$root/local/menu.conf") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
-if [ -f "$root/local/menu.conf" ]; then
-  # The in-game menu's settings (VICTORY_MENU=1, F1): plain NAME=value lines only.
-  while IFS= read -r line; do
-    [[ $line =~ ^[A-Za-z0-9_]+=[A-Za-z0-9._-]+$ ]] && export "$line"
-  done < "$root/local/menu.conf"
-fi
+export VICTORY_MENU_FILE=$(win "$root/run.conf") VICTORY_MENU_STATE=$(win "$root/local") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
 # RADV keeps its command buffers and push-data uploads in system memory
 # (nosam) only with NOSAM=1: without it small draws and dispatches cost less
