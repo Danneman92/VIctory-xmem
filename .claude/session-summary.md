@@ -18,9 +18,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   taken (`watch::open_touched`). Its run (`play-20261203-173829`): waits 0.21 ms a frame, none over 6 ms; the
   frame and the dips unchanged (the slowest windows 21.7 to 22.9 fps, preparing up 0.5 to 1 ms, not explained).
   The dips go with the making of pages, not with this lock: the driver's mapping call (27 to 35 ms) and waits
-  for `Um::state` (12 to 46 ms). Open: the user's word on what was seen and whether the change stays; then who
-  waits for `Um::state` and why the mapping call takes a frame (the residency holds that lock across its calls
-  of the driver).
+  for `Um::state` (12 to 46 ms). Kept by the user (nothing wrong seen; the frame's figures inside the spread of
+  the day's runs, the slowest window the lowest of five by 1.1 fps; a control is the revert of 70575d5) and
+  merged into `main`. Issue 6 has no comment and is open. Next: who waits for `Um::state` and why the driver's
+  mapping call takes a frame (the residency holds that lock across its calls of the driver).
 - 2026-12-03, later still: issue 3 of the fork, on the branch `ram-pools-card-reads` (off `floor-l2-mode2`, not
   pushed, not on `main`), section 13 of the record. Built: the `page reads:` line (`VICTORY_PAGE_READS=1`). Its
   run (`play-20261203-164235`): pool 15 is one buffer use in 9,000, so the two unbuilt changes of

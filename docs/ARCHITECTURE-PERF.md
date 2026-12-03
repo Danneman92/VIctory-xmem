@@ -2080,7 +2080,14 @@ No copy waited a second. The warnings of the log are those of the run before, in
 - Preparing is higher in both halves than in the run before, and the three slow windows are slower than that
   run's. One run on a route; no way was read by which the change would cause either, and the walk's 0.5 ms is
   not explained.
-- Seen on screen: the user's to say.
+- Seen on screen: nothing wrong (the user).
+- Kept, the user's decision, on the condition that the frame's figures did not get worse. Against the run
+  before alone they are a little worse; against the day's four runs on this route they lie inside the spread:
+  the drive's frame time brought to 9,500 draws is 36.9, 35.9, 36.0 ms in the three runs before
+  (`play-20261203-164235`, `-170336`, `-172854`) and 36.5 here; preparing on the drive 6.8, 6.9, 5.9 and 6.9
+  ms, on the walk 4.8, 4.8, 4.5 and 5.0; the slowest window 23.5, 26.0, 24.8 and 21.7 fps, and 22.8 in
+  `play-20261203-154135`. So no figure says it got worse, and none says the slowest window did not: it is the
+  lowest of the five by 1.1 fps. A control is the revert of 70575d5.
 - What it leaves: the driver's mapping call for a page (up to 35 to 39 ms in both runs) and the lock of the
   memory's state, which the residency holds across its calls of the driver and which every mapping, unmapping
   and placing takes. Both are counted now, a second, in the line this issue added.
