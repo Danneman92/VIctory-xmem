@@ -1567,3 +1567,31 @@ as it is. Three switches at once: what the frame lost cannot be split between fr
 - No copy of a second and more; 2.3 GB of the card free at the end.
 - `VICTORY_KBM_PC`: nothing in the log speaks of it beyond the input context changes. How it played is the
   user's to say.
+
+### Frame generation without the proxy swap chain (`play-20261203-155525`, go 14:57:26 UTC)
+
+Started with `VICTORY_FIDELITYFX_FRAMEGEN=1 VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1 VICTORY_PRESENT_TIMING=1`,
+otherwise `run.conf` as it is: no interface plane, no PC keyboard layout. Beside the run with the proxy
+(`-154918`) and the run without generation (`-154135`):
+
+| Figure | No generation | Proxy | Direct |
+|---|---|---|---|
+| rendered fps, frame time | 29.1 fps, 34.6 ms at 10,197 draws | 22.1 fps, 45.2 ms at 10,375 | 28.6 fps, 35.3 ms at 9,810 |
+| frame time brought to 9,000 draws | 33.2 ms | 43.5 ms | 34.3 ms |
+| wait for the card a frame | 14.7 ms | 0.4 ms | 14.6 ms |
+| the title's present a frame | 0.4 ms | 8.5 ms | 0.4 ms |
+| the sender busy a frame | 24.7 ms | 43.2 ms | 29.5 ms |
+| card busy (sysfs) | 95 % | 83 % | 95 % |
+| presents from the go mark | | not counted | 7,765 in 134 s (58 a second): 4,013 real, 3,752 generated |
+| time between presents | | | median 16.5 ms, mean 17.4, 99 in 100 under 54.8; 112 over 50 ms, 1 over 100 |
+
+- The proxy was what cost the 10 ms: without it a rendered frame takes about 1 ms more than without generation,
+  and 93 % of the rendered frames have a generated one beside them.
+- The time between presents is not even: after a generated frame the real one comes at 19.6 ms on average, after
+  a real one the generated at 15.0. 112 gaps over 50 ms in 134 s are the rendered frames that took long; a
+  generated frame does not cover them.
+- 260 presents were made with generation not armed, and one present after the go mark found no upscale's inputs
+  (two in the session).
+- The longest touch wait was 7.3 ms on average (26.7 at the most); no copy of a second and more; 1.7 GB of the
+  card free at the end.
+- How it looks (ghosting, the interface, input lag) is the user's to say; the log does not show it.
