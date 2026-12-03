@@ -311,26 +311,30 @@ fn menu_file() -> Option<std::path::PathBuf> {
     std::env::var_os("VICTORY_MENU_FILE").map(Into::into)
 }
 
-/// Saves the settings and ends the game; with `restart`, with the flag set
-/// that `run.sh` answers by starting it again with them.
+/// Saves the settings and ends the game; with `restart`, `run.sh` starts it
+/// again with them.
 fn leave(m: &menu::Menu, restart: bool) {
+    leave_with(m, restart.then_some(""));
+}
+
+/// `leave`, with what the restart flag is to say: nothing, or a benchmark
+/// over the settings (`rt:MINUTES`, `nort:MINUTES`).
+fn leave_with(m: &menu::Menu, restart: Option<&str>) {
     if let Some(file) = menu_file() {
         let flag = || {
-            if !restart {
-                return Ok(());
-            }
+            let Some(r) = restart else { return Ok(()) };
             let state = menu::state_dir().unwrap_or_default();
             std::fs::create_dir_all(&state)?;
-            std::fs::write(menu::restart_flag(&state), "")
+            std::fs::write(menu::restart_flag(&state), r)
         };
         if let Err(e) = m.save(&file).and_then(|()| flag()) {
             tracing::warn!(error = %e, "menu: not leaving, the settings or the flag were not written");
             return;
         }
-    } else if restart {
+    } else if restart.is_some() {
         return;
     }
-    tracing::info!(restart, "menu: leaving");
+    tracing::info!(?restart, "menu: leaving");
     std::process::exit(0);
 }
 
@@ -387,8 +391,11 @@ impl MenuKeys {
                 p if p & 4 != 0 => m.change(-1),
                 p if p & 8 != 0 => m.change(1),
                 p if p & 16 != 0 => m.reset(),
-                p if p & 32 != 0 && m.action().is_some() => {
-                    leave(m, m.action() == Some(menu::Action::Restart));
+                p if p & 32 != 0 && m.enter().is_some() => {
+                    match m.enter().flatten() {
+                        Some(bench) if !bench.is_empty() => leave_with(m, Some(&bench)),
+                        flag => leave(m, flag.is_some()),
+                    }
                     edited = false;
                 }
                 p if p & 64 != 0 => {
@@ -1561,25 +1568,31 @@ impl GdiSurface {
             COL_BG,
         );
         self.text(self.font_head, 9, 6, 300, "Settings", COL_TEXT);
-        let shown = m.rows().min(MENU_ROWS);
-        let first = m.selected.saturating_sub(shown - 1).min(m.rows() - shown);
+        let lines = m.lines();
+        let at = lines.iter().position(|l| *l == Some(m.selected)).unwrap_or(0);
+        let shown = lines.len().min(MENU_ROWS);
+        let first = at.saturating_sub(shown - 1).min(lines.len() - shown);
         let count = format!("{}/{}", m.selected + 1, m.rows());
         self.text(self.font_reg, wide - 80, 8, 70, &count, COL_DIM);
         let mut y = MENU_HEAD as i32;
-        for i in first..first + shown {
+        for line in &lines[first..first + shown] {
+            let Some(i) = *line else {
+                y += MENU_ROW as i32;
+                continue;
+            };
             let chosen = i == m.selected;
-            if i >= m.settings.len() {
-                let action = if i == m.settings.len() {
-                    menu::Action::Restart
-                } else {
-                    menu::Action::Quit
-                };
+            if let Some(action) = m.action_at(i) {
                 if chosen {
                     self.fill_rect(3, y - 1, wide - 3, y + 14, COL_TRACK);
                     self.text(self.font_bold, 6, y, 10, ">", COL_CYAN);
                 }
                 let col = if chosen { COL_AMBER } else { COL_DIM };
-                self.text(self.font_bold, 18, y, 400, action.label(), col);
+                self.text(self.font_bold, 18, y, 290, action.label(), col);
+                if let Some(value) = m.action_value(action) {
+                    let value = format!("< {value} >");
+                    let col = if chosen { COL_CYAN } else { COL_GREEN };
+                    self.text(self.font_reg, 320, y, 330, &value, col);
+                }
                 y += MENU_ROW as i32;
                 continue;
             }
@@ -1695,7 +1708,7 @@ impl GpuHud {
                 MENU.lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
-                    .map_or(1, |m| m.rows()),
+                    .map_or(1, |m| m.lines().len()),
             ),
             _ => FULL_SIZE,
         };
@@ -2075,7 +2088,7 @@ impl Panel {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
-                .map_or(1, |m| m.rows());
+                .map_or(1, |m| m.lines().len());
             menu_advance(width, height, rows)
         } else {
             advance_for(height)
