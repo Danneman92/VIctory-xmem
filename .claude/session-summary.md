@@ -13,8 +13,9 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   Read: every root view's address goes to its program as host words and is read with no end emitted; the
   translator knows no size; the stretches come from `draw.rs` `root_word` alone. Built and run
   (`play-20261203-231102`): a root view wanted 64 KiB as a constant buffer, to its title buffer's end as
-  another view, the stretch where no buffer holds it or the stage follows addresses. Nothing got better: no
-  page shown at once lay under the two new kinds, the stretch onward came first as before, the memo was
+  another view, the stretch where no buffer holds it or the stage follows addresses. Nothing got better: as
+  many pages shown at once, the stretch onward came first as before (the run did not split root views by
+  kind: who wanted first hides the bounded ones; only calls counted by kind would), the memo was
   emptied 1,400 to 3,900 times a second (5,400 lookups a frame) and the drive's frame was about 1 ms
   slower. It is out (`docs/tried/root-view-extent.patch`); `crates` is as on `main`. The branch holds the
   record only. Open, in order: which root views lie in no title buffer (a frame listing of the diagnostics

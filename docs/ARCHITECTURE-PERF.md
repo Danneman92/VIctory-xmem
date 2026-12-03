@@ -2994,16 +2994,20 @@ second unless said, beside the 64 MB run (`play-20261203-210227`):
 | Ms a frame; draws | 31.7; 9,500 | | 34.9; 9,500 | 35.7; 9,145 | the same: about 1 ms more |
 | The slowest window | | | 25.6 fps | 23.9 fps | |
 
-- Nothing got better. No page shown at once lay where a constant buffer or a buffer held to its end wanted
-  first: not one in the run. The stretch onward comes first as before on the drive (2,055 pages a second
-  where about 2,130 were).
-- So the root views whose stretches cover the pages the title maps anew are of the kinds this change left
-  as they were: their address lies in no title buffer, or their stage follows addresses. Which of the two
-  the run does not say: the calls were not counted by kind, as the review of the change had asked.
-  [inference: no title buffer, since few programs here read by address with ray tracing off]
-- The expectation was wrong twice over. The pages shown did not fall as with 16 MB, because the bound never
-  applied to the views that matter; and the memo did not hold: the table of title buffers is taken to be
-  changed 1,400 to 3,900 times a second (every taking of its lock for writing counts, also for a copy
+- Nothing got better. The stretch onward comes first as before on the drive (2,055 pages a second where
+  about 2,130 were), and the pages shown at once are as many.
+- What that says: the pages the title maps anew still lie under a stretch that some `root_word` call asked
+  for in full, so under a root view in no title buffer, or of a stage that follows addresses (all root
+  views of such a stage keep the stretch, its constant buffers too). How many views those are the run does
+  not say; one view covers 64 MB.
+- What it does not say: how root views split by kind. The 0 under the two new names is no count of them.
+  The line names who wanted an address first, and an address stays wanted: a stretch that reached it
+  first hides every bounded view after it. A constant buffer the processor reads goes to a copy aside
+  (`root_word`, `copy_aside`) and asks for nothing. Only calls counted by kind would split them, and they
+  were not counted, as the review of the change had asked.
+- The expectation was wrong twice over. The pages shown did not fall as with 16 MB: enough views kept the
+  full stretch to cover the same pages. And the memo did not hold: the table of title buffers is taken to
+  be changed 1,400 to 3,900 times a second (every taking of its lock for writing counts, also for a copy
   made), so each of 5,400 root views a frame was looked up again.
 - The drive's frame is 35.7 ms at 9,145 draws where 34.9 at 9,500 were, the slowest window 23.9 fps where
   25.6. One run, and the run before is older than the audio DSP's convolutions; the lookups are the likely
@@ -3016,8 +3020,9 @@ second unless said, beside the 64 MB run (`play-20261203-210227`):
 
 - Settled by reading: no bound per program at translation; the stretches come from `root_word`; a root
   view's kind and title buffer are all a draw knows.
-- Settled by the run: kind and buffer bound nothing that counts. The views behind the shown pages have no
-  buffer around them (or follow addresses), so for them the bound is in the data only.
+- Settled by the run: holding root views to kind and buffer shows the card as many pages as before. Views
+  that keep the full stretch cover them; for those the bound is in the data only. Not settled: how many
+  root views lie in a title buffer at all.
 - Next, in order, each the user's to choose:
   1. Which root views they are, from a log and not a session if one can say: the diagnostics build names a
      draw's root views with their buffers (`draw.rs`, `op_text`: `root<slot>=<address> host <copy, left>`)
