@@ -61,9 +61,11 @@ pub(crate) enum Who {
     Lookup,
     Geometry,
     Mirror,
+    RootConstants,
+    RootBuffer,
 }
 
-const WHO: [&str; 11] = [
+const WHO: [&str; 13] = [
     "nobody",
     "a root buffer onward",
     "a descriptor table",
@@ -75,12 +77,15 @@ const WHO: [&str; 11] = [
     "a lookup",
     "geometry",
     "a mirror asked for",
+    "a root constant buffer",
+    "a root buffer to its end",
 ];
 
 // For one question, how many of the pages shown to the card are read by it
 // before the title unmaps them (section 15 of the record): measuring only.
 /// Pages some [`want`] named while they were mapped: set for the range of
-/// every call (of [`want_onward`], for its first cell), cleared at a bind.
+/// every call (of [`want_onward`], for its first cell; of [`want_root`], for
+/// what it wanted), cleared at a bind.
 static ASKED: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
 /// Who first wanted a page's address ([`Who`]; 0: nobody yet).
 static FIRST: [std::sync::atomic::AtomicU8; PAGES] =
@@ -89,7 +94,7 @@ static FIRST: [std::sync::atomic::AtomicU8; PAGES] =
 static BOUND_AT: [std::sync::atomic::AtomicU32; PAGES] =
     [const { std::sync::atomic::AtomicU32::new(0) }; PAGES];
 /// Pages shown at once, by who first wanted their address.
-static AT_ONCE_BY: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+static AT_ONCE_BY: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
 /// Pages shown to the card, at their unmap: asked for while mapped, only
 /// touched by the processor, neither; then mapped for under 15 ms, under a
 /// second, longer.
@@ -294,6 +299,94 @@ pub(crate) fn want_onward(at: usize, who: Who) {
     let end = (super::reach(at as u64) as usize).min(at.saturating_add(onward()));
     want_as(at, end.saturating_sub(at).max(CELL - at % CELL), who);
     ONWARD[word].fetch_or(bit, Ordering::Release);
+}
+
+/// What the program that is handed a root view's address reads from it
+/// ([`want_root`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RootReads {
+    /// A constant buffer: [`CONSTANTS`] at most.
+    Constants,
+    /// A buffer view: to the end of the title buffer the address lies in.
+    Buffer,
+    /// Anything onward: the program follows addresses it loads (the
+    /// directory, the card's node test), which no buffer's end bounds.
+    Onward,
+}
+
+/// The bytes of a constant buffer at most: 4,096 vectors of 16 bytes (as
+/// `crate::draw`'s `root_view` takes one).
+const CONSTANTS: usize = 64 << 10;
+const ROOT_MEMO: usize = 1 << 14;
+/// [`want_root`]'s memo of what it wanted already, by address: the address
+/// (37 bits), [`ROOTS_CHANGED`] as it was (25 bits), whether it was wanted
+/// onward, and a bit no empty entry has.
+static ROOTS_WANTED: [AtomicU64; ROOT_MEMO] = [const { AtomicU64::new(0) }; ROOT_MEMO];
+/// The bytes wanted for the entry beside it, for [`ASKED`] (two threads at
+/// one entry may leave the bytes of the other's address: measuring only).
+static ROOT_BYTES: [AtomicUsize; ROOT_MEMO] = [const { AtomicUsize::new(0) }; ROOT_MEMO];
+/// How often the title's buffers or reservations changed ([`roots_changed`]).
+static ROOTS_CHANGED: AtomicU64 = AtomicU64::new(0);
+
+/// A root view's address goes to a program as it is (a host word,
+/// `victory_shader::emit::USER_ROOT_ADDRESS`), and the program reads the
+/// mirror from there with no end emitted: the card is shown what the
+/// program is taken to read. `left_in_buffer` gives the bytes from the
+/// address to the end of its title buffer, if it lies in one; it is asked
+/// once for an address until [`roots_changed`]. A constant buffer has no
+/// memo: its two pages are two words looked at.
+/// shortcut: nothing the program runs holds it to either end. A constant
+/// buffer is taken as 64 KiB, the most a program can declare [inference: no
+/// program was seen to index past it], and not cut at its buffer's end. A
+/// buffer view is taken to end with the innermost title buffer around its
+/// address, as the host's own view of it does where the address is not
+/// handed on (`crate::draw`, `root_srv_table`), and at the stretch onward
+/// at most, as before. What the card reads past either end and no one else
+/// wants is zeros or what was there before.
+pub(crate) fn want_root(
+    at: usize,
+    reads: RootReads,
+    left_in_buffer: impl FnOnce() -> Option<u64>,
+) {
+    if at >= SPACE.1 {
+        return;
+    }
+    if reads == RootReads::Constants {
+        return want(at, CONSTANTS, Who::RootConstants);
+    }
+    let key = 1 << 63
+        | u64::from(reads == RootReads::Onward) << 62
+        | (ROOTS_CHANGED.load(Ordering::Relaxed) & 0x1FF_FFFF) << 37
+        | at as u64;
+    // (Views lie on 16 bytes.)
+    let entry = (at >> 4 ^ at >> 18) % ROOT_MEMO;
+    if ROOTS_WANTED[entry].load(Ordering::Relaxed) == key {
+        return asked(at, ROOT_BYTES[entry].load(Ordering::Relaxed));
+    }
+    let in_buffer = if reads == RootReads::Buffer {
+        left_in_buffer()
+    } else {
+        None
+    };
+    let bytes = match in_buffer {
+        Some(left) => {
+            let bytes = (left as usize).min(onward());
+            want(at, bytes, Who::RootBuffer);
+            bytes
+        }
+        None => {
+            want_onward(at, Who::Root);
+            CELL - at % CELL
+        }
+    };
+    ROOT_BYTES[entry].store(bytes, Ordering::Relaxed);
+    ROOTS_WANTED[entry].store(key, Ordering::Relaxed);
+}
+
+/// The title's buffers or reservations changed: what [`want_root`] found
+/// for an address may no longer hold.
+pub(crate) fn roots_changed() {
+    ROOTS_CHANGED.fetch_add(1, Ordering::Relaxed);
 }
 
 fn marked(at: usize) -> bool {
@@ -557,6 +650,7 @@ pub(super) fn released(at: usize, len: usize) {
         WANT[page / 64].fetch_and(!(1 << (page % 64)), Ordering::AcqRel);
         ONWARD[page / 64].fetch_and(!(1 << (page % 64)), Ordering::AcqRel);
     }
+    roots_changed();
     if left != 0 {
         tracing::warn!(
             at = format_args!("{at:#x}"),
@@ -1136,4 +1230,76 @@ pub(super) fn line() -> Option<String> {
         n[REFUSED],
         n[WARM]
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MB: usize = 1 << 20;
+
+    /// Addresses of a test's own, 4 GiB apart (the stretch onward is 1 GiB
+    /// at most), that nothing else wants.
+    fn region(n: usize) -> usize {
+        (64 << 30) + (n << 32)
+    }
+
+    #[test]
+    fn a_root_constant_buffer_wants_64_kib() {
+        let at = region(0) + 0x8000;
+        want_root(at, RootReads::Constants, || None);
+        assert!(wanted(at >> 16));
+        // 64 KiB from the middle of a page end in the next one.
+        assert!(wanted((at >> 16) + 1));
+        assert!(!wanted((at >> 16) + 2));
+    }
+
+    #[test]
+    fn a_root_buffer_wants_to_its_buffers_end() {
+        let at = region(1) + MB;
+        want_root(at, RootReads::Buffer, || Some(MB as u64));
+        assert!(wanted(at >> 16));
+        assert!(wanted((at + MB - 1) >> 16));
+        assert!(!wanted((at + MB) >> 16));
+    }
+
+    #[test]
+    fn a_root_buffer_longer_than_the_stretch_onward_wants_the_stretch() {
+        let at = region(2);
+        want_root(at, RootReads::Buffer, || Some(1 << 30));
+        assert!(wanted((at + onward() - 1) >> 16));
+        assert!(!wanted((at + onward()) >> 16));
+    }
+
+    #[test]
+    fn root_buffers_in_one_page_each_get_their_own_end() {
+        let at = region(3);
+        want_root(at + 0x100, RootReads::Buffer, || Some(0x1000));
+        assert!(!wanted((at >> 16) + 1));
+        want_root(at + 0x2000, RootReads::Buffer, || Some(2 * MB as u64));
+        assert!(wanted((at + 0x2000 + 2 * MB - 1) >> 16));
+    }
+
+    // (Alone on its thread, as the suite is run: another test's buffer
+    // between the two asks would have the second one look up again.)
+    #[test]
+    fn a_root_buffer_is_looked_up_again_when_the_buffers_changed() {
+        let at = region(4);
+        want_root(at, RootReads::Buffer, || Some(0x1000));
+        want_root(at, RootReads::Buffer, || panic!("looked up twice"));
+        roots_changed();
+        want_root(at, RootReads::Buffer, || Some(2 * MB as u64));
+        assert!(wanted((at + 2 * MB - 1) >> 16));
+    }
+
+    #[test]
+    fn a_root_outside_buffers_or_followed_wants_onward() {
+        // Without a reservation the stretch is the rest of the 4 MiB cell.
+        let at = region(5) + MB;
+        want_root(at, RootReads::Buffer, || None);
+        assert!(wanted((at + 3 * MB - 1) >> 16));
+        let at = region(6) + MB;
+        want_root(at, RootReads::Onward, || Some(0x1000));
+        assert!(wanted((at + 3 * MB - 1) >> 16));
+    }
 }

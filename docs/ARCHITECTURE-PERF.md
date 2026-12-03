@@ -2888,3 +2888,72 @@ No measured run: the user verifies both in play.
   [inference: the pull request's estimate from the time per stream]. Whether the frame moves is not measured.
 - Open in the pull request: the output level (the radio's band comes out near +15 dB and is no longer clamped
   to 1; not compared with a console), and the header words after `0xfffface1`.
+
+## 17. How far a program reads past a root view's address (issue 20 of the fork, branch `root-view-extent`)
+
+### Read: what a program does with a root view's address
+
+- Every root view of every program goes the same way (records mode, set when the host's view heap is
+  sized, before the first shader: `descriptor/host.rs`, `set_records`). The translator hands the program the title address as two
+  host words (`USER_ROOT_ADDRESS`; `lower.rs`, `root_view`), and the program reads the 2 GiB window of the
+  mirror the address lies in, at the address plus an offset (`address_view`). No end is emitted: the view's
+  length is `None` there, so `Lower::at` adds no check. `draw.rs`, `root_word`, fills the words for every
+  draw and is the one place that asked for the stretch onward (`want_onward`).
+- The translator knows no extent. The console's container gives a root parameter its kind (constant
+  buffer, read, written), slot and stride (`native.rs`, `UsedResource`), no size and no count; `shader.rs`
+  says it: "a root view has no size". So no bound is known at translation, for a program or for a view.
+- What is known for a draw: the kind, and the title buffer the address lies in (`shadow.rs`, the table
+  `register` fills). Where the address is not handed on, the host's own view of a root view ends with that
+  buffer (`root_srv_table`, `root_uav`: `Shadow::reach`), and a constant buffer is taken as 64 KiB
+  (`root_view`).
+- Programs that follow addresses they load do so through the directory (`Lower::memory`: a page without
+  an entry is noted and read as zeros, and `memory.rs` wants the 4 MiB cell when it fills the entry) or by
+  the card's own node test, which says nothing. The structure builder's reads through its root views are
+  held to 16 MiB below and 64 MiB above the address (`builder_bounds`), through the directory.
+- Which caller the stretches come from was open in the issue. The log of `play-20261203-210227` has it:
+  of 395,573 pages shown at once, 292,027 lay where "a root buffer onward" wanted first and 103,546 where a
+  view record did; "a lookup onward" (`shadow::card_reads`) is not on the line, so it came first for none.
+
+### Built: a root view wants what its kind and its buffer allow (`lazy::want_root`)
+
+`root_word` says what the program reads from the address, and `lazy::want_root` wants that much:
+
+| The program and the view | Wanted from the address | On the `lazy pages:` line |
+|---|---|---|
+| The stage follows addresses (the directory or the card's node test) | the stretch onward, as before | a root buffer onward |
+| Every use of the slot is a constant buffer | 64 KiB | a root constant buffer |
+| Any other view, inside a title buffer | to the buffer's end, the stretch at most | a root buffer to its end |
+| Any other view, in no title buffer | the stretch onward, as before | a root buffer onward |
+
+- The buffer is looked up once for an address: a table of 16,384 addresses, emptied when a buffer comes or
+  goes or a reservation is freed. A constant buffer needs no lookup.
+- Neither end is enforced in the program. 64 KiB is the most a program can declare as a constant buffer
+  [inference: no program was seen to index past it]; the buffer's end is where the host's own view ended
+  before the address was handed on. What the card reads past them, and no one else wants, is zeros or
+  what was there before.
+- `VICTORY_ONWARD_MB` still sets the stretch and the most a buffer view wants. No new switch: the control
+  is the revert of this commit.
+- Checked: six new tests of `lazy::want_root` (failing three of six against the stretch, passing with the
+  change); `victory-gpu` fails its known 6. Nothing offline checks what the card reads.
+- Reviewed (two readers, standards and the issue). Taken: the pages marked as asked for are those wanted,
+  not the 4 MiB cell; one lookup shared with the diagnostics' `extent`. Left as it is: no check is emitted
+  in the program for a constant buffer's 64 KiB (it would change every shader's key).
+
+Expected of the run, beside `play-20261203-210227` (64 MB, the drive):
+
+| Figure, drive | `play-20261203-210227` | Expected |
+|---|---|---|
+| Shown at once, a second | 2,570 | fewer, by up to the 1,280 below [inference: nothing says how many root views lie in a buffer shorter than the stretch] |
+| Shown at once, first wanted by a root buffer onward | 83 % | far less; the rest under the two new names and "a view record" |
+| Shown when first read, a second | 35 | more: addresses others ask for that a stretch covered |
+| Shown pages unmapped that nothing asked for, a second | 1,280 (48 %) | fewer |
+| A flush: the longest hold | 32 to 48 ms | lower only if the bursts fall under 300 calls |
+| Drive, ms a frame at 9,500 draws | 34.9 | the same |
+
+- If "a root buffer onward" still comes first for most pages, the root views lie in no title buffer, or in
+  buffers of 64 MB and more: then the bound is in the data only, and the count of the issue's step 3 is next.
+- The check of what the card reads is the user's eyes (geometry, textures, signs), and one run with
+  `RADV_VUM_AUDIT=1`, where a page not shown reads as cleared.
+- Not checked on this machine's settings: ray tracing (`VICTORY_BVH_BUILDER=0` here). A stage with the node
+  test keeps the stretch for its own root views; what it read under another draw's stretch it no longer
+  finds shown [inference].

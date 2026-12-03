@@ -1580,6 +1580,8 @@ fn buffers() -> std::sync::RwLockWriteGuard<'static, BTreeMap<(u64, usize), Entr
     let map = BUFFERS.write().unwrap_or_else(|e| e.into_inner());
     // What threads remember of it ([`FOUND`]) is of before.
     BUFFERS_CHANGED.fetch_add(1, Ordering::SeqCst);
+    // Nor does what a root view was found to lie in hold.
+    crate::um::lazy::roots_changed();
     map
 }
 
@@ -1653,16 +1655,27 @@ pub(crate) fn unregister(resource: usize, start: u64) {
     buffers().remove(&(start, resource));
 }
 
-/// The title buffer holding `address`, as (start, length), without making
-/// its copy (diagnostics: which buffer a dropped program's root view names).
-#[cfg(feature = "diagnostics")]
-pub(crate) fn extent(address: u64) -> Option<(u64, u64)> {
-    buffers()
+/// The title buffer holding `address` (the one [`find`] takes), as (start,
+/// end), without making its copy.
+fn holding(address: u64) -> Option<(u64, u64)> {
+    buffers_read()
         .range(..=(address, usize::MAX))
         .rev()
         .take(64)
         .find(|(_, e)| e.end > address)
-        .map(|(k, e)| (k.0, e.end - k.0))
+        .map(|(k, e)| (k.0, e.end))
+}
+
+/// Bytes from `address` to the end of the title buffer holding it.
+pub(crate) fn left_in_buffer(address: u64) -> Option<u64> {
+    holding(address).map(|(_, end)| end - address)
+}
+
+/// The title buffer holding `address`, as (start, length) (diagnostics:
+/// which buffer a dropped program's root view names).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn extent(address: u64) -> Option<(u64, u64)> {
+    holding(address).map(|(start, end)| (start, end - start))
 }
 
 /// Title memory `[at, at + len)` is about to show something else or be

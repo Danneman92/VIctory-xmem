@@ -9,6 +9,13 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
+- 2026-12-03, issue 20: on the branch `root-view-extent` (off `main`, not pushed), section 17 of the record.
+  Read: every root view's address goes to its program as host words and is read with no end emitted; the
+  translator knows no size; the stretches come from `draw.rs` `root_word` alone. Built: `lazy::want_root`
+  wants 64 KiB for a constant buffer, to the title buffer's end for another view, the stretch onward where
+  no buffer holds the address or the stage follows addresses. Tests pass (the known 6 fail), the game is
+  built from the branch. Next: one measured run (expected figures in the record), the user's eyes, one run
+  with `RADV_VUM_AUDIT=1`; a traced run for the stalls only if pages shown at once fell.
 - 2026-12-03, last: two changes of others are on `main` and pushed (5cd4c31), section 16 of the record. Pull
   request 19 of the fork merged and closed (the audio DSP's mono convolutions are computed: radio, phone,
   reverbs; `VICTORY_DSP_DUMP=1`), and kroeeee-eeee's 560437d picked with `-x`
