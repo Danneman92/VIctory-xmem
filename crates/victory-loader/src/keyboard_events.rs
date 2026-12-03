@@ -1646,4 +1646,56 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn default_native_keys_bind_plane_controls() {
+        let map = parse_native_keys(include_str!("../../../config/native-keys.default.txt"));
+        let find_play = |vk: u32| {
+            map.iter()
+                .find(|(k, _, _)| *k == vk)
+                .map(|(_, play, _)| play.as_slice())
+                .expect("key missing from default native keys")
+        };
+        assert_eq!(find_play(b'A' as u32)[0], joaat("INPUT_VEH_PLANE_YAW_LEFT"));
+        assert_eq!(find_play(b'D' as u32)[0], joaat("INPUT_VEH_PLANE_YAW_RIGHT"));
+        assert_eq!(find_play(b'I' as u32)[0], joaat("INPUT_VEH_PLANE_PITCH_DOWN_ONLY"));
+        assert_eq!(find_play(b'I' as u32)[1], joaat("INPUT_VEH_PLANE_PITCH_UD"));
+        assert_eq!(find_play(b'J' as u32)[0], joaat("INPUT_VEH_PLANE_ROLL_LEFT_ONLY"));
+        assert_eq!(find_play(b'K' as u32)[0], joaat("INPUT_VEH_PLANE_PITCH_UP_ONLY"));
+        assert_eq!(find_play(b'L' as u32)[0], joaat("INPUT_VEH_PLANE_ROLL_RIGHT_ONLY"));
+        assert_eq!(find_play(b'L' as u32)[1], joaat("INPUT_VEH_PLANE_ROLL_LR"));
+    }
+
+    #[test]
+    fn default_native_keys_include_script_stick_clicks() {
+        let map = parse_native_keys(include_str!("../../../config/native-keys.default.txt"));
+        let find = |vk: u32| {
+            map.iter()
+                .find(|(k, _, _)| *k == vk)
+                .map(|(_, play, menu)| (play.as_slice(), menu.as_slice()))
+                .expect("key missing from default native keys")
+        };
+        for vk in [0xa2u32, 0xa3] {
+            let (play, menu) = find(vk);
+            assert!(play.contains(&joaat("INPUT_SCRIPT_LS")));
+            assert_eq!(menu[0], joaat("INPUT_SCRIPT_LS"));
+            assert_eq!(menu[1], joaat("INPUT_MAP_MENU_LS"));
+        }
+        for vk in [b'C' as u32, b'H' as u32, 0x7e, 0x14] {
+            let (play, _) = find(vk);
+            assert!(play.contains(&joaat("INPUT_SCRIPT_RS")));
+        }
+        assert_eq!(find(0x14).0[0], joaat("INPUT_SPECIAL_ABILITY"));
+        assert_eq!(find(0x14).1[0], joaat("INPUT_SPECIAL_ABILITY"));
+
+        let (lmb_play, lmb_menu) = find(0x7c);
+        let script_rt = lmb_play.iter().position(|&a| a == joaat("INPUT_SCRIPT_RT")).unwrap();
+        let skip_cutscene = lmb_play.iter().position(|&a| a == joaat("INPUT_SKIP_CUTSCENE")).unwrap();
+        assert!(script_rt < skip_cutscene);
+        assert_eq!(lmb_menu[0], joaat("INPUT_SCRIPT_RT"));
+
+        let (rmb_play, rmb_menu) = find(0x7d);
+        assert!(rmb_play.contains(&joaat("INPUT_SCRIPT_LT")));
+        assert_eq!(rmb_menu[0], joaat("INPUT_SCRIPT_LT"));
+    }
 }
