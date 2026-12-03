@@ -102,7 +102,7 @@ Or remove the `VICTORY_FSR` line from `run.conf` to play without it.
 
 ```sh
 ./run.sh shaders
-./run.ah warm
+./run.sh warm
 ```
 
 ### 5. Play
