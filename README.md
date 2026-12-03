@@ -377,6 +377,7 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `VICTORY_PAGES=0` | Title memory stays where it starts, RAM or card |
 | `VICTORY_PAGES_SEEN=1` | Title memory the card was shown and the processor never touched moves to the card too. Off by default |
 | `VICTORY_PAGE_AUDIT=1` | Measurement: a page that goes to the card is summed, and summed again from the card when the processor first reaches it or it comes down; the `page touches:` line counts the pages the card changed. Touch waits are longer with it, and pages move whole (as with `VICTORY_PAGE_COPIES=0`). Off by default |
+| `VICTORY_PAGE_READS=1` | Measurement: the `page reads:` line counts what asks the card to read title memory where it lies (geometry, descriptor tables, the buffers they name, ray-tracing structures, title buffers in place), by pool and by whether the pages were on the card or in RAM, and each pool's pages the card read lately by why they are where they are. Every such ask looks its pages up. Off by default |
 | `VICTORY_PAGE_COPIES=0` | A page that goes to the card moves there whole, and back at the processor's next touch, which waits for the move. By default it gets a copy on the card and keeps its own memory, and no touch waits |
 | `VICTORY_TITLE_VRAM_MB=<MB>` | The card's room for title memory. By default what the processor reaches of the card minus 12 GiB (8 GiB on a 20 GB card), at least 1 GiB |
 | `VICTORY_TEXTURE_ROOM_PERCENT`, `VICTORY_TEXTURE_ROOM_CAP_PERCENT` | Where new host textures stop (86) and the cap (92), in percent of the card's budget |

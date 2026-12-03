@@ -50,7 +50,7 @@ Each needs reading or one count before anyone builds; the issue has what is know
 | What | Why it might pay | Issue |
 |---|---|---|
 | The rule that lets texture copies go from 80 % of the card's budget on | the bursts of late textures on the drive are its waves | #2 |
-| Title memory the card reads that sits in RAM (pools 7 and 15) | pool 1 in RAM cost 6 to 7 ms a frame for 230 MB read | #3 |
+| Title memory the card reads that sits in RAM (pools 7 and 15) | pool 1 in RAM cost 6 to 7 ms a frame for 230 MB read. Read so far (section 13 of the record): the reads are the card's, pool 15 loses its copies to CPU reads and DirectStorage writes, pool 7 is written by the CPU. Open: how often the card is sent to pages in RAM a frame; the `page reads:` line (`VICTORY_PAGE_READS=1`) counts it, one run | #3 |
 | The 65 slots a frame on the drive uploaded before a write | the drive's 1.3 ms a frame of preparing | #4 |
 | A pass upload copies every level; the skip for unchanged levels is lost at `unstage` | 9.5 MB of texture bytes a frame on the drive | #5 |
 | Who holds the guards' lock on the drive | 6.3 ms a frame of all threads waiting for it | #6 |

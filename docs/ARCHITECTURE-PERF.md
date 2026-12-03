@@ -1670,3 +1670,73 @@ in git. What a pull does not do is build, and `run.sh` started the binary there 
   `VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1` and `VICTORY_UI_PLANE=3840x2160` with it. The user tried the three
   together: the interface is whole again, fast moving objects still ghost (no sampler was armed for that
   session).
+
+## 13. Title memory the card reads from RAM: pools 7 and 15 (issue 3 of the fork, branch `ram-pools-card-reads`)
+
+The question: the card read 550 MB of pool 15 and 121 MB of pool 7 lately at the end of the last run, and 176 and
+43 MB of them are on the card. Does the card pay for the rest a frame, as it did for pool 1 in RAM (6 to 7 ms,
+`play-20261202-221522`), or is "read lately" a figure that overstates?
+
+### Read in source, no run
+
+- Who marks a page as read by the card (`residency::heat`): a vertex or index buffer bound where it lies
+  (`um::gpu_at` from `draw.rs`), a descriptor table the card reads where it lies, a buffer such a table's
+  descriptor names (sampled: every second tick, once a view), the ray-tracing structures (`memory.rs`), a title
+  buffer a list uses in place (`Host::defer_refresh`), and the card's own writes (culling's page writes, placed
+  writes). All are the card reading or writing by address in a list. The passes over textures read their source
+  with the CPU and mark nothing: the issue's guess that pool 15's figure is our own passes is wrong.
+- "Read by the card lately" in the `page residency:` line is every page marked once in the last 150 busy ticks
+  (30 s). A page is a candidate to go up only if it was marked in one of the last two ticks (0.4 s) and twice or
+  more lately (`age <= 1`, `hits >= WARM`). So the 550 MB are not 550 MB read every frame; how much of it is, no
+  line says.
+- A hot page of pools 7 and 15 that the CPU has mapped is first taken from the CPU and watched (48 a tick at
+  most), stands 2 s of ticks in which it is hot, and goes up if the CPU did not touch it. A touch of a watched
+  page, or of a page with a copy, sends it back for 4 s, 8 s and so on up to 51 s of hot ticks (`strike`).
+
+### Read from the last run's log (`play-20261203-154135`, 14:43:28 to 14:45:20 UTC, 112 s)
+
+| | Pool 7 | Pool 15 |
+|---|---|---|
+| MB on the card / read lately / with a strike / all, at the end | 43 / 121 / 78 / 185 | 176 / 550 / 227 / 6,236 |
+| First touches by the CPU of watched pages: reads / writes | 957 / 2,872 | 3,941 / 179 |
+| First touches by the CPU of pages on the card: reads / writes | 1 / 219 | 999 / 16 |
+
+- All pools: 4,834 pages went up (4,781 with a copy), 1,191 came down at a CPU touch, 3,631 copies were taken
+  away by a write of ours through the pool window, 6,834 pages were taken from the CPU to watch and 7,478 struck.
+- Pool 15 holds 163 to 176 MB on the card through the whole 112 s while about 300 MB go up: what goes up is
+  lost again at the same rate. Its pages are lost to CPU reads (4,940 first touches, 96 % of them reads) and to
+  DirectStorage writes into pages that have a copy (most of the 3,631 [inference: pool 15 is where
+  DirectStorage streams to; the count is not by pool]).
+- Pool 7's pages are written by the CPU (3,091 of 4,049 first touches): data the CPU makes and the card reads.
+  Such a page cannot stay on the card under any rule that takes the copy away at a write.
+- The wave's limit of 128 pages (`MOST`) is not what holds pages down: 43 pages a wave went up on average, 77
+  in the last 51 s. `pages wait for room` is 0.
+- So the two changes designed and not built (`docs/DESIGN-UM-COPIES.md`, the last section: a CPU read leaves
+  the copy, a write through the window is copied to the card) fit pool 15's losses, and nothing fits pool 7.
+  Whether pool 15's pages in RAM cost frame time is not in any log: that needs how often the card is sent to
+  them a frame.
+
+### Built: the `page reads:` line (`VICTORY_PAGE_READS=1`, off by default)
+
+- `residency::heat` takes who asks (`um::Reader`). With the switch on, each ask is counted by reader and pool:
+  asks whose first page is on the card and in RAM, and pages asked for on the card and in RAM. An ask is a
+  bind or a use in a list, not a draw: a vertex buffer bound once and drawn from 50 times is one ask, so the
+  figures are a floor for the draws. The "views" reader is sampled as its marks are.
+- The residency's tick sums each pool's pages by state: read in the last two ticks and on the card, about to
+  go up, mapped by the CPU, watched, standing back after a touch, written by the card, not to be kept off the
+  CPU; and read lately but not in the last two ticks, on the card and in RAM. The line gives the sums and the
+  ticks, and the two counts the residency kept and never printed (pages wanted up at the waves, pages read a
+  tick).
+- With the switch off nothing is looked up or summed but a few local counts in the tick.
+
+What the run should show (one normal run with `VICTORY_PAGE_READS=1`, the route as ever; not a frame-time
+comparison, every ask looks its pages up). Beside it nothing: these figures were never taken.
+
+| Figure | Expected | What it decides |
+|---|---|---|
+| Share of asks whose pages are in RAM, by reader, all pools | not known. An ask stands for one draw or many, so the share is applied to the frame's draws and dispatches: at about 0.6 microseconds each [inference: the floor's first read from RAM against the card behind a wait, +0.5; pool 1's 6 to 7 ms over about 10,000 draws], 1 ms a frame is about 1,700 of them, one in seven | a share under 3 % for every reader: closed, under 0.2 ms a frame. 15 % and more for geometry, tables or buffers: build for pool 15 |
+| Geometry asks by pool | nine tenths and more in pools 1 and 5, on the card [inference: pool 1 in RAM cost what a read by every draw would] | which reader a change must serve |
+| Pool 15's asks in RAM by reader | tables and views first, geometry little [inference] | the same |
+| Pool 15's pages read in the last two ticks, by state | on the card under a third; of those in RAM most watched or standing back after a touch, few about to go up [inference from 3,941 watched pages touched in 112 s] | a CPU read that leaves the copy would move the watched and standing ones |
+| Pool 15's pages read lately but not in the last two ticks | most of the 550 MB [inference] | how far "read lately" overstates |
+| Pool 7's pages read in the last two ticks, by state | mapped by the CPU or standing back | nothing to build for pool 7 |

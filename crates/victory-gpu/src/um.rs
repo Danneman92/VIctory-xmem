@@ -14,6 +14,7 @@ pub mod lazy;
 pub(crate) mod residency;
 pub use residency::{WindowHold, hold_window, window_on_card, window_written};
 pub(crate) use cpu_reservation::{cpu_ask, cpu_pointer};
+pub(crate) use residency::Reader;
 
 const K64: usize = 64 << 10;
 
@@ -373,7 +374,7 @@ pub(crate) fn gpu_at(at: u64, len: u64) -> Option<u64> {
         0 => None,
         gpu => {
             lazy::want(at as usize, len as usize);
-            residency::heat(at as usize, len as usize);
+            residency::heat(at as usize, len as usize, Reader::Geometry);
             Some(gpu + (at - base))
         }
     }
@@ -1814,12 +1815,12 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
     })
 }
 
-pub(crate) fn heat(at: u64, len: u64) {
-    residency::heat(at as usize, len as usize);
+pub(crate) fn heat(at: u64, len: u64, who: Reader) {
+    residency::heat(at as usize, len as usize, who);
 }
 
-pub(crate) fn heat_from(at: usize, len: usize) {
-    residency::heat(at, len.min(2 << 20));
+pub(crate) fn heat_from(at: usize, len: usize, who: Reader) {
+    residency::heat(at, len.min(2 << 20), who);
 }
 
 pub(crate) fn panel_counts() -> (u64, u64, u64, u64) {
@@ -1857,6 +1858,9 @@ pub(crate) fn line() -> Option<String> {
         tracing::info!("{line}");
     }
     if let Some(line) = residency::touches_line() {
+        tracing::info!("{line}");
+    }
+    if let Some(line) = residency::reads_line() {
         tracing::info!("{line}");
     }
     Some(format!(

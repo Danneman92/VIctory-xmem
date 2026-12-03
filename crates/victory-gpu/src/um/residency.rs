@@ -69,6 +69,9 @@ struct Paged {
     /// Per page: 1 while it has, or is being given, a copy on the card
     /// beside its own frame ([`copy_up`], [`collapse`]).
     rep: Box<[AtomicU8]>,
+    /// Page-ticks by state ([`HOT_CARD`] and on), summed at every tick with
+    /// [`reads`].
+    hot: [AtomicU64; 9],
 }
 
 impl Paged {
@@ -545,6 +548,7 @@ pub(super) fn opened(id: usize, window: usize, bytes: u64, card: bool, combined:
         },
         audits: Default::default(),
         rep: (0..pages).map(|_| AtomicU8::new(0)).collect(),
+        hot: Default::default(),
     });
     let mut pools = POOLS.write().unwrap_or_else(|e| e.into_inner());
     if pools.len() <= id {
@@ -635,11 +639,96 @@ pub(super) fn hidden(id: usize, offset: u64, len: usize, at: usize) {
     mark_vram(at, len, false);
 }
 
-pub(crate) fn heat(at: usize, len: usize) {
+/// What asks the card to read title memory by address ([`heat`]).
+#[derive(Clone, Copy)]
+pub(crate) enum Reader {
+    /// A vertex or index buffer bound where it lies.
+    Geometry,
+    /// A descriptor table the card reads where it lies.
+    Table,
+    /// A buffer that a descriptor of such a table names.
+    View,
+    /// A structure the ray-tracing programs build or walk.
+    Structure,
+    /// A title buffer a list uses in place.
+    Buffer,
+    /// Pages the card writes for culling.
+    PageWrite,
+    /// A title buffer in place that the card writes.
+    PlacedWrite,
+}
+
+const READERS: [&str; 7] = [
+    "geometry",
+    "tables",
+    "views",
+    "structures",
+    "buffers",
+    "page writes",
+    "placed writes",
+];
+
+/// Pools counted apart in [`READS`]; those past it share the last cell.
+const READ_POOLS: usize = 32;
+
+/// Per reader and pool, with [`reads`]: asks whose first page is on the
+/// card, in RAM; pages asked for on the card, in RAM.
+static READS: [[AtomicU64; 4]; READERS.len() * READ_POOLS] =
+    [const { [const { AtomicU64::new(0) }; 4] }; READERS.len() * READ_POOLS];
+
+/// Ticks summed into [`Paged::hot`].
+static HOT_TICKS: AtomicU64 = AtomicU64::new(0);
+
+const HOT_CARD: usize = 0;
+const HOT_UP: usize = 1;
+const HOT_CPU: usize = 2;
+const HOT_WATCHED: usize = 3;
+const HOT_STRUCK: usize = 4;
+const HOT_WRITTEN: usize = 5;
+const HOT_STUCK: usize = 6;
+const WARM_CARD: usize = 7;
+const WARM_RAM: usize = 8;
+
+/// Whether the card's reads of title memory by address are counted by what
+/// asks for them, and the pages it read lately by why they are where they
+/// are (`VICTORY_PAGE_READS=1`, the `page reads:` line). Measurement: every
+/// ask looks its pages up.
+fn reads() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGE_READS").is_some_and(|v| v == "1"))
+}
+
+fn read_counted(first: usize, last: usize, who: Reader) {
+    let mut held: Option<(usize, Arc<Paged>)> = None;
+    let mut asked = false;
+    for page in first..=last {
+        let Some((id, index)) = forward(page) else {
+            continue;
+        };
+        if held.as_ref().is_none_or(|(of, _)| *of != id) {
+            held = pool(id).map(|paged| (id, paged));
+        }
+        let Some(flags) = held.as_ref().and_then(|(_, paged)| paged.flags.get(index)) else {
+            continue;
+        };
+        let ram = usize::from(flags.load(Ordering::Relaxed) & ON_CARD == 0);
+        let cell = &READS[who as usize * READ_POOLS + id.min(READ_POOLS - 1)];
+        if !asked {
+            asked = true;
+            cell[ram].fetch_add(1, Ordering::Relaxed);
+        }
+        cell[2 + ram].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn heat(at: usize, len: usize, who: Reader) {
     if len == 0 || len >= WHOLE || at >= SPACE.1 || !ACTIVE.load(Ordering::Relaxed) {
         return;
     }
     let (first, last) = (at >> 16, (at.saturating_add(len).min(SPACE.1) - 1) >> 16);
+    if reads() {
+        read_counted(first, last, who);
+    }
     for word in first / 64..=last / 64 {
         let low = if word == first / 64 { first % 64 } else { 0 };
         let high = if word == last / 64 { last % 64 } else { 63 };
@@ -944,13 +1033,19 @@ fn tick(ticks: u64) {
     let pressed = free < LOW || live > room;
     let want_seen = ticks.is_multiple_of(WAVE) && !pressed && moves() && seen_moves();
     let mut retires = RETIRES;
+    let tally = reads();
     for (id, paged) in &pools {
         let combined = paged.combined.load(Ordering::Relaxed);
         let settled = BUSY_TICKS.load(Ordering::Relaxed).saturating_sub(paged.opened) >= NEVER;
+        let mut hot = [0u64; 9];
         for index in 0..paged.pages() {
             let flags = paged.flags[index].load(Ordering::Relaxed);
             let age = paged.age[index].load(Ordering::Relaxed);
             if flags & ON_CARD != 0 {
+                if tally && age < COLD {
+                    let now = age <= 1 && paged.hits[index].load(Ordering::Relaxed) >= WARM;
+                    hot[if now { HOT_CARD } else { WARM_CARD }] += 1;
+                }
                 let m = Move {
                     id: *id,
                     index,
@@ -967,6 +1062,7 @@ fn tick(ticks: u64) {
             }
             let hits = paged.hits[index].load(Ordering::Relaxed);
             if age > 1 || hits < WARM {
+                hot[WARM_RAM] += u64::from(age < COLD);
                 if flags & RETIRED != 0 && age >= COLD {
                     paged.flags[index].fetch_and(!RETIRED, Ordering::AcqRel);
                 }
@@ -987,19 +1083,23 @@ fn tick(ticks: u64) {
             }
             if !combined {
                 if flags & CROWDED != 0 || paged.views_of(index).next().is_none() {
+                    hot[HOT_STUCK] += 1;
                     continue;
                 }
                 let quiet = paged.quiet[index].load(Ordering::Relaxed);
                 let real = touched_by_processor(paged, index);
                 if flags & RETIRED != 0 && real {
+                    hot[HOT_STRUCK] += 1;
                     strike(paged, index);
                     continue;
                 }
                 if quiet != 0 {
+                    hot[if flags & RETIRED != 0 { HOT_WATCHED } else { HOT_STRUCK }] += 1;
                     paged.quiet[index].store(quiet - 1, Ordering::Relaxed);
                     continue;
                 }
                 if real {
+                    hot[HOT_CPU] += 1;
                     if retires != 0 && flags & STRIKES != STRIKES && moves() {
                         retires -= 1;
                         let views: Vec<usize> = paged.views_of(index).collect();
@@ -1020,15 +1120,27 @@ fn tick(ticks: u64) {
                 // `play-20261202-203523`). One the CPU came back to stays
                 // in memory.
                 if flags & STRIKES != 0 && copies() && card_written(paged, index) {
+                    hot[HOT_WRITTEN] += 1;
                     continue;
                 }
             }
+            hot[HOT_UP] += 1;
             up.push(Move {
                 id: *id,
                 index,
                 weight: hits,
             });
         }
+        if tally {
+            for (cell, n) in paged.hot.iter().zip(hot) {
+                if n != 0 {
+                    cell.fetch_add(n, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    if tally {
+        HOT_TICKS.fetch_add(1, Ordering::Relaxed);
     }
     if !ticks.is_multiple_of(WAVE) {
         return;
@@ -1466,6 +1578,54 @@ pub(super) fn touches_line() -> Option<String> {
         }
     }
     Some(line)
+}
+
+/// With [`reads`]: the card's reads of title memory by address, by what
+/// asked and pool, and each pool's pages by state, summed over the ticks.
+pub(super) fn reads_line() -> Option<String> {
+    use std::fmt::Write;
+    if !reads() || !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut asks = String::new();
+    for (reader, name) in READERS.iter().enumerate() {
+        let mut pools = String::new();
+        for id in 0..READ_POOLS {
+            let n = READS[reader * READ_POOLS + id]
+                .each_ref()
+                .map(|n| n.load(Ordering::Relaxed));
+            if n != [0; 4] {
+                let _ = write!(pools, " {id}:{}/{}/{}/{}", n[0], n[1], n[2], n[3]);
+            }
+        }
+        if !pools.is_empty() {
+            let _ = write!(asks, "; {name}{pools}");
+        }
+    }
+    let mut states = String::new();
+    for (id, paged) in POOLS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .enumerate()
+    {
+        let Some(paged) = paged else {
+            continue;
+        };
+        let n = paged.hot.each_ref().map(|n| n.load(Ordering::Relaxed));
+        if n != [0; 9] {
+            let _ = write!(states, " {id}:");
+            for (i, n) in n.iter().enumerate() {
+                let _ = write!(states, "{}{n}", if i == 0 { "" } else { "/" });
+            }
+        }
+    }
+    Some(format!(
+        "page reads: since the start, asks for the card to read title memory by address, by what asks and pool (asks whose first page is on the card/in RAM/pages asked for on the card/in RAM){asks}; pages by pool and state, summed over {} ticks (read in the last two ticks: on the card/about to go up/the processor has them/watched/standing back after a touch/written by the card/cannot be kept off the processor; read lately but not in the last two ticks: on the card/in RAM):{states}; {} pages wanted up, summed over the waves; {} pages read, summed over the ticks",
+        HOT_TICKS.load(Ordering::Relaxed),
+        COUNTS[WAITING].load(Ordering::Relaxed),
+        COUNTS[HEATED].load(Ordering::Relaxed),
+    ))
 }
 
 fn moves() -> bool {
