@@ -2644,3 +2644,33 @@ once on the drive, which askers hold most of them, and how many are unmapped aga
 been told to read them. Many of "neither" under one source says that source is too wide; "neither" all over
 says that showing at first content is worth building. A share of "asked for" near all says there is nothing to
 take here.
+
+### The run with the counts (`play-20261203-205207`, go 19:54:13 UTC)
+
+24 windows, 30.4 fps; 31.3 ms a frame on the walk and 35.6 on the drive at 9,500 draws, the slowest window
+23.2 fps: as the runs before. From the `lazy pages:` lines at 19:54:09, 19:55:09 and 19:56:11, a second:
+
+| | Walk (60 s) | Drive (62 s) |
+|---|---|---|
+| Mappings | 2,239 | 4,725 |
+| Shown at once; not shown; shown when first read | 1,380; 860; 1 | 3,084; 1,641; 2 |
+| Pages touched by the title | 141 | 425 |
+| Shown at once, first wanted by a root buffer onward | 94 % | 91 % |
+| Shown at once, first wanted by a view record | 6 % | 9 % |
+| Shown pages unmapped: asked for while mapped | 879 (63 %) | 1,502 (49 %) |
+| Shown pages unmapped: only touched by the processor | 0 | 0 |
+| Shown pages unmapped: neither | 508 (37 %) | 1,578 (51 %) |
+| Shown pages unmapped after under 15 ms; under a second; longer | 0; 784; 604 | 0; 1,000; 2,080 |
+
+- Nine in ten pages shown at once lie at an address that a root buffer's stretch onward wanted first
+  (`want_onward`, up to 1 GiB from a root view's address). No other asker but the view records comes first for
+  any page.
+- Half of the shown pages on the drive are unmapped again without any reader having named them while they
+  were mapped: 1,578 a second. That is an upper bound of what need not be shown: a root buffer read past its
+  first 4 MB counts as not asked, and the card's node test asks for nothing.
+- No shown page is one the processor touched and nothing asked for; none is unmapped within a flush's time.
+  So the shown pages are not the title's own writes. [inference: they are streamed data, written through the
+  pool windows and then mapped where the card reads it.]
+- What this allows: the stretch onward is the one source worth narrowing. How far past a root view's address
+  the card reads is not known from this; a narrower stretch that is wrong shows as zeros or stale bytes on
+  screen, not as an error.
