@@ -2349,4 +2349,29 @@ lock on the walk, four on the drive; the figures of the drive's lines, in 10 s:
   them, and its calls wait for the reservation as every other `GEM_VA` call of the traces does. Not measured.]
 - No figure of the frame got better. The slowest window is the lowest of the day; its 10 s line of the lock
   has the most maps of any line (53,700, 1,125 ms waited) and a flush that held the lock 71 ms.
-- Whether it stays is the user's to say; the control is the revert of 3f59695.
+- The user saw more flicker and more texture faults in this run than before.
+
+### The index is out (`docs/tried/radv-shown-index.patch`)
+
+Looked into after the user's report, no run:
+
+- The index finds the ranges the walk finds. The driver's own functions (`shown_link`, `shown_unlink`,
+  `shown_from`, `shown_drop`, copied as they are into a program of their own with `util/rb_tree.c`) were put
+  through 3,000,000 random steps over three buffers: ranges shown, dropped and split, several beginning at one
+  offset, long ones, a buffer that goes; after each step the ranges of a random stretch by the index and by the
+  walk were the same (6.5 million ranges in all), and each buffer's count held.
+- The `GEM_VA` calls for one page pointed at a frame are as many as before: 2.7 to 3.2 in the lines of this run,
+  2.8 to 3.0 in the run before.
+- The game's log has no warning or error that the two runs before do not have.
+- Textures shown late, from the go mark to the end (`written_to_shown`, without the menu's line): 17.2 ms in
+  `play-20261203-175403`, 23.9 in `play-20261203-191915`, 28.2 here, with one, one and three 5 s intervals over
+  50 ms. Inside what earlier days showed (23.5 to 45.9 ms). The other kinds did not move.
+- So nothing read or counted ties the faults to the index. What it changes beside the search is when the calls
+  are made: a copy is taken away a third sooner. [inference: no cause found; the faults may be the late
+  textures of a drive with more draws (10,400 a frame where 9,700 were), or of the staging blocks that stay,
+  which the run before had too and for which the user was not asked what he saw.]
+- It is out all the same: no figure of the frame got better, the 1 ms left of a copy taken away is the kernel's
+  calls, which an index cannot shorten, and the user saw faults. `patches/mesa.patch` is as it was at 84c27eb;
+  Mesa is rebuilt, the two card tests pass.
+- Not settled: whether the staging blocks that stay (84c27eb) have a part in what the user saw. It takes the
+  user's eyes: one run as it is now.
