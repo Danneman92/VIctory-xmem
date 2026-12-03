@@ -98,10 +98,11 @@ If you want FSR 4 upscaling, which the example settings use, run this once:
 
 Or remove the `VICTORY_FSR` line from `run.conf` to play without it.
 
-### 4. Translate the game's shaders
+### 4. Translate the game's shaders and warm it up (should only be needed once)
 
 ```sh
 ./run.sh shaders
+./run.ah warm
 ```
 
 ### 5. Play
