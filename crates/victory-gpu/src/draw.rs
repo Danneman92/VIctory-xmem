@@ -290,6 +290,11 @@ static IN_PLACE_RANGES: std::sync::Mutex<std::collections::BTreeMap<u64, [u64; 3
 
 /// An indirect execution of `kind` with its arguments at `arguments` in place.
 fn in_place_indirect(arguments: u64, kind: u32) {
+    // The range histogram only feeds this module's INFO report. In normal
+    // play several recording threads can hit this lock thousands of times per frame.
+    if !tracing::event_enabled!(tracing::Level::INFO) {
+        return;
+    }
     IN_PLACE_INDIRECT[0].fetch_add(1, Ordering::Relaxed);
     let slot = match kind {
         2 => 1,
