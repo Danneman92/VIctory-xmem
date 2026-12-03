@@ -30,6 +30,12 @@ VICTORY_DUALSENSE=
 # A DualShock 4 on USB or Bluetooth: light bar colours only.
 VICTORY_DUALSHOCK=
 
+# Sony pad rumble strength, 0.5 to 8.
+VICTORY_RUMBLE_GAIN=2
+
+# 0: leave a Sony pad's rumble motors alone.
+VICTORY_DUALSENSE_RUMBLE=
+
 # DualSense haptics gain in dB.
 # choices: 0|4|8|12|14
 VICTORY_HAPTICS_GAIN_DB=8
