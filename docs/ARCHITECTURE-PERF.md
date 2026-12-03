@@ -2452,3 +2452,68 @@ What could be built, by what the run shows:
 | Holders are makings or closes | fewer of them in play: the recording threads' command memory, frames of moves |
 | No call of ours holds | the holder is outside the game's calls (an eviction, a worker of the kernel); the script counts buffers moved for other processes |
 | Whatever it shows | a map need not wait for a flush: the flush could make its kernel calls outside `um->lock`. It frees the title's threads, not the submit, and every place that points addresses (moves, copies taken away, a buffer that goes) must then be ordered against it: a risk of the card reading a stale frame |
+
+### The third traced run: the holder is a `GEM_VA` call that waits for the kernel's pool (`play-20261203-201026`, go 19:11:55 UTC)
+
+`local/perf/wine-trace-20261203-191028.log`, 125 s from the go mark, with the index and the staging blocks that
+stay. (A first start of the script with `kprobe` for the two waits recorded none; with `fentry` they are
+there: 290,000 to 330,000 takings of a reservation and 10,000 to 55,000 askings of the pool in 5 s.)
+
+| In 5 s | Walk | Drive |
+|---|---|---|
+| `GEM_VA` calls | 5,200 to 13,400 | 8,800 to 27,900 (1,800 to 5,600 a second) |
+| Askings of the pool for one call | 1.97 | 1.97 |
+| Buffers made; closed | 300 to 3,000; 280 to 2,940 | 350 to 2,700; 210 to 2,600 |
+| The longest `GEM_VA`; the longest wait for the pool | 0.5 to 15.2 ms; 0.5 to 15.2 ms | 4.7 to 32.1 ms; 4.7 to 29.4 ms |
+
+In 8 of the drive's 12 lines the longest `GEM_VA` call is the longest wait for the pool to the tenth of a
+millisecond; in the other 4 it is 1 to 8.5 ms longer.
+
+Calls of 5 ms and more, by what they did most of their time (170 from the go mark):
+
+| | Walk | Drive |
+|---|---|---|
+| A `GEM_VA` waits for the pool, the reservation held | 7, 66 ms | 45, 543 ms, 29.4 at the longest |
+| A `GEM_VA` waits for the reservation | 8, 58 ms | 40, 561 ms |
+| A making waits for the reservation | 7, 75 ms | 40, 539 ms |
+| A making's own work (a 64 MB staging block in 13 of 15) | 0 | 15, 341 ms, 32.6 at the longest |
+| A close, a submit wait for the reservation | 0 | 5 and 2, 105 ms |
+
+Stalls (two or more such calls that end within 3 ms, or one of 10 ms and more): 6 on the walk, 50 on the drive.
+In 41 of the 56 a `GEM_VA` call waits for the pool; in 13 a staging block is made; 2 show waiters only.
+
+- The inference of the section before holds: the holder is a `GEM_VA` call that sleeps in `amdgpu_sa_bo_new`
+  with the reservation of the title's address space held, and every other `GEM_VA`, making, close, submit and
+  CPU fault on a driver page waits behind it. 104 calls waited 1 ms and more for the pool (5.3 ms at the
+  median, 701 ms in sum), 94 of them on the drive: 62 on `victory-submit`, 23 on vkd3d's queue thread.
+- 84 of the 104 lie in a flush of 5 ms and more, and it goes with how many calls the flush makes:
+
+| `GEM_VA` calls of a flush (of the 133 of 5 ms and more) | Flushes | With a wait for the pool | The flush, median and longest |
+|---|---|---|---|
+| None (it waited for `um->lock`) | 33 | 0 | 9.9, 36.0 ms |
+| 1 to 149 | 12 | 3 | 6 to 7, 31.8 ms |
+| 150 to 299 | 40 | 7 | 5.7, 26.9 ms |
+| 300 to 599 | 39 | 23 | 19.4, 37.0 ms |
+| 600 and more | 9 | 8 | 30.0, 54.6 ms |
+
+- A call asks the pool twice (the old mapping cleared, the new one written, a job each). [inference, the
+  kernel's source not read here: the pool is 1 MB and a job's command memory 1 KB and more, given back when the
+  job has run, which waits for the card's work in flight; so some 300 calls at once fill it, and the caller
+  waits for the card, a frame at most.]
+- The staging blocks: 1,920 MB from the go mark to +70 s, then 2,816 MB: 13 blocks made in 2.4 s as the drive
+  passed the peak of loading, 20 to 33 ms each with the reservation held. The 120 s keep the blocks; they do
+  not help the first time more are needed than ever before.
+- No buffer was moved for another process.
+
+What follows for building (nothing built yet):
+
+- Delaying the flush's calls into the submit does not help: the kernel makes the same jobs there, from the
+  same pool. [inference from the kernel's source as remembered.]
+- The flush's calls spread over the frame: a thread of the driver writes the ranges as they are noted, some
+  tens at a time, and the flush at a submit writes what is left. No flush then makes 300 calls at once. Whether
+  the pool then stays below full is not known before a run: the same calls are made in a second.
+- Fewer calls: each 64 KB page is a buffer of its own and a call of its own; fewer pages shown at once would
+  need to know which the card reads.
+- The kernel's pool made larger is one line of the kernel (`AMDGPU_IB_POOL_SIZE`), for someone who builds
+  theirs.
+- The staging blocks made in smaller pieces, or not under the shared reservation, for the burst at a new peak.

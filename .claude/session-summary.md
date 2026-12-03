@@ -31,9 +31,12 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   and the "residency's thread preempted for 200 to 640 ms" are withdrawn. The calls are cheap in sum (1.5 ms a
   frame); the cost is 37 stalls a minute of 10 to 30 ms on the drive with no holder shown. They come from the
   title mapping 2,300 to 5,000 pages a second, two thirds shown to the card at once, a `GEM_VA` call a page.
-  Next: one traced run with the changed script (`local/perf/wine-trace.bt`: waits for a reservation and for
-  the kernel's pool of command memory, by entry and return) to name the holder; what to build follows from it
-  (the record has the table). Issue 18 has no comment yet.
+  Then the third traced run (`play-20261203-201026`, script with waits by entry and return): the holder is
+  named. In 41 of 56 stalls a `GEM_VA` call sleeps in the kernel's pool of command memory for page table
+  updates (`amdgpu_sa_bo_new`) with the reservation held; it happens in flushes that make 300 calls and more
+  (31 of 48 such flushes; 10 of 52 below). 13 stalls are staging blocks made as the drive passed the peak of
+  loading. Next, the user's to choose: spread the flush's calls over the frame (a thread of the driver), the
+  staging blocks in smaller pieces; the record has the list. Issue 18 has no comment yet.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the
