@@ -362,6 +362,7 @@ VICTORY_FRAME_INTERVAL_MS=10
 | Setting | Effect |
 |---------|--------|
 | `CONSOLE=series-s` | Series S profile. Its output is 1920x1080 unless set, and no larger; it uses the title's own upscaler unless `VICTORY_UPSCALER` is set |
+| `VICTORY_TILE_HEAP_MB=3977` | Series X with a smaller streaming heap (the title's own is 6236 MiB, Series S's 3977): that much less RAM, for PCs with 16 GB. Off by default: Series X may count on the larger heap (more reloading, late or blurry textures) |
 | `VICTORY_OUTPUT=2560x1440` | Render size |
 | `VICTORY_FULLSCREEN=1` | Borderless full screen |
 | `VICTORY_FULLSCREEN_RES=2560x1440` | Its size, if not the screen's |
