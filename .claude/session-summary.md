@@ -9,6 +9,14 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
+- 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
+  title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
+  wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the
+  one suspect; in the trace of 2026-12-02, 126 of 128 slow mapping calls made no slow system call of their own:
+  they wait for the driver's lock (`um->lock`), which is held across `GEM_VA` calls by unmaps, flushes, a
+  move's swap [inference for who]. Built: the driver's lock by who takes it, a line every 10 s
+  (`patches/mesa.patch`, winsys only, pipeline key unchanged, Mesa rebuilt). Open: one normal run for that
+  line, then the change it names.
 - 2026-12-03, evening: issues 14 and 3 are closed, their branches merged into `main` (8af3ff0) and deleted.
   Issue 6 of the fork (the guards' lock on the drive) is on the branch `guards-lock` (not pushed, not on
   `main`), section 14 of the record. The issue's suspect is out (the kernel's read and write take the lock 0.2

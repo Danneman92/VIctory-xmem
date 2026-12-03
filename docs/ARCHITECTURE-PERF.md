@@ -2091,3 +2091,54 @@ No copy waited a second. The warnings of the log are those of the run before, in
 - What it leaves: the driver's mapping call for a page (up to 35 to 39 ms in both runs) and the lock of the
   memory's state, which the residency holds across its calls of the driver and which every mapping, unmapping
   and placing takes. Both are counted now, a second, in the line this issue added.
+
+## 15. A first touch of title memory takes up to a frame (issue 18 of the fork, branch `first-touch-mapping`)
+
+The question: on the drive 15 pages of lazy title memory are made a frame, and single makings take 24 to 46 ms:
+the driver's mapping call up to 39 ms, the wait for the lock of the memory's state (`Um::state`) up to 46 ms. The
+drive's slowest windows are the seconds in which this is worst (section 14). What do the two wait for?
+
+### Read in source, and in a trace already there (no run)
+
+- `Um::state` is held across calls of the driver by `um::map` (the mapping call, `Um::show_as`), by the
+  unmapping (`Um::hide`) and by the residency's batches. `lazy::make` takes it only to read the pool's entry. So
+  a wait for it is a wait behind a call of the driver that someone else is in: the second suspect follows from
+  the first.
+- The driver's mapping call for a page of a paged pool with CPU access (`radv_amdgpu_winsys_bo_alias_map`)
+  takes the driver's lock (`um->lock`), waits for the page's copy only if the page moved whole (a page that has
+  a copy on the card beside its own frame sets no such wait), takes the copy on the card away if there is one
+  (GPU addresses pointed back, `GEM_VA` calls), and maps the frame (`mmap`).
+- `um->lock` is held across `GEM_VA` calls by: a move's swap (the pointing of GPU addresses, 3 to 4 ms a copy
+  on the drive by the driver's own line, 4 to 9 ms at the longest call, 63 once), every unmapping of title
+  memory (`radv_amdgpu_winsys_bo_alias_unmap`, about 150 a frame on the drive), the flush of pending ranges, and
+  the taking away of copies.
+- The trace of 2026-12-02 (`local/perf/wine-trace-20261202-011018.log`, before the copies; events of 5 ms and
+  more): 128 mapping calls with an address took 5 ms and more, 19 ms at the median, 95 of them on the title's
+  main thread. In 126 of the 128 the calling thread made no slow system call of its own meanwhile, neither
+  `mmap` nor an `ioctl` of the driver: it waited in user space, which here is a lock. What other threads did
+  for most of such a call's time: a recording thread in `amdgpu_gem_create_ioctl` (60 of 122), the swap chain's
+  and the fence thread's waits (59, 42), a DirectStorage thread in a fault on a driver page waiting for the
+  shared reservation (30), the submitting thread in `amdgpu_gem_va_ioctl` (17), others in it (27). [inference:
+  the mapping call waits for `um->lock` while its holder stands in a `GEM_VA` call, which waits for the
+  reservation all unified memory shares while a buffer is created or a submit runs. The trace has no holder of
+  a user lock, and it is of the build before the copies.]
+
+### Built: the driver's lock by who takes it (`patches/mesa.patch`, winsys only)
+
+- Every taking of `um->lock` names its place (a map, an unmap, a flush, copies taken away, a move's frames, a
+  move's swap, a settle, a mirror, others), and the driver's line of every 10 s is followed by one that gives
+  for each: takings, ms waited, ms held, the longest wait and hold. Of the maps' holds: the taking away of
+  copies and `mmap`, total and longest.
+- The pipeline cache key is as it was (`./setup.sh mesa` built without a word; no shaders or pipelines are made
+  again).
+
+Checked offline: Mesa builds; both card tests pass on the new driver and the line prints.
+
+What the run should show (one normal run; the figures were never taken), in the lines of the drive:
+
+| Figure | Expected | What it decides |
+|---|---|---|
+| A map's longest wait for the lock | 20 ms and more in the 10 s lines of the drive [inference from the trace] | that the mapping call's time is this lock |
+| A map's own hold; `mmap` and the copies taken away at the longest | a few ms at most | if these are long instead, the call's time is its own work (the kernel's `mmap`, or `GEM_VA`) and the trace is next |
+| The place with the longest hold | an unmap or a flush at 20 ms and more [inference]; a move's swap 4 to 9 ms | which holder to take the `GEM_VA` calls out from under the lock of, or to make rarer |
+| Unmaps a frame and their hold | about 150 a frame, well under 0.1 ms each on average | whether the long hold is one call in thousands |
