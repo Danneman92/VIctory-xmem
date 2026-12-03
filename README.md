@@ -111,6 +111,9 @@ The first start does not open the game right away. It first prepares every
 graphics pipeline from your dump: about 100,000 of them, which took ten
 minutes and 8 GB of disk on the test machine. If you stop it, the next
 `./run.sh play` continues where it left off. Later starts skip this step.
+Where fewer than 20,000 pipelines are known at a start, the game opens once
+to learn them: it presses Enter by itself, says so in a box at the bottom
+left, closes, prepares them and opens again. Leave it alone until then.
 
 Saves, caches and logs all stay in the `local/` folder inside this one.
 
