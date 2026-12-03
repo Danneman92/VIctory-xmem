@@ -1324,9 +1324,9 @@ const SITES: [&str; 18] = [
 static HELD: [[std::sync::atomic::AtomicU64; 5]; SITES.len()] =
     [const { [const { std::sync::atomic::AtomicU64::new(0) }; 5] }; SITES.len()];
 
-/// Of a fault's hold of the lock since the last line: nanoseconds waiting
-/// for its blocks' claims and the longest, nanoseconds making the page
-/// (`lazy::materialize`) and the longest.
+/// Of the faults since the last line: nanoseconds waiting for their blocks'
+/// claims under the lock and the longest, nanoseconds making the page
+/// (`lazy::materialize`, before the lock is taken) and the longest.
 static FAULT_PARTS: [std::sync::atomic::AtomicU64; 4] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
@@ -1410,7 +1410,7 @@ pub(crate) fn guard_lock_line(frames: f64) {
     let m = crate::um::lazy::make_times().map(|n| n as f64);
     tracing::info!(
         "the guards' lock per frame, by who takes it: takings, ms waiting for it, ms holding it (the longest wait and the longest hold, ms){by}; \
-         of the faults' holds: {:.2} ms waiting for their blocks' claims (longest {:.1}), {:.2} ms making the page (longest {:.1}); \
+         the faults: {:.2} ms waiting for their blocks' claims under the lock (longest {:.1}), {:.2} ms making the page before it (longest {:.1}); \
          pages made by anyone {:.1}: {:.2} ms waiting for the memory's lock (longest {:.1}), {:.2} ms in the driver's mapping (longest {:.1})",
         f[0] / 1e6 / frames,
         f[1] / 1e6,
@@ -1692,23 +1692,31 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
 
 fn open_touched(at: usize, make: bool) -> (usize, std::time::Duration, bool) {
     let block = at / BLOCK;
+    // The page is made before the lock is taken, with no claim held: the
+    // driver's mapping call takes up to 39 ms on a drive, and every taker of
+    // the lock waited behind it (run `play-20261203-172854`). What matters
+    // is that the look at the block's guard below comes after the making,
+    // under the block's claim: who guards a page that is still to be made
+    // notes it guarded without changing its protection, under that claim or
+    // with the lock alone, so either the page was made before their look
+    // and they protect it, or their note is there for the look below, which
+    // opens it. Between the making and that look the page can be written
+    // while it is noted guarded and clean, as it could before for the length
+    // of a few instructions; the opening then makes it written.
+    let making = crate::clock::Instant::now();
+    let made = make && crate::um::lazy::materialize(at);
+    if make {
+        fault_part(1, making);
+    }
     let began = crate::clock::Instant::now();
     let g = guards_shared(Site::Fault);
     let waited = began.elapsed();
     port6_count(P6_FAULT_WAIT_NS, waited.as_nanos() as u64);
     let mut views: Vec<usize> = vec![block];
-    let mut made = false;
     loop {
         let claiming = crate::clock::Instant::now();
         let _claims = Claims::wait_for(&views);
         fault_part(0, claiming);
-        let making = crate::clock::Instant::now();
-        if make && !made {
-            made = crate::um::lazy::materialize(at);
-        }
-        if make {
-            fault_part(1, making);
-        }
         if !g.protected.contains(block) {
             return (0, waited, made);
         }

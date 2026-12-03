@@ -1976,3 +1976,75 @@ What the run should show (one normal run; the figures were never taken, so none 
 | The kernel's read and write | near none a frame | the issue's suspect, by its own count |
 | Unmappings and remappings | tens a frame, each held under 0.1 ms, their longest wait as long as a fault's hold [inference] | who the faults' holds make wait, and through them the refreshes |
 | The longest wait of a refresh's guards | as long as the longest hold above | that the dips are these waits |
+
+### The run with the lock's line (`play-20261203-172854`, go 16:31:07 UTC)
+
+25 windows, 30.9 fps, 32.9 ms a frame at 9,061 draws; preparing 4.5 ms a frame on the walk and 5.9 on the drive
+(7.9 in its worst window). The lock's line comes once a second: 60 lines of the walk (to 16:32:07), 63 of the
+drive. A frame: takings, ms waited, ms held; then the longest wait and the longest hold of any second, in ms.
+
+| Who takes the lock | Walk | Drive |
+|---|---|---|
+| A fault (shared) | 7.1, 0.05, 0.66; 16.5, 33.3 | 23.7, 0.45, 3.44; 28.5, 39.1 |
+| A refresh's guards (shared) | 5.2, 0.00, 0.12; 0.0, 6.5 | 19.1, 0.00, 0.30; 0.7, 8.7 |
+| A refresh's look (shared) | 9.3, 0.02, 0.00; 24.3, 0.0 | 31.7, 0.17, 0.00; 29.5, 0.1 |
+| Memory unmapped or mapped again (alone) | 44.2, 0.07, 0.01; 24.6, 1.5 | 139.4, 0.49, 0.02; 31.5, 0.9 |
+| Our write through the kernel (alone) | 6.3, 0.11, 0.02; 9.9, 5.5 | 24.2, 2.21, 0.08; 30.8, 4.7 |
+| A remapping done (alone) | 3.8, 0.00, 0.00; 3.0, 0.0 | 13.6, 0.08, 0.00; 8.2, 0.0 |
+| The kernel's write (alone) | 0.0 | 0.2, 0.00, 0.00; 3.2, 0.0 |
+
+Of the faults, a frame and the longest: their blocks' claims 0.06 ms (5.7) on the walk and 0.21 ms (11.8) on the
+drive; making the page 0.55 ms (33.3) and 3.06 ms (39.1). Of pages made, 3.3 a frame on the walk and 14.3 on the
+drive: the wait for the memory's lock 0.02 ms (3.0) and 0.43 ms (11.4), the driver's mapping call 0.08 ms (9.5)
+and 1.26 ms (39.1).
+
+Against what was expected:
+
+| Figure, on the drive | Expected | The run |
+|---|---|---|
+| The longest hold by place | a fault's at 15 ms and more in most lines; the takers alone under 2 ms | a fault's: 39.1 ms at the longest, over 10 ms in 17 of 63 seconds (12 of 60 on the walk), 5.7 at the median. No other place holds it 9 ms; the takers alone 5.5 at the most. Held in the main, "most lines" too strong |
+| Of a fault's hold | the making of the page nearly all | 3.06 of 3.44 ms a frame: held |
+| Of a page's making | the wait for the memory's lock the larger part | wrong: the driver's mapping call is the larger (1.26 ms a frame against 0.43) and all of the longest (39.1 ms against 11.4). 1.4 ms a frame of the making is in neither |
+| The kernel's read and write | near none | 0.2 takings a frame, nothing held: held |
+| Unmappings and remappings | tens a frame, held under 0.1 ms, waiting as long as a fault's hold | 139 a frame, 0.02 ms held, 31.5 ms at the longest wait: held |
+| The longest wait of a refresh's guards | as long as the longest hold | the guards themselves 0.7 ms; the look before them 29.5 ms: held for the look |
+
+- The holder is the fault on lazy title memory: it makes the page under the lock, and making a page is the
+  driver's mapping call, up to 39 ms.
+- Who waits for it, a frame on the drive: our writes through the kernel 2.2 ms (the end of every DirectStorage
+  request), unmappings and remappings 0.5 ms, other faults 0.45 ms, the refreshes' looks 0.17 ms; 3.3 ms in
+  all, and each of them 28 to 31 ms at the longest.
+- The submitting thread's share is small on average (the looks, 0.17 ms a frame): the lock does not explain the
+  drive's higher preparing by its mean. A wait of 30 ms now and then is one long frame.
+- Not in this: why the driver's mapping call takes up to 39 ms. The title thread that makes the page waits that
+  long whatever lock is held (`longest_first_touch_ms` 24 to 39 in 6 of 11 lines of the drive) [inference: the
+  wait for the reservation that all unified memory shares, 121 waits in two minutes at the last trace, section
+  9].
+
+### Built: a fault makes its page before it takes the lock
+
+- `watch::open_touched`: `lazy::materialize` runs first, with neither the lock nor a claim; then the lock is
+  taken shared, the block's claim, and the look at the block's guard and its opening as before.
+- Why that holds, read in source: who guards a page still to be made notes it guarded without changing its
+  protection, and does so under the block's claim (`protect_claimed`) or with the lock alone. The fault's look
+  at the note comes after its making and under the claim, so either the page was made before the other's look
+  at "still to be made", and is protected properly, or the note is there for the fault's look, which opens it.
+  Between the making and the look the page can be written while it is noted guarded and clean, as it could
+  before for a few instructions; the opening then counts the block written, and the next asking reads it.
+- Not changed: the kernel's read and write still make their pages with the lock held alone (0.2 a frame).
+
+Checked offline: builds; `victory-gpu` 334 passed and the 6 known failures, twice; the card test passes. No
+test drives a fault beside a refresh on a lazy page; the tests of writes lost between askers pass as before.
+
+What the run should show, beside `play-20261203-172854`, on the drive:
+
+| Figure | That run | Expected |
+|---|---|---|
+| A fault's hold of the lock, a frame; the longest | 3.44 ms; 39.1 ms | under 0.5 ms; under 12 ms (what its claims and the opening take) |
+| Waits for the lock, all places, a frame | 3.3 ms | under 0.5 ms |
+| The longest wait: our writes / unmappings / a refresh's look | 30.8 / 31.5 / 29.5 ms | each under 12 ms |
+| Making the page, a frame; the driver's mapping call at the longest | 3.06 ms; 39.1 ms | the same: nothing of it is changed |
+| The longest slot of the texture pass, lines of the drive | 27 to 47 ms in 11 of 13 | lower if the slots waited for this lock [inference]; not known |
+| Preparing, walk / drive | 4.5 / 5.9 ms | the walk the same, the drive a little lower at most |
+| Frame time | 32.9 ms at 9,061 draws | the same at the same draws |
+| Seen | | nothing stale: no texture or buffer left a frame behind |
