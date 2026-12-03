@@ -2775,3 +2775,6 @@ From the game's log, a second on the drive, beside the runs with 1 GiB and 64 MB
 - Nearly half of the shown pages are still unmapped without a reader having named them (1,370 a second).
   The stretch is not the way to them: they are at addresses that stay wanted. What is left for them is the
   research's second step, a page shown when it is asked for or first gets content and not when it is mapped.
+- The user, of this run: sound cut out a few times, and more flicker and texture faults than with 64 MB. So
+  the card reads between 16 and 64 MB past a root view's address what no one else names [inference from what
+  the user saw]. The default is 64 MB again.
