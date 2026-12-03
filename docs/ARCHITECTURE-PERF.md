@@ -2737,3 +2737,41 @@ the two card tests). Its run is traced, so its frame figures do not compare. Exp
 | Copies taken away: ms the lock is held in 10 s | 16 to 66 | the same or lower |
 
 The user's eyes again for what is missing.
+
+### The traced run with the 16 MB stretch (`play-20261203-211406`, go 20:15:58 UTC)
+
+`local/perf/wine-trace-20261203-201408.log`, 130 s from the go mark, beside the third trace
+(`play-20261203-201026`: the stretch at 1 GiB, staging blocks of 64 MB). The drive:
+
+| Figure, drive | The third trace | This trace | Expected |
+|---|---|---|---|
+| `GEM_VA` calls a second: least, most, mean | 1,761; 5,580; 4,015 | 2,377; 5,831; 3,649 | lower by a third and more: by a tenth |
+| Stalls, and of them a `GEM_VA` that waits for the pool | 50; 35 | 49; 45 | fewer: not so |
+| Stalls where a making does its own work | 13 (staging blocks of 64 MB) | 3 | |
+| The longest call of each stall, in sum | 854 ms | 577 ms | |
+| Calls that waited 1 ms and more for the pool; ms | 94; 631 | 96; 654 | fewer: not so |
+| Flushes of 5 ms and more; of 20 ms and more; of 300 `GEM_VA` calls and more | 113; 40; 40 | 96; 35; 46 | fewer: not so |
+| Makings of 1 ms and more; the longest | 92; 32.6 ms | 110; 20.1 ms | |
+
+From the game's log, a second on the drive, beside the runs with 1 GiB and 64 MB:
+
+| | 1 GiB (`205207`) | 64 MB (`210227`) | 16 MB (this run) |
+|---|---|---|---|
+| Mappings | 4,725 | 4,201 | 4,955 |
+| Shown at once; share of the mappings | 3,084; 65 % | 2,570; 61 % | 2,781; 56 % |
+| First wanted by a root buffer onward; by a view record | 91 %; 9 % | 83 %; 17 % | 66 %; 34 % |
+| Shown when first read | 2 | 35 | 113 |
+| Shown pages unmapped that nothing asked for | 1,578 (51 %) | 1,280 (48 %) | 1,370 (46 %) |
+| Copies taken away: ms the lock is held in 10 s | 366 to 1,069 | 16 to 66 | 19 to 58 |
+
+- The expectation was wrong: with 16 MB the pages shown at once are a tenth fewer of the mappings than with
+  1 GiB, and the `GEM_VA` calls a tenth fewer. As the stretch shrinks the view records come first for the
+  pages it leaves, and more are shown when first read: the addresses are wanted by more than the stretch.
+- The stalls at the kernel's pool are as many as with 1 GiB (45 and 35 on the drive, 96 and 94 calls that
+  waited), and as many flushes make 300 calls and more.
+- 16 MB brings nothing over 64 MB that a figure shows: the copies taken away were cheap with 64 already.
+- The staging blocks of 16 MB do what they were built for: no making of a staging block took 1 ms and more
+  on the drive where 15 of 64 MB did, and 3 stalls are a making's own work where 13 were.
+- Nearly half of the shown pages are still unmapped without a reader having named them (1,370 a second).
+  The stretch is not the way to them: they are at addresses that stay wanted. What is left for them is the
+  research's second step, a page shown when it is asked for or first gets content and not when it is mapped.

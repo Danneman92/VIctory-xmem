@@ -50,8 +50,11 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   views, their stretches overlap), but a copy taken away holds the driver's lock a twentieth as long (16 to
   66 ms in 10 s where 366 to 1,107) and maps wait half as long; the drive 34.9 ms a frame at 9,500 draws, the
   day's lowest. A flush's longest hold is as it was. The user saw barely any flicker and everything there but
-  the text of some signs (may be older; noted only). Built, traced run pending: the stretch at 16 MB (64 is the
-  setting known to look right). Issue 18 has no comment yet.
+  the text of some signs (may be older; noted only). The stretch at 16 MB, traced (`play-20261203-211406`):
+  nothing over 64 MB; `GEM_VA` calls a tenth fewer than with 1 GiB, the stalls at the kernel's pool as many (45
+  on the drive). The staging blocks of 16 MB work: 3 stalls by a making where 13 were. Left: nearly half of
+  the shown pages (1,370 a second) are unmapped unasked; the way to them is a page shown when asked for or at
+  its first content, not when mapped (`docs/RESEARCH-SHOWN-AT-ONCE.md`, candidate 2). Issue 18 has no comment.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the
