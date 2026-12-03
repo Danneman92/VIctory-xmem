@@ -9,19 +9,24 @@
 //! the title checks it one block later and treats a late command as an
 //! overrun. Commands complete when submitted here.
 //!
-//! The transforms themselves are not computed: the hardware takes impulse
-//! responses already in its own partitioned frequency-domain layout, which
-//! is not known. Short convolutions, like the phone speaker that carries
-//! callers' voices, pass their input through louder; every other output is
-//! silence, so reverb returns are dry.
-// shortcut: no convolution or block transform; short convolutions pass
-// through, the rest are zeros. Needs the coprocessor's impulse response and
-// spectrum layouts to do better.
+//! Mono convolutions are computed (`convolve`): the response comes in the
+//! coprocessor's partitioned frequency-domain layout, which is turned back
+//! into samples at activation, and every command convolves its block with
+//! it. That is the radio and phone speaker over voices, the short responses
+//! of rooms and cars, and the reverbs.
+// shortcut: stereo convolutions and the other block transforms are not
+// computed, nor a response in a layout `convolve` does not know: short
+// convolutions pass their input through louder, the rest give silence. The
+// command's gains are not applied (the title sends 1.0 and 1.0).
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+mod convolve;
 
 use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
@@ -43,6 +48,7 @@ pub(crate) struct Dsp {
 }
 
 /// What activation describes.
+#[derive(Clone, Copy)]
 #[repr(C, packed)]
 pub(crate) struct StreamDesc {
     kind: u32,
@@ -67,6 +73,12 @@ pub(crate) struct Stream {
     frames: u32,
     channels: u32,
     passes: bool,
+    /// The convolution, for a mono response in the coprocessor's layout.
+    convolver: Option<Box<convolve::Convolver>>,
+    /// The impulse response as activation found it, kept to see whether the
+    /// title fills it later: the description and the hash. Only with a dump.
+    ir: Option<(StreamDesc, u64)>,
+    commands: u32,
     status: Box<Status>,
 }
 
@@ -161,6 +173,8 @@ pub(crate) extern "system" fn XDspActivate(
         desc.ir_floats,
     );
     let passes = kind == CONVOLUTION && ir_floats <= PASS_IR_FLOATS;
+    let ir = dump_ir(desc, passes, "activate");
+    let convolver = convolver(desc);
     tracing::debug!(
         kind,
         options,
@@ -184,6 +198,9 @@ pub(crate) extern "system" fn XDspActivate(
         frames,
         channels,
         passes,
+        convolver,
+        ir,
+        commands: 0,
         status: Box::new(Status {
             submitted: 0,
             completed: 0,
@@ -211,7 +228,41 @@ pub(crate) extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     S_OK
 }
 
-/// Completes the command at once: a short convolution passes its input
+/// The convolution of a mono stream whose response is in the coprocessor's
+/// layout.
+fn convolver(desc: &StreamDesc) -> Option<Box<convolve::Convolver>> {
+    let (kind, frames, channels, floats, ir) = (
+        desc.kind,
+        desc.frames,
+        desc.channels,
+        desc.ir_floats,
+        desc.ir,
+    );
+    if kind != CONVOLUTION || channels != 1 || ir.is_null() || floats == 0 {
+        return None;
+    }
+    let block = frames as usize;
+    let fft = convolve::Fft::new(2 * block);
+    let Some(response) = convolve::response(ir_floats(ir, floats), block, &fft) else {
+        tracing::warn!(
+            frames,
+            floats,
+            "audio DSP response in a layout not known: not convolved"
+        );
+        return None;
+    };
+    let convolver = convolve::Convolver::new(&response, block, fft);
+    tracing::debug!(
+        frames,
+        floats,
+        partitions = convolver.partitions(),
+        "audio DSP convolution"
+    );
+    Some(Box::new(convolver))
+}
+
+/// Completes the command at once: a convolution with a response it knows is
+/// computed; otherwise a short convolution passes its input
 /// through louder, any other output block is silence.
 pub(crate) extern "system" fn XDspSubmitCommand(
     stream: *mut Stream,
@@ -223,9 +274,24 @@ pub(crate) extern "system" fn XDspSubmitCommand(
     }
     // SAFETY: a stream from `XDspActivate`, the title's command.
     let (stream, command) = unsafe { (&mut *stream, &*command) };
+    if stream.commands == 0 {
+        dump_first_command(stream, command);
+    }
+    stream.commands = stream.commands.saturating_add(1);
     if !command.output.is_null() {
         let samples = (stream.frames * stream.channels) as usize;
-        if stream.passes && !command.input.is_null() {
+        if let Some(convolver) = stream.convolver.as_mut() {
+            // Copied first: the title may name one buffer for both.
+            let input = if command.input.is_null() {
+                vec![0f32; samples]
+            } else {
+                // SAFETY: the title's input buffer holds one block.
+                unsafe { std::slice::from_raw_parts(command.input, samples) }.to_vec()
+            };
+            // SAFETY: the title's output buffer holds one block.
+            let output = unsafe { std::slice::from_raw_parts_mut(command.output, samples) };
+            convolver.process(&input, output);
+        } else if stream.passes && !command.input.is_null() {
             unsafe {
                 std::ptr::copy(command.input, command.output, samples);
                 for sample in std::slice::from_raw_parts_mut(command.output, samples) {
@@ -250,6 +316,129 @@ pub(crate) extern "system" fn XDspSubmitCommand(
         unsafe { ticket.write(next) };
     }
     S_OK
+}
+
+/// `VICTORY_DSP_DUMP=<dir>` (`run.sh` takes `1` for `local/dsp`): saves each
+/// distinct impulse response a stream is activated with, as the raw floats
+/// the title hands in, to work out the coprocessor's layout outside the
+/// title. The name holds the stream's shape:
+/// `<kind>-o<options>-f<frames>-c<channels>-n<floats>-<hash>.<when>.f32`.
+fn dump_dir() -> Option<&'static PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = PathBuf::from(std::env::var_os("VICTORY_DSP_DUMP")?);
+        std::fs::create_dir_all(&dir).ok()?;
+        tracing::info!(dir = %dir.display(), "audio DSP impulse responses dumped");
+        Some(dir)
+    })
+    .as_ref()
+}
+
+/// At most this many files, so a title that builds responses on the fly
+/// does not fill the disk.
+const DUMP_LIMIT: usize = 512;
+
+fn ir_floats<'a>(ir: *const f32, floats: u32) -> &'a [f32] {
+    // SAFETY: the title's impulse response of `floats` floats, readable
+    // while its stream is active.
+    unsafe { std::slice::from_raw_parts(ir, floats as usize) }
+}
+
+fn hash(floats: &[f32]) -> u64 {
+    // FNV-1a over the bits.
+    floats.iter().fold(0xcbf2_9ce4_8422_2325, |h, f| {
+        f.to_bits()
+            .to_le_bytes()
+            .iter()
+            .fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    })
+}
+
+/// The contents saved so far, by hash and kind.
+static SEEN: Mutex<Option<HashSet<(u64, u32)>>> = Mutex::new(None);
+
+/// Saves the floats under the stream's shape in `dir`, once per distinct
+/// content.
+fn save(dir: &std::path::Path, desc: &StreamDesc, floats: &[f32], hash: u64, when: &str) -> bool {
+    let (kind, options, frames, channels) = (desc.kind, desc.options, desc.frames, desc.channels);
+    {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = seen.get_or_insert_with(HashSet::new);
+        if seen.len() >= DUMP_LIMIT || !seen.insert((hash, kind)) {
+            return false;
+        }
+    }
+    let name = format!(
+        "{kind}-o{options}-f{frames}-c{channels}-n{}-{hash:016x}.{when}.f32",
+        floats.len()
+    );
+    let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let _ = std::fs::write(dir.join(name), bytes);
+    true
+}
+
+/// With a dump: saves the impulse response at activation and keeps where it
+/// is, to look again at the first command.
+fn dump_ir(desc: &StreamDesc, passes: bool, when: &str) -> Option<(StreamDesc, u64)> {
+    let dir = dump_dir()?;
+    let (kind, options, frames, channels, floats, ir) = (
+        desc.kind,
+        desc.options,
+        desc.frames,
+        desc.channels,
+        desc.ir_floats,
+        desc.ir,
+    );
+    if ir.is_null() || floats == 0 {
+        tracing::info!(
+            kind,
+            options,
+            frames,
+            channels,
+            floats,
+            "audio DSP stream with no impulse response"
+        );
+        return None;
+    }
+    let data = ir_floats(ir, floats);
+    let h = hash(data);
+    if save(dir, desc, data, h, when) {
+        let peak = data.iter().fold(0f32, |m, f| m.max(f.abs()));
+        tracing::info!(
+            kind,
+            options,
+            frames,
+            channels,
+            floats,
+            passes,
+            peak,
+            hash = format_args!("{h:016x}"),
+            "audio DSP impulse response saved"
+        );
+    }
+    Some((*desc, h))
+}
+
+/// The first command of a dumped stream: its gains, and the impulse
+/// response again if it changed since activation.
+fn dump_first_command(stream: &Stream, command: &Command) {
+    let Some((desc, before)) = stream.ir else {
+        return;
+    };
+    let data = ir_floats(desc.ir, desc.ir_floats);
+    let now = hash(data);
+    let gains = command.gains;
+    tracing::info!(
+        gains = ?gains,
+        changed = now != before,
+        hash = format_args!("{before:016x}"),
+        "audio DSP stream's first command"
+    );
+    if now != before
+        && let Some(dir) = dump_dir()
+    {
+        save(dir, &desc, data, now, "first");
+    }
 }
 
 pub(crate) fn module() -> HleModule {
@@ -336,5 +525,95 @@ mod tests {
         );
         assert_eq!(XDspDeactivate(stream), S_OK);
         assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
+
+    #[test]
+    fn a_mono_convolution_gives_its_response_for_an_impulse() {
+        let mut base = vec![0u8; 0x10_0000];
+        let mut dsp = std::ptr::null_mut();
+        assert_eq!(
+            XDspConnectWithMaximumStreamLimit(
+                base.as_mut_ptr().cast(),
+                0x10_0000,
+                30,
+                0x80,
+                1,
+                &mut dsp
+            ),
+            S_OK
+        );
+        let block = 0x400;
+        // A band-limited response a little over one block long.
+        let h: Vec<f32> = (0..1500)
+            .map(|i| (i as f32 * 0.3).sin() * (-(i as f32) / 300.0).exp())
+            .collect();
+        let ir = convolve::stored(&h, block);
+        let desc = StreamDesc {
+            kind: CONVOLUTION,
+            options: 0,
+            frames: block as u32,
+            channels: 1,
+            ir_floats: ir.len() as u32,
+            ir: ir.as_ptr(),
+        };
+        let (mut status, mut stream) = (std::ptr::null(), std::ptr::null_mut());
+        assert_eq!(XDspActivate(dsp, &desc, &mut status, &mut stream), S_OK);
+        let mut got = Vec::new();
+        for n in 0..2 {
+            // An impulse, then silence; the second block in place.
+            let mut buffer = vec![0f32; block];
+            buffer[0] = if n == 0 { 1.0 } else { 0.0 };
+            let mut output = vec![0f32; block];
+            let out = if n == 0 {
+                output.as_mut_ptr()
+            } else {
+                buffer.as_mut_ptr()
+            };
+            let command = Command {
+                gains: [1.0, 1.0],
+                input: buffer.as_ptr(),
+                output: out,
+                reserved: 0,
+            };
+            let mut ticket = 0;
+            assert_eq!(XDspSubmitCommand(stream, &command, &mut ticket), S_OK);
+            got.extend(if n == 0 { output } else { buffer });
+        }
+        let err = got
+            .iter()
+            .zip(&h)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(err < 1e-2, "largest error {err}");
+        assert!(got[1500..].iter().all(|s| s.abs() < 1e-2));
+        assert_eq!(XDspDeactivate(stream), S_OK);
+        assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
+
+    #[test]
+    fn an_impulse_response_is_saved_once_under_its_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let ir: Vec<f32> = (0..0x800).map(|i| i as f32 * 0.25).collect();
+        let desc = StreamDesc {
+            kind: CONVOLUTION,
+            options: 2,
+            frames: 0x400,
+            channels: 2,
+            ir_floats: 0x800,
+            ir: ir.as_ptr(),
+        };
+        let h = hash(&ir);
+        assert_ne!(h, hash(&ir[1..]));
+        assert!(save(dir.path(), &desc, &ir, h, "activate"));
+        assert!(!save(dir.path(), &desc, &ir, h, "activate"));
+        let path = dir
+            .path()
+            .join(format!("1-o2-f1024-c2-n2048-{h:016x}.activate.f32"));
+        let bytes = std::fs::read(path).unwrap();
+        let back: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        assert_eq!(back, ir);
     }
 }

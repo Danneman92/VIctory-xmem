@@ -416,6 +416,7 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `VICTORY_WARM_JOBS=<n>`, `VICTORY_WARM_SYNC=1` | Processes that prepare pipelines (two thirds of the processors, at most 16); sync each prepared file to the disk as before |
 | `VICTORY_BENCH=rt`, `VICTORY_BENCH=nort` | A benchmark run with fixed settings (4K, FSR quality, ray tracing on or off) that closes itself after `VICTORY_BENCH_MINUTES` (5); results in `local/benchmark/` |
 | `VICTORY_KEYS_FILE=<file>` | Diagnostics build: holds the keys the file names, to drive a running game from a shell |
+| `VICTORY_DSP_DUMP=1` | Saves each distinct impulse response the game hands the audio DSP (phone and radio voices, reverbs) to `local/dsp/`, for `tools/dsp-ir.py` to work out their layout |
 
 To compare raw SRV load reuse across branches, use `VICTORY_SHADER_OPT=63`
 for the default passes and `VICTORY_SHADER_OPT=191` to add the experimental
