@@ -9,6 +9,13 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
+- 2026-12-03: upstream's features for the player are on the branch `upstream-qol` (65 picks and one port; section
+  12 of the record): frame generation, keyboard and mouse, DualSense and DualShock, the `F1` menu with presets,
+  the interface plane, black bars, LOD and glass switches. FSR stays `VICTORY_FSR`; `run.conf.default` is new (the
+  menu's rows). Checked offline; `victory-gpu` fails 6 now, not 11 (`AGENTS.md`). The measured run with `run.conf`
+  as it is and the user's tries of the features are open; not on `main` until the user says. Not taken and the
+  user's to decide: 1ddfa86 (no `unshare` under Proton; the first thing to look at if a DualSense's light bar and
+  triggers do nothing), the translator changes 47f5223, 36df108, ca165e7 (new shader keys: a round of their own).
 - 2026-12-02, later: research, counters, the texture passes on a thread of their own and the guard change. All of it
   is on `main` and pushed (the branch `pin-and-counters` is gone). `main`: 29.6 fps, 34.1 ms a frame at 9,742 draws,
   title textures 71 ms late on average where they were 1.6 s (`play-20261202-194149`); against the `main` before it

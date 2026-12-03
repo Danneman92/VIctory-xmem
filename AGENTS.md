@@ -43,7 +43,7 @@ Tests run on the host under Wine: `source ./env.sh`, `WINEDLLOVERRIDES` as `run.
 
 - The skipped test ends the whole run (it hands in a made-up resource address).
 - Known failures; a change is fine when the failing set is exactly these:
-  - `victory-gpu`, 11: five in `descriptor::host::tests`, the two `indirect::tests::host_list_*`, four in `watch`.
+  - `victory-gpu`, 6: the two `indirect::tests::host_list_*`, four in `watch`.
   - `victory-hle`, 5: three in `gameinput::tests`, `net::tests::only_loopback_is_reachable`, `xgamesave::tests::a_kept_blob_past_the_link_limit_is_copied`.
 - The card test, after any change to page moves or to the RADV patch: `um::tests::pages_move_between_ram_and_card_with_their_bytes --ignored --nocapture --test-threads=1`.
 - A baseline of another commit is built in a detached `git worktree` beside the repository, with `deps` linked into it, and removed after (the link first). The main checkout stays on the branch under test. The baseline is the commit before every batch in question; until it has run, report a failure as "not from this change", and as known only once the baseline shows it.
@@ -76,7 +76,7 @@ The trace needs the user's sudo: `sudo ./local/perf/wine-trace.sh --check`, then
 - `docs/ARCHITECTURE-PERF.md`: a section for the change (what changed, how it was checked, what the run should show), then its run (name, go time, figures beside the run before, what the expectation got wrong).
 - `.claude/session-summary.md`: overwrite its "Latest session" at the end of the session, in the session's last commit. Keep it short: the figures and the reasoning belong in the record.
 - `.claude/memory/corrections.tsv`: when the user or a review corrects how the work was done, append one line (date, what went wrong, the correction and where it is now written down), and write the rule into this file.
-- A new switch gets a row in `README.md`.
+- A new switch gets a row in `README.md`, and one in `run.conf.default` if the `F1` menu is to show it.
 
 ## Commits
 

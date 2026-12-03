@@ -1422,3 +1422,82 @@ and `play-20261202-211919`, walk / drive:
 - Kept all the same, the user's to overrule: they are upstream's, they cost nothing here, upstream measured both
   in other scenes, and having them keeps later picks from conflicting. The fixes (photos, indoor light, build,
   input, intro) do not depend on the run.
+
+## 12. Upstream's features for the player (branch `upstream-qol`)
+
+Upstream `origin/main` stands at 842767a. Of what `main` does not have, everything that is for the player rather
+than for the frame is taken: 65 commits cherry-picked with `-x`, one ported by hand. Nothing of it is a change
+built for frame rate, and every feature but the menu is off until asked for.
+
+- Taken, cherry-picked with `-x`:
+  - Frame generation: b76f277 (`VICTORY_FIDELITYFX_FRAMEGEN=1`, on the frames FSR 4 upscales), ed52726 (with the
+    interface plane and black bars), 35573d7, 3557506 (`VICTORY_FIDELITYFX_FRAMEGEN_DEBUG`), f35459c
+    (`VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1`, without AMD's proxy swap chain), 6b61e3b (lsfg-vk on request).
+    `./setup.sh fsr4` fetches `amd_fidelityfx_framegeneration_dx12.dll`; it is in `deps/fsr4` here.
+  - Keyboard and mouse (PR 254): bfe9522, 688cd29, 143b6e5, 7475f04, d4b72f3, f4cb8d9, 597062e, 9ac7298.
+  - Sony controllers: cdcad0a and dbf3acb (`VICTORY_DUALSENSE=1`: light bar, adaptive triggers, haptics), 0ca2252
+    (`VICTORY_DUALSHOCK=1`), dfd0984, f9b5585, 81d593f (`VICTORY_RUMBLE_GAIN`, `VICTORY_DUALSENSE_RUMBLE=0`).
+  - The menu on `F1`, on by default (`VICTORY_MENU=0`): 0887f3b, 1050cf7, c87bd8c, 5131cad, 3458ea8, b9e6e55,
+    cf66189, 365975e, 3d7ab98, 42a9205, 857f21f, 5dbbc7d, 42e1946, d39f660, 6ea6c73, fd39122; the presets
+    20da339, eb1a5da, 95a1dc1. Its rows come from `run.conf.default`, which is new here; it edits `run.conf`.
+  - Picture: e949bdb and 3f7cddd (`VICTORY_UI_PLANE=3840x2160`), 953e0bb (a split interface plane at
+    `VICTORY_OUTPUT=1920x1080` without FSR, on by default there), de3193a (`VICTORY_FSR_HOST=1`), 216406a and
+    6d11ce7 (`VICTORY_PILLARBOX=1`), the glass switches 0cdc0d0, c8a311f, 3a05601.
+  - Detail: df5e808 (`VICTORY_LOD_SCALE`, `VICTORY_SMALL_CULL`, `VICTORY_VEHICLE_LOD_BIAS`), 95966c7 and 2a63573
+    (13 engine switches for shadows, volumetrics, foliage and world distance).
+  - Starting and running: 95d5e24 (the game's own preparation on two thirds of the processors), 8bd1f02 (no sync
+    for each prepared pipeline, `VICTORY_WARM_JOBS`), 72e5d49 (the frame clock follows the title's interval when
+    `VICTORY_FRAME_INTERVAL_MS` is not set), 1a8a37a (Wine, vkd3d-proton and DXVK log lines off unless
+    `VERBOSE=1`), 5cb6949 (a warning under 12 GiB of RAM cap), fd965bd (`MUTE=1` as an argument), 293c6cc
+    (`VICTORY_BENCH`, and the PC does not sleep while the game runs), 00d9f53.
+  - Tools and tests: e4174a2, d77e864, 066b5e1, 06589c5, 6a36feb, 6d3fee4, b4d9b0a.
+- Ported by hand: the frame generation part of 2039e43 (6624763: `framegen.rs` whole and the presenter's hunks of
+  `host.rs`; a failed generator stays off, a failed proxy is replaced, `VICTORY_PRESENT_TIMING=1`). The present
+  interval it feeds to the old mover's budget is left out, here and in f35459c's `after_present`.
+- Fitted to this fork:
+  - FSR stays ours (`VICTORY_FSR`, `fsr.rs`, `resolution::apply_output`), which does what upstream's 06c5657
+    does under `VICTORY_FSR_4K`. What came in names `VICTORY_FSR`: `run.rs`, the presets, the menu's row,
+    `bench-results.sh`. `apply_output` takes the interface plane with it, as upstream's `apply_ui_plane` does.
+  - `run.sh` keeps `unshare -rnm` under Proton (1ddfa86 still not taken), `NOSAM=1` as the switch for `nosam`,
+    and `KEEP_FREE` at 8192.
+  - `run.conf.default` has no rows for switches that are not in this tree (`VICTORY_PAGE_PASS_MS`,
+    `VICTORY_PAGE_MOVE_MB`, `VICTORY_PAGE_ADAPTIVE`, `VICTORY_CARD_PULL`, `VICTORY_LATE_FENCE`).
+  - The glass switches are named in the shader cache key only when set (`shader_cache.rs`): named always, as
+    upstream has it, every translated shader gets a new key, 17 GB of `local/cache/shaders` here. Unset they
+    change no translated code (read: `glass_dither::on`, `glass_dirt::value`, `kill_continue`).
+  - Upstream's `docs/CONTROLS.md` is taken as it is; the README has a row for each new switch.
+- Skipped, as before, being changes for frame rate or memory built for RDNA 4: the old mover and `pull.rs`
+  (518bc1b, f68c5c9, 82d0777, e790442, 8e8d4b6, ff57de2, 7910104, d7e4231), 8aec563, the rest of 2039e43, 1704446,
+  9d72949, 89e407f. Skipped as not for the player: eb51227 (the replay comparison), the frame diagnostics 086f903,
+  2ae0e79 and 6ca8538, and the translator changes 47f5223, 36df108 and ca165e7 (the first two give every shader
+  a new key; they are a round of their own with a `shaders` and `warm` pass). Skipped: 954ebf7 (`update.sh`
+  merges upstream's `main`, which this fork does not do), README-only commits (446e7ab, a5db2bc, f78698f,
+  07e9727, 6b2ab79 but for `docs/CONTROLS.md`).
+- Left for the user as before: 1ddfa86. If a DualSense's light bar and triggers do nothing here, it is the first
+  thing to look at [inference: upstream took it for a pad's group access; not tried here].
+
+Checked: the game and all test binaries build. `victory-gpu` 334 passed, 6 failed (the two
+`indirect::tests::host_list_*` and the four in `watch`: the five of `descriptor::host::tests` pass since 06589c5,
+which corrects what they expect); `victory-hle` 159 passed, 5 failed (three in `gameinput::tests`,
+`net::tests::only_loopback_is_reachable`, `xgamesave::tests::a_kept_blob_past_the_link_limit_is_copied`: the known
+count; which three of `gameinput` failed before is not written down); `victory-loader` 75 and `victory-core` 31
+passed; the card test passed. `victory-shader` (no known set written down, `main` not run for it): 397 passed, 1
+failed, `emit::valu_tests::legacy_multiply_adds_fuse_their_product_and_flush_their_sources`; three more failed
+until upstream's corrections of what they expect were picked (6a36feb, 6d3fee4, b4d9b0a). The one left is not
+from this change [inference: it is the test ca165e7 is for, which is not taken; no pick touches the legacy
+multiply].
+
+What the run should show, with `run.conf` as it is (FSR quality, 2560x1440, no new switch set), beside
+`play-20261202-223930`, walk / drive:
+
+| Figure | `-223930` | Expected |
+|---|---|---|
+| frame time at 9,000 draws | 31.6 / 34.7 ms | the same: nothing a frame passes changed but the present's tail (`after_present`) and the panel's look for `F1` [inference] |
+| preparing a frame | 5.2 / 7.2 ms | the same |
+| `written_to_shown` from the go mark; intervals over 50 ms | 35.3 ms; 179, 56, 295 | in the range of the runs before (23.5 to 45.9 ms) |
+| host copies let go, go mark to end | 8,903 MB, 97,784 copies | the same |
+| seen | | the `F1` menu opens and the title gets no input while it is open; the panel's footer names it |
+| the log | Wine and vkd3d-proton lines | none of them (`VERBOSE=1` brings them back); the driver's `unified memory` lines and ours stay [inference: they are not Wine's] |
+
+Frame generation, the keyboard and mouse layout and the Sony controllers are the user's to try in sessions of
+their own: they change fps or input by design and are not this comparison.
