@@ -47,7 +47,15 @@ const STAGING_KEPT: usize = 2;
 /// (At 20 s the 1.5 GB of a walk's end went and was made again as the drive
 /// began, 20 blocks in 9 s: run `play-20261203-181929`.)
 const STAGING_LINGER: u64 = 120_000;
-const STAGING_LINGERING: usize = 40;
+const STAGING_LINGERING: usize = 160;
+/// Bytes of a block of staging buffers; a piece may be a whole one. A block
+/// is made with the reservation of the title's address space on the card
+/// held, for as long as its bytes take: 13 blocks of 64 MB, made in 2.4 s as
+/// a drive needed more than loading ever had, took 20 to 33 ms each, and
+/// every `GEM_VA` call, every buffer made and every fault on a driver page
+/// waited that long (trace of 2026-12-03, run `play-20261203-201026`). A
+/// quarter of the bytes is a quarter of the wait, four times.
+const STAGING_BLOCK: u64 = 16 << 20;
 /// How many are kept now.
 static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 
@@ -258,6 +266,10 @@ struct Pool<B> {
     /// (ms), at most so many of them.
     linger: u64,
     lingering: usize,
+    /// Bytes of a block, and of the largest piece cut from one that was
+    /// not made ahead.
+    block: u64,
+    piece_most: u64,
     /// No new block is asked for before this time after one was refused
     /// ([`Pool::grow`]).
     retry_growth_at: u64,
@@ -265,11 +277,14 @@ struct Pool<B> {
 
 impl<B: Clone> Pool<B> {
     const fn new(most: usize) -> Pool<B> {
-        Pool::lingering(most, 0, 0)
+        let mut pool = Pool::lingering(most, 0, 0, BLOCK);
+        pool.piece_most = BLOCK / 2;
+        pool
     }
 
-    /// [`Pool::new`] with `lingering` more empty blocks kept for `linger` ms.
-    const fn lingering(most: usize, linger: u64, lingering: usize) -> Pool<B> {
+    /// A pool of blocks of `block` bytes, a piece up to a whole one, with
+    /// `lingering` more empty blocks kept for `linger` ms.
+    const fn lingering(most: usize, linger: u64, lingering: usize, block: u64) -> Pool<B> {
         Pool {
             blocks: Vec::new(),
             resting: VecDeque::new(),
@@ -278,6 +293,8 @@ impl<B: Clone> Pool<B> {
             most,
             linger,
             lingering,
+            block,
+            piece_most: block,
             retry_growth_at: 0,
         }
     }
@@ -322,7 +339,7 @@ impl<B: Clone> Pool<B> {
     ) -> Option<(Piece, B, bool)> {
         // With blocks made ahead, what would be an allocation of its own (and
         // new when the card first reads it) lies in one of those too.
-        if len == 0 || len > if ripe.ahead > 0 { BLOCK } else { BLOCK / 2 } {
+        if len == 0 || len > if ripe.ahead > 0 { self.block } else { self.piece_most } {
             return None;
         }
         dropped.extend(self.rested(now));
@@ -381,7 +398,7 @@ impl<B: Clone> Pool<B> {
                 .blocks
                 .iter()
                 .flatten()
-                .filter(|b| b.free.whole(BLOCK))
+                .filter(|b| b.free.whole(self.block))
                 .count();
             if empty < ripe.ahead
                 && let Some(memory) = self.grow(now, &mut make)
@@ -432,7 +449,7 @@ impl<B: Clone> Pool<B> {
         };
         self.blocks[i] = Some(Block {
             memory,
-            free: Ranges::new(BLOCK),
+            free: Ranges::new(self.block),
             used_to: 0,
             made,
             since: crate::host::now_ms(),
@@ -470,7 +487,7 @@ impl<B: Clone> Pool<B> {
             self.resting_bytes = self.resting_bytes.saturating_sub(piece.len);
             if let Some(block) = self.blocks[piece.block].as_mut() {
                 block.free.give(piece.start, piece.len);
-                any |= block.free.whole(BLOCK);
+                any |= block.free.whole(self.block);
             }
         }
         let mut dropped = Vec::new();
@@ -480,7 +497,7 @@ impl<B: Clone> Pool<B> {
             self.spare = most;
             let mut spare = 0;
             for block in &mut self.blocks {
-                if let Some(b) = block.as_mut().filter(|b| b.free.whole(BLOCK)) {
+                if let Some(b) = block.as_mut().filter(|b| b.free.whole(self.block)) {
                     b.draining = false;
                     b.leaving = 0;
                     if b.empty_since == 0 {
@@ -517,6 +534,7 @@ static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::lingering(
     STAGING_KEPT,
     STAGING_LINGER,
     STAGING_LINGERING,
+    STAGING_BLOCK,
 ));
 
 fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
@@ -624,7 +642,7 @@ pub(crate) fn staged() -> u64 {
 pub(crate) fn memory() -> [u64; 2] {
     [
         lock(&TEXTURES).blocks() as u64 * (BLOCK >> 20),
-        lock(&STAGING).blocks() as u64 * (BLOCK >> 20),
+        lock(&STAGING).blocks() as u64 * (STAGING_BLOCK >> 20),
     ]
 }
 
@@ -648,7 +666,7 @@ pub(crate) fn staging(
     let bytes = bytes.next_multiple_of(512);
     let mut dropped = Vec::new();
     let taken = lock(&STAGING).take_piece(bytes, 512, now(), Ripe::ALL, true, &mut dropped, || {
-        let (buffer, data) = host.texture_staging(BLOCK)?;
+        let (buffer, data) = host.texture_staging(STAGING_BLOCK)?;
         crate::host::name(&buffer, || "staging of textures (a block)".into());
         Some(Upload(buffer, data))
     });
@@ -1169,7 +1187,7 @@ mod tests {
     /// has been empty that long; one taken from again starts anew.
     #[test]
     fn an_emptied_block_lingers_before_it_goes() {
-        let mut pool: Pool<u32> = Pool::lingering(0, 1000, 1);
+        let mut pool: Pool<u32> = Pool::lingering(0, 1000, 1, BLOCK);
         let whole = BLOCK / 2;
         let (a, _, _) = pool.take(whole, 1, 0, || Some(1)).unwrap();
         let (b, _, _) = pool.take(whole, 1, 0, || Some(1)).unwrap();
@@ -1190,6 +1208,28 @@ mod tests {
         assert!(pool.reclaim(2 * REST + 1998, usize::MAX, true).is_empty());
         assert_eq!(pool.reclaim(2 * REST + 1999, usize::MAX, true), vec![1]);
         assert_eq!(pool.blocks(), 0);
+    }
+
+    /// A pool of smaller blocks cuts a piece of a whole block from one of
+    /// its own, and turns a larger piece down.
+    #[test]
+    fn a_pool_of_smaller_blocks_holds_a_piece_of_a_whole_one() {
+        let small = BLOCK / 4;
+        let mut pool: Pool<u32> = Pool::lingering(0, 0, 0, small);
+        let mut made = 0;
+        let mut make = || {
+            made += 1;
+            Some(made)
+        };
+        let (a, first, _) = pool.take(small, 512, 0, &mut make).unwrap();
+        let (b, second, _) = pool.take(small / 2, 512, 0, &mut make).unwrap();
+        assert_eq!((a.start, a.len, first), (0, small, 1));
+        assert_eq!((b.block, second), (1, 2));
+        assert!(pool.take(small + 512, 512, 0, &mut make).is_none());
+        assert_eq!(pool.blocks(), 2);
+        pool.give(a, 0);
+        pool.give(b, 0);
+        assert_eq!(pool.reclaim(REST, usize::MAX, false).len(), 2);
     }
 
     #[test]

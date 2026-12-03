@@ -2570,3 +2570,23 @@ on the drive where 10,400 were). Eight lines of the driver's lock on the walk, f
 - What is left to try for the bursts is their source: fewer pages shown to the card. Of the pages not shown at
   once (1,650 a second on the drive) the card read 29 in the whole drive of the run before; whether those shown
   at once because the card once read their address are read again before the title unmaps them is not counted.
+- The user saw less flicker in this run than in those before; nothing measured says why, and the route was
+  lighter.
+- The thread is out (`docs/tried/radv-write-ahead-thread.patch`): it wrote a small part of the ranges and met
+  the wait it was to avoid. `patches/mesa.patch` is as at 3750023; Mesa rebuilt, the two card tests pass.
+
+### Built: staging blocks of 16 MB (`pool.rs`)
+
+A pool has its own block size now (`Pool::block`); the texture pool keeps 64 MB, the staging pool takes
+`STAGING_BLOCK`, 16 MB, and cuts pieces up to a whole block (a piece over 16 MB gets a buffer of its own, as
+one over 32 MB did). Up to 160 emptied blocks stay for the 120 s, the 2.6 GB of before.
+
+- Why: a block is made with the reservation of the title's address space held for as long as its bytes take.
+  13 blocks of 64 MB in 2.4 s took 20 to 33 ms each in the third trace. The bytes are the same; a making is a
+  quarter as long, four times as often.
+- Checked: `pool::tests::a_pool_of_smaller_blocks_holds_a_piece_of_a_whole_one`; `victory-gpu` fails its known
+  6 (336 pass); the two card tests pass.
+- Expected of a run without the trace: no figure of the frame or of the driver's lock line moves by this; the
+  staging line steps by 16 MB and holds its level. Only a trace shows a making: under 10 ms each where 20 to 33
+  were, as many MB in sum. Not known: how many pieces lie between 16 and 32 MB and now get a buffer of their
+  own.
