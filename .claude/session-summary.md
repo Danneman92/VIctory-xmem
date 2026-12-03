@@ -17,8 +17,9 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   `L` rows of `floor_mesh`): a read from shared memory costs nothing back to back and 0.5 to 3.7 microseconds
   more behind a barrier, 0.3 to 1.4 ms a frame for pool 7 [inference]; nothing proposed. The tables' marks of
   pages the card reads in its copy of the view heap are out (`records::in_copy`); run `play-20261203-170336`:
-  marks 42,296 to 0 a frame, a fifth fewer pages watched, pool 7 and the frame unchanged. Open: the user's word
-  on whether anything looked wrong in that run and whether the change stays; then close issue 3.
+  marks 42,296 to 0 a frame, a fifth fewer pages watched, pool 7 and the frame unchanged. Kept for now by the
+  user, who saw nothing new. Not settled: whether it has any bad effect (one run, the log's few more warnings
+  not looked into); a control is the revert of 9561dae. Issue 3 is not closed or commented on yet.
 - 2026-12-03, later: issue 14 of the fork, on the branch `floor-l2-mode2` (not on `main` until the user says). The
   floor ran four times, `RADV_LAZY_L2_WRITEBACK` unset and 2, without and with `nosam` (section 6 of the record,
   "The floor with `RADV_LAZY_L2_WRITEBACK=2`"; `local/perf/floor-l2-20261203-151718/`). Lines read again from

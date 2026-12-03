@@ -1907,8 +1907,16 @@ ticks of the run before, so they are given a second. No copy waited a second.
   memory" 6 (2), "the card is shown zeros there" 5 (3), and one each of two kinds the run before did not have
   ("a placed texture lies where a texture the host writes does", "a queue still stood at a wait at a present").
   Whether the change has a part in them was not looked into; none names the tables.
-- Kept or taken out is the user's decision. For keeping: the mark was false by source, the change is small,
-  and it saves 42,000 marks a frame on the recording threads. Against: no figure of the frame moved.
+- Kept for now, the user's decision: nothing new was seen in the session, the mark was false by source, and a
+  slower CPU may gain from fewer pages taken to watch [inference: not measured on one]. The work it saves here
+  is small: the check costs the recording threads about what the mark did, and what is saved is the 17 pages a
+  second less that are taken from the CPU and faulted back.
+- Not settled, for whoever meets a regression later: whether the change has any bad effect. One run of two
+  minutes on one route; the warnings above were not looked into; nothing was compared on screen but by eye.
+  Pages of the view heap that only the tables marked are no longer candidates to go to the card: should the
+  copy of the heap go (`records::heap_gone`) or not be made ("no room on the card for a copy of the view
+  heap"), the marks come back by themselves, as `in_copy` then says no. To take the change out for a control:
+  revert 9561dae (`records::in_copy` and its use in `draw.rs`).
 
 Where issue 3 stands: pool 15 is not where the card is sent; pool 7 is, for data the CPU writes each frame, at
 0.3 to 1.4 ms a frame by the floor [inference], with no change designed that the figures would carry. Nothing
