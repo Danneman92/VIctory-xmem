@@ -67,7 +67,7 @@ const MENU_ROWS: usize = 22;
 /// Units: the title, a row, and the description and footer below the rows.
 const MENU_HEAD: u32 = 28;
 const MENU_ROW: u32 = 15;
-const MENU_FOOT: u32 = 62;
+const MENU_FOOT: u32 = 76;
 
 /// The character width in pixels that fits the menu in the window: about
 /// 62% of its height and 72% of its width, never under the panel's own size.
@@ -1608,17 +1608,21 @@ impl GdiSurface {
             (None, Some(a)) => a.help(),
             _ => "",
         };
-        self.text(self.font_reg, 9, y + 8, wide - 18, help, COL_TEXT);
+        // Two lines of description, in characters of six units.
+        let width = (wide - 18) as usize / 6 - 2;
+        for (i, line) in menu::wrap(help, width, 2).iter().enumerate() {
+            self.text(self.font_reg, 9, y + 8 + 14 * i as i32, wide - 18, line, COL_TEXT);
+        }
         let footer = if saved {
             "Up/Down select  Left/Right change  Del reset  Enter apply  F10 save and restart  F1 close"
         } else {
             "VICTORY_MENU_FILE is not set: changes are not saved"
         };
-        self.text(self.font_reg, 9, y + 26, wide - 18, footer, COL_DIM);
+        self.text(self.font_reg, 9, y + 40, wide - 18, footer, COL_DIM);
         self.text(
             self.font_reg,
             9,
-            y + 40,
+            y + 54,
             wide - 18,
             "Changes are saved at once; they apply when the game restarts.",
             COL_AMBER,

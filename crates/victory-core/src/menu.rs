@@ -80,6 +80,23 @@ impl Action {
     }
 }
 
+/// `text` broken at spaces into at most `lines` lines of `width` characters;
+/// the last takes what is left (the drawing cuts it).
+pub fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let full = out.len() >= lines;
+        match out.last_mut() {
+            Some(line) if full || line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => out.push(word.to_owned()),
+        }
+    }
+    out
+}
+
 /// The file whose presence at exit asks `run.sh` to start the game again, in
 /// the menu's state folder (`VICTORY_MENU_STATE`).
 pub fn restart_flag(state: &Path) -> std::path::PathBuf {
@@ -729,5 +746,15 @@ mod tests {
         assert_eq!(m.selected, 0);
         assert_eq!(m.action(), None);
         assert_eq!(restart_flag(Path::new("local")), Path::new("local/restart"));
+    }
+
+    #[test]
+    fn descriptions_break_into_lines() {
+        assert_eq!(wrap("one two three", 7, 2), ["one two", "three"]);
+        assert_eq!(
+            wrap("one two three four five", 7, 2),
+            ["one two", "three four five"]
+        );
+        assert!(wrap("", 7, 2).is_empty());
     }
 }
