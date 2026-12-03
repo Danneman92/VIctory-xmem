@@ -2960,6 +2960,10 @@ others, and `WANT` is never taken back.
 | Root views looked up, a frame | | | unknown; over a few hundred it costs frame time |
 | Drive, ms a frame at 9,500 draws | 34.9 | traced | the same, unless the lookups are many |
 
+- The 64 MB run is older than section 16's picks: the audio DSP's convolutions run on the title's audio
+  thread since, and were not measured. A frame figure that moved is theirs too; the counts of lookups and
+  changes on the line are the evidence for the lookups.
+
 - What the run is for, then: not the stalls. It says where root views lie (the three root names on the
   line), and whether a root view held to its buffer looks right where 16 MB for all did not (the user's
   eyes; one run with `RADV_VUM_AUDIT=1`, where a page not shown reads as cleared). If it does, root views
