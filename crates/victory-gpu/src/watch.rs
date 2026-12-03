@@ -1273,6 +1273,157 @@ pub(crate) fn port_guard_line(frames: f64) {
     );
 }
 
+/// Who takes the guards' lock ([`GUARDS`]): the line of how long each waits
+/// for it and holds it ([`guard_lock_line`]).
+#[derive(Clone, Copy)]
+enum Site {
+    Fault,
+    Retire,
+    Publish,
+    Allocated,
+    Holes,
+    Look,
+    Came,
+    Refresh,
+    Writing,
+    Reading,
+    KernelWriting,
+    KernelDone,
+    CardWrote,
+    ViewsMapped,
+    Remapped,
+    Freed,
+    Changed,
+    #[cfg(test)]
+    Test,
+}
+
+const SITES: [&str; 18] = [
+    "a fault (shared)",
+    "retiring a view (shared)",
+    "publishing (shared)",
+    "memory allocated",
+    "the look at holes",
+    "a refresh's look (shared)",
+    "a refresh's holes that came",
+    "a refresh's guards (shared)",
+    "our write through the kernel",
+    "the kernel's read",
+    "the kernel's write",
+    "the kernel's write done",
+    "the card wrote",
+    "views mapped",
+    "a remapping done",
+    "memory freed",
+    "memory unmapped or mapped again",
+    "a test",
+];
+
+/// Per [`Site`] since the last line: takings, nanoseconds waited for the
+/// lock, nanoseconds it was held, the longest wait, the longest hold.
+static HELD: [[std::sync::atomic::AtomicU64; 5]; SITES.len()] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 5] }; SITES.len()];
+
+/// Of a fault's hold of the lock since the last line: nanoseconds waiting
+/// for its blocks' claims and the longest, nanoseconds making the page
+/// (`lazy::materialize`) and the longest.
+static FAULT_PARTS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn fault_part(part: usize, began: crate::clock::Instant) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let ns = began.elapsed().as_nanos() as u64;
+    FAULT_PARTS[2 * part].fetch_add(ns, Relaxed);
+    FAULT_PARTS[2 * part + 1].fetch_max(ns, Relaxed);
+}
+
+/// The guards' lock as `site` took it: how long it is held is counted when
+/// this is dropped.
+struct Taken<G> {
+    guard: G,
+    site: Site,
+    since: crate::clock::Instant,
+}
+
+impl<G: std::ops::Deref<Target = Guards>> std::ops::Deref for Taken<G> {
+    type Target = Guards;
+    fn deref(&self) -> &Guards {
+        &self.guard
+    }
+}
+
+impl<G: std::ops::DerefMut<Target = Guards>> std::ops::DerefMut for Taken<G> {
+    fn deref_mut(&mut self) -> &mut Guards {
+        &mut self.guard
+    }
+}
+
+impl<G> Drop for Taken<G> {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let ns = self.since.elapsed().as_nanos() as u64;
+        let cell = &HELD[self.site as usize];
+        cell[2].fetch_add(ns, Relaxed);
+        cell[4].fetch_max(ns, Relaxed);
+    }
+}
+
+/// Takes the lock by `lock` for `site`, the wait counted.
+fn taken<G>(site: Site, lock: impl FnOnce() -> G) -> Taken<G> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let began = crate::clock::Instant::now();
+    let guard = lock();
+    let ns = began.elapsed().as_nanos() as u64;
+    let cell = &HELD[site as usize];
+    cell[0].fetch_add(1, Relaxed);
+    cell[1].fetch_add(ns, Relaxed);
+    cell[3].fetch_max(ns, Relaxed);
+    Taken {
+        guard,
+        site,
+        since: crate::clock::Instant::now(),
+    }
+}
+
+/// The guards' lock since the last line, by who took it: per frame, the
+/// longest wait and hold as they were.
+pub(crate) fn guard_lock_line(frames: f64) {
+    use std::fmt::Write;
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut by = String::new();
+    for (site, name) in SITES.iter().enumerate() {
+        let n = HELD[site].each_ref().map(|c| c.swap(0, Relaxed) as f64);
+        if n[0] == 0.0 {
+            continue;
+        }
+        let _ = write!(
+            by,
+            "; {name} {:.1} {:.2} {:.2} ({:.1} {:.1})",
+            n[0] / frames,
+            n[1] / 1e6 / frames,
+            n[2] / 1e6 / frames,
+            n[3] / 1e6,
+            n[4] / 1e6,
+        );
+    }
+    let f = FAULT_PARTS.each_ref().map(|c| c.swap(0, Relaxed) as f64);
+    let m = crate::um::lazy::make_times().map(|n| n as f64);
+    tracing::info!(
+        "the guards' lock per frame, by who takes it: takings, ms waiting for it, ms holding it (the longest wait and the longest hold, ms){by}; \
+         of the faults' holds: {:.2} ms waiting for their blocks' claims (longest {:.1}), {:.2} ms making the page (longest {:.1}); \
+         pages made by anyone {:.1}: {:.2} ms waiting for the memory's lock (longest {:.1}), {:.2} ms in the driver's mapping (longest {:.1})",
+        f[0] / 1e6 / frames,
+        f[1] / 1e6,
+        f[2] / 1e6 / frames,
+        f[3] / 1e6,
+        m[0] / frames,
+        m[1] / 1e6 / frames,
+        m[2] / 1e6,
+        m[3] / 1e6 / frames,
+        m[4] / 1e6,
+    );
+}
+
 /// The blocks known to be view memory (renderer port #6): guarded by us
 /// once, or found a view by [`guard`]. The kernel refuses to ask about them
 /// (its write watch is not kept for views), and with the switch such a
@@ -1542,15 +1693,21 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
 fn open_touched(at: usize, make: bool) -> (usize, std::time::Duration, bool) {
     let block = at / BLOCK;
     let began = crate::clock::Instant::now();
-    let g = guards_shared();
+    let g = guards_shared(Site::Fault);
     let waited = began.elapsed();
     port6_count(P6_FAULT_WAIT_NS, waited.as_nanos() as u64);
     let mut views: Vec<usize> = vec![block];
     let mut made = false;
     loop {
+        let claiming = crate::clock::Instant::now();
         let _claims = Claims::wait_for(&views);
+        fault_part(0, claiming);
+        let making = crate::clock::Instant::now();
         if make && !made {
             made = crate::um::lazy::materialize(at);
+        }
+        if make {
+            fault_part(1, making);
         }
         if !g.protected.contains(block) {
             return (0, waited, made);
@@ -1660,7 +1817,7 @@ fn make_ahead(page: usize, rip: usize) {
 pub(crate) fn retire(at: usize) -> bool {
     const K64: usize = 64 << 10;
     let (first, last) = (at / BLOCK, (at + K64).div_ceil(BLOCK));
-    let g = guards_shared();
+    let g = guards_shared(Site::Retire);
     if PROTECTED.any(first, last) || g.kernel.iter().any(|&(a, b)| a < last && first < b) {
         return false;
     }
@@ -1691,7 +1848,7 @@ pub(crate) fn written_through(at: usize, len: usize) {
 fn publish(pages: &[usize]) {
     // A block's claim while its bit is set: a fault opening it meanwhile
     // clears the bit after this sets it, never before.
-    let g = guards_shared();
+    let g = guards_shared(Site::Publish);
     for &page in pages {
         let _claim = Claims::wait_for(&[page]);
         if g.clean.contains(page) || g.held.contains(page) {
@@ -1754,7 +1911,7 @@ pub fn title_memory_allocated(at: usize, len: usize) {
     if len == 0 {
         return;
     }
-    let g = guards();
+    let g = guards(Site::Allocated);
     let blocks: Vec<usize> = g
         .held
         .range(at / BLOCK..at.saturating_add(len).div_ceil(BLOCK))
@@ -1772,7 +1929,7 @@ pub(crate) fn look_at_holes() {
     const PARTS: usize = 100;
     static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let blocks: Vec<usize> = {
-        let g = guards();
+        let g = guards(Site::Holes);
         let from = FROM.load(std::sync::atomic::Ordering::Relaxed);
         let part: Vec<usize> = g
             .held
@@ -1793,7 +1950,7 @@ pub(crate) fn look_at_holes() {
         if block >= until {
             // (Or unmapped memory was mapped since the part was taken: told
             // already, and forgotten.)
-            let g = guards();
+            let g = guards(Site::Holes);
             if g.held.remove(block) {
                 PUBLISHED.clear(block);
                 static SAID: std::sync::Once = std::sync::Once::new();
@@ -1851,20 +2008,20 @@ pub(crate) fn asks() -> [u64; 13] {
 }
 
 /// The guards' lock, the wait for it counted.
-fn guards_timed() -> std::sync::RwLockWriteGuard<'static, Guards> {
+fn guards_timed(site: Site) -> Taken<std::sync::RwLockWriteGuard<'static, Guards>> {
     #[cfg(feature = "diagnostics")]
     let started = crate::clock::Instant::now();
-    let g = guards();
+    let g = guards(site);
     #[cfg(feature = "diagnostics")]
     tally(7, started.elapsed().as_nanos() as u64);
     g
 }
 
 /// [`guards_shared`], the wait for it counted.
-fn guards_timed_shared() -> std::sync::RwLockReadGuard<'static, Guards> {
+fn guards_timed_shared(site: Site) -> Taken<std::sync::RwLockReadGuard<'static, Guards>> {
     #[cfg(feature = "diagnostics")]
     let started = crate::clock::Instant::now();
-    let g = guards_shared();
+    let g = guards_shared(site);
     #[cfg(feature = "diagnostics")]
     tally(7, started.elapsed().as_nanos() as u64);
     g
@@ -2068,20 +2225,24 @@ static GUARDS: RwLock<Guards> = RwLock::new(Guards {
 });
 
 /// The guards, alone.
-fn guards() -> std::sync::RwLockWriteGuard<'static, Guards> {
-    if let Ok(g) = GUARDS.try_write() {
-        return g;
-    }
-    waited(3, || GUARDS.write().unwrap_or_else(|e| e.into_inner()))
+fn guards(site: Site) -> Taken<std::sync::RwLockWriteGuard<'static, Guards>> {
+    taken(site, || {
+        if let Ok(g) = GUARDS.try_write() {
+            return g;
+        }
+        waited(3, || GUARDS.write().unwrap_or_else(|e| e.into_inner()))
+    })
 }
 
 /// The guards, shared (renderer port #6): what changes a block's state holds
 /// its claim ([`Claims`]).
-fn guards_shared() -> std::sync::RwLockReadGuard<'static, Guards> {
-    if let Ok(g) = GUARDS.try_read() {
-        return g;
-    }
-    waited(3, || GUARDS.read().unwrap_or_else(|e| e.into_inner()))
+fn guards_shared(site: Site) -> Taken<std::sync::RwLockReadGuard<'static, Guards>> {
+    taken(site, || {
+        if let Ok(g) = GUARDS.try_read() {
+            return g;
+        }
+        waited(3, || GUARDS.read().unwrap_or_else(|e| e.into_inner()))
+    })
 }
 
 /// A page's number, spread.
@@ -2122,7 +2283,7 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
     let known = PROTECTED.any(first, first + 1) || {
         // (Renderer port #6: shared, a look only.)
         let of = |g: &Guards| g.protected.contains(first) || g.absent.contains(first);
-        of(&guards_timed_shared())
+        of(&guards_timed_shared(Site::Look))
     };
     if !known && !is_view(start, end) {
         return None;
@@ -2146,7 +2307,7 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
         };
         // (Renderer port #6: shared, a look only. A block a fault opens
         // meanwhile was clean, read-only and unwritten when looked at.)
-        let unsure = of(&guards_timed_shared());
+        let unsure = of(&guards_timed_shared(Site::Look));
         match unsure {
             Some(unsure) => unsure,
             None => {
@@ -2197,7 +2358,7 @@ fn guard_shared(
 ) -> Vec<usize> {
     if !came.is_empty() {
         // (Changes no block's protection: the sets of what is where.)
-        let mut g = guards_timed();
+        let mut g = guards_timed(Site::Came);
         for &(block, view) in came {
             if g.absent.remove(block) && !view {
                 g.foreign.insert(block);
@@ -2205,7 +2366,7 @@ fn guard_shared(
         }
     }
     port6_count(P6_GUARDS, 1);
-    let g = guards_timed_shared();
+    let g = guards_timed_shared(Site::Refresh);
     #[cfg(feature = "diagnostics")]
     tally(4, 1);
     let mut written = Vec::new();
@@ -2615,7 +2776,7 @@ pub fn writing(at: usize, len: usize) {
     // The length is the title's (`fread`'s size times count, saturated).
     let last = at.saturating_add(len).div_ceil(BLOCK);
     if PROTECTED.any(at / BLOCK, last) {
-        let g = guards_timed();
+        let g = guards_timed(Site::Writing);
         let opened = open(&g, at, at.saturating_add(len));
         #[cfg(feature = "diagnostics")]
         {
@@ -2639,7 +2800,7 @@ pub fn reading(at: usize, len: usize) {
     if !pending {
         return;
     }
-    let g = guards_timed();
+    let g = guards_timed(Site::Reading);
     let mut made = 0;
     crate::um::lazy::each_pending(at, len, |page| {
         made += u64::from(crate::um::lazy::materialize(page))
@@ -2661,7 +2822,7 @@ pub struct KernelWrite(usize, usize);
 pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
     let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     {
-        let mut g = guards_timed();
+        let mut g = guards_timed(Site::KernelWriting);
         let mut made = 0;
         crate::um::lazy::each_pending(at, len, |page| {
             made += u64::from(crate::um::lazy::materialize(page))
@@ -2689,7 +2850,7 @@ impl Drop for KernelWrite {
         if self.0 == self.1 {
             return;
         }
-        let mut g = guards();
+        let mut g = guards(Site::KernelDone);
         if let Some(i) = g.kernel.iter().position(|&r| r == (self.0, self.1)) {
             g.kernel.swap_remove(i);
         }
@@ -2704,7 +2865,7 @@ pub(crate) fn card_wrote(at: usize, len: usize) {
     let first = at / BLOCK;
     let last = end.div_ceil(BLOCK);
     if PROTECTED.any(first, last) {
-        let g = guards();
+        let g = guards(Site::CardWrote);
         if g.aliased.range(first..last).next().is_none() {
             for block in g.protected.range(first..last) {
                 BESIDE.set(block);
@@ -2744,7 +2905,7 @@ pub(crate) fn views_mapped(section: usize, offset: u64, len: usize) {
     // since that look, relying on those that are opened here. And all
     // together: none may be writable while another is clean (who asks about
     // that one by its bits takes no lock).
-    let g = guards();
+    let g = guards(Site::ViewsMapped);
     let blocks: Vec<usize> = ranges
         .iter()
         .flat_map(|&(at, n)| {
@@ -2770,7 +2931,7 @@ impl Drop for Remapping {
     fn drop(&mut self) {
         // The change is done: what is there now may be guarded.
         if CHANGING.replace((false, false)).1 {
-            guards().changing.clear();
+            guards(Site::Remapped).changing.clear();
         }
     }
 }
@@ -2907,7 +3068,7 @@ pub fn title_memory_freed(at: usize, len: usize) {
             allocation_end(at, at).div_ceil(BLOCK).max(at / BLOCK + 1),
         );
     }
-    let mut g = guards();
+    let mut g = guards(Site::Freed);
     let first = at / BLOCK;
     let noted = [
         g.protected.range(first..).next(),
@@ -2974,7 +3135,10 @@ fn forget_views(first: usize, last: usize) {
 
 /// Tells what keeps track of what title memory shows; the guards, with no
 /// block of the range known unmapped.
-fn title_memory_changed(at: usize, len: usize) -> std::sync::RwLockWriteGuard<'static, Guards> {
+fn title_memory_changed(
+    at: usize,
+    len: usize,
+) -> Taken<std::sync::RwLockWriteGuard<'static, Guards>> {
     // A placed texture there arrives, goes or changes with no descriptor
     // written.
     crate::descriptor::host::remapped(at, len);
@@ -2982,7 +3146,7 @@ fn title_memory_changed(at: usize, len: usize) -> std::sync::RwLockWriteGuard<'s
     crate::inplace::views_gone(at, len);
     // And nothing stays in place over it.
     crate::inplace::title_memory_freeing(at, len);
-    let mut g = guards();
+    let mut g = guards(Site::Changed);
     let range = at / BLOCK..at.saturating_add(len).div_ceil(BLOCK);
     let absent: Vec<usize> = g.absent.range(range.clone()).collect();
     for block in absent {
@@ -3465,7 +3629,7 @@ mod tests {
             assert!(written.contains(&(p / PAGE + 1, now)));
             assert!(written.iter().all(|w| w.0 == p / PAGE + 1 || w.1 < now));
         }
-        assert!(!guards().held.contains(p / BLOCK + 1));
+        assert!(!guards(Site::Test).held.contains(p / BLOCK + 1));
         drop(writing);
         ask();
         assert!((0..3).all(known) == holes);
@@ -3473,12 +3637,12 @@ mod tests {
             let _changing = title_memory_remapping();
             title_memory_unmapping(p, BLOCK);
             ask();
-            assert!(!known(0) && !guards().held.contains(p / BLOCK));
+            assert!(!known(0) && !guards(Site::Test).held.contains(p / BLOCK));
         }
         ask();
         assert!((0..3).all(known) == holes);
         title_memory_freed(p, BLOCK);
-        assert!(!known(0) && !guards().held.contains(p / BLOCK));
+        assert!(!known(0) && !guards(Site::Test).held.contains(p / BLOCK));
         title_memory_unmapping(p, 3 * BLOCK);
         // SAFETY: our placeholders.
         unsafe {
@@ -3515,14 +3679,14 @@ mod tests {
         title_memory_unmapping(at, BLOCK);
         assert!(writes(at, at + BLOCK, true).is_some());
         {
-            let g = guards();
+            let g = guards(Site::Test);
             assert!(!g.protected.contains(at / BLOCK) && !g.clean.contains(at / BLOCK));
         }
         assert!(!published(at, at + BLOCK));
         // SAFETY: our view.
         unsafe { UnmapViewOfFile(view) };
         drop(changing);
-        assert!(!guards().left_alone(at / BLOCK));
+        assert!(!guards(Site::Test).left_alone(at / BLOCK));
     }
 
     /// Memory at an address where blocks were guarded or absent is not
@@ -3586,7 +3750,7 @@ mod tests {
                 "copied every time"
             );
             as_made();
-            let g = guards();
+            let g = guards(Site::Test);
             assert!(
                 holes
                     .iter()
@@ -3610,7 +3774,7 @@ mod tests {
     fn freed_memory_leaves_no_notes() {
         let p = placeholder(3);
         let noted = |block: usize| {
-            let g = guards();
+            let g = guards(Site::Test);
             let block = p / BLOCK + block;
             g.protected.contains(block) || g.clean.contains(block) || g.absent.contains(block)
         };

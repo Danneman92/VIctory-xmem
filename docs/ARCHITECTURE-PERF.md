@@ -1921,3 +1921,58 @@ ticks of the run before, so they are given a second. No copy waited a second.
 Where issue 3 stands: pool 15 is not where the card is sent; pool 7 is, for data the CPU writes each frame, at
 0.3 to 1.4 ms a frame by the floor [inference], with no change designed that the figures would carry. Nothing
 more is proposed for it.
+
+## 14. Who holds the guards' lock on the drive (issue 6 of the fork, branch `guards-lock`)
+
+The question: all threads together waited 6.3 ms a frame for the lock on the write guards (`watch.rs`, `GUARDS`)
+on the drive of a diagnostics run, where changing protections took 0.6 ms. Something holds it far longer than
+its work. The dips of the drive (windows of 23 to 27 fps with preparing at 7 to 13 ms a frame where 5 is usual)
+are what it is looked at for.
+
+### Read in source and in the last two logs, no run
+
+- The lock is a reader-writer lock. Shared takers: a title thread's fault on guarded or lazy memory
+  (`open_touched`), a refresh's guards (`guard_shared`, the submitting thread and the texture pass thread), a
+  view retired by the residency, the publishing of clean blocks. Takers alone: our writes and the kernel's
+  (`writing`, `reading`, `kernel_writing`), the card's writes, views mapped, and every unmapping, remapping,
+  freeing and allocation of title memory the runtime tells of.
+- A fault on a lazy page holds the lock shared, and its blocks' claims, while it makes the page
+  (`lazy::materialize`): that takes the lock of the memory's state (`Um::state`, which the residency holds
+  across a batch's call of the driver), asks the driver for the mapping, and, for a page with a copy on the
+  card, has the driver take the copy away. While it is held shared no one takes the lock alone, and behind a
+  thread that waits to take it alone the next shared takers wait too [inference: the lock's queue; not read in
+  the standard library's source].
+- The issue's suspect is not it: `kernel_writing` and `reading` make pages with the lock held alone, and the
+  `lazy pages:` line counts those pages: 29 in the 132 s of `play-20261203-170336` (5,986 to 6,015).
+- What the drive does have, from the same lines of that run: 39,436 pages first touched by the title (9,000
+  in the first minute, 30,500 in the second), 454,000 mappings and 455,000 unmappings of lazy views.
+- From the frame lines of the two last runs (`play-20261203-164235`, `play-20261203-170336`), walk against
+  drive: faults opened under the shared lock 1.3 to 1.9 a frame against 4.5 to 8; their wait for the lock under
+  0.2 ms a frame against 0.5 to 3 in most seconds and 10 in the worst; the longest first touch of lazy memory
+  3 to 7 ms against 18 to 43 ms in every line of the drive, with no touch waiting for a page on the move in
+  those lines; the longest single slot of the texture pass 3 to 13 ms against 25 to 55; preparing 4.6 to 5.4 ms
+  a frame against 6.2 to 12.9.
+- So a first touch takes 18 to 43 ms on the drive, several times in every 5 s, and it holds the lock shared
+  while it does. Whether it is the holder (the page's making is slow) or itself waits behind another holder is
+  not in any line: the wait is counted, the hold is not.
+
+### Built: the guards' lock by who takes it (every build)
+
+- Every taking of the lock names its place (`watch::Site`, 17 of them), and a line of the frame lines gives for
+  each, a frame: takings, ms waited, ms held, and the longest wait and hold since the last line.
+- Of the faults' holds: the wait for the blocks' claims and the making of the page, total and longest. Of every
+  page made (`lazy::make`): the wait for the memory's lock and the driver's mapping call, total and longest.
+- Cost: two readings of the clock and five atomic adds a taking.
+
+Checked offline: builds; `victory-gpu` 334 passed and the 6 known failures; the card test passes.
+
+What the run should show (one normal run; the figures were never taken, so none stand beside them):
+
+| Figure, on the drive | Expected | What it decides |
+|---|---|---|
+| The longest hold by place | a fault's, shared, at 15 ms and more in most lines [inference]; the takers alone under 2 ms | the place with the long holds is the holder |
+| Of a fault's hold | the making of the page nearly all of it; the claims little [inference] | whether the page can be made before the lock is taken |
+| Of a page's making | the wait for the memory's lock the larger part, as long as the residency's longest call of the driver (4 to 30 ms) [inference]; or the driver's mapping call | which of the two to take out of the fault's path |
+| The kernel's read and write | near none a frame | the issue's suspect, by its own count |
+| Unmappings and remappings | tens a frame, each held under 0.1 ms, their longest wait as long as a fault's hold [inference] | who the faults' holds make wait, and through them the refreshes |
+| The longest wait of a refresh's guards | as long as the longest hold above | that the dips are these waits |

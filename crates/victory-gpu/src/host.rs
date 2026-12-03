@@ -3471,6 +3471,7 @@ fn late_line(frames: f64) {
     }
     crate::port_cbv::log(frames);
     crate::watch::port_guard_line(frames);
+    crate::watch::guard_lock_line(frames);
     crate::port_journal::line(frames);
     #[cfg(feature = "diagnostics")]
     rtstamps::line(frames);

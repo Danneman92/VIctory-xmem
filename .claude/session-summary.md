@@ -9,6 +9,13 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
+- 2026-12-03, evening: issues 14 and 3 are closed, their branches merged into `main` (8af3ff0) and deleted.
+  Issue 6 of the fork (the guards' lock on the drive) is on the branch `guards-lock`, section 14 of the record.
+  Read: the issue's suspect is out (29 pages made for the kernel in 132 s); on the drive a first touch of lazy
+  memory takes 18 to 43 ms in every 5 s and holds the lock shared while it makes the page; faults under the
+  lock go from 1.5 to 4.5 to 8 a frame. Built: a line of the frame lines with every taker of the lock (takings,
+  wait, hold, longest) and the parts of a fault's hold. Open: one normal run for that line, then the fix it
+  names (section 14 has what each outcome decides).
 - 2026-12-03, later still: issue 3 of the fork, on the branch `ram-pools-card-reads` (off `floor-l2-mode2`, not
   pushed, not on `main`), section 13 of the record. Built: the `page reads:` line (`VICTORY_PAGE_READS=1`). Its
   run (`play-20261203-164235`): pool 15 is one buffer use in 9,000, so the two unbuilt changes of

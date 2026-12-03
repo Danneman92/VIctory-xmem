@@ -647,17 +647,34 @@ fn reserve(base: usize) -> bool {
     }
 }
 
+/// Since the last line: pages made ([`make`]), nanoseconds waiting for the
+/// memory's lock (`Um::state`, which the residency holds across a batch's
+/// call of the driver) and the longest such wait, nanoseconds in the
+/// driver's mapping call and the longest.
+static MAKE_TIMES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// [`MAKE_TIMES`], taken.
+pub(crate) fn make_times() -> [u64; 5] {
+    std::array::from_fn(|i| MAKE_TIMES[i].swap(0, Ordering::Relaxed))
+}
+
 fn make(entry: u64, base: usize) -> bool {
     let Some(um) = get() else {
         return false;
     };
     let id = (entry >> POOL) as usize & (POOLS - 1);
-    let memory = um
-        .state()
+    let began = crate::clock::Instant::now();
+    let state = um.state();
+    let waited = began.elapsed().as_nanos() as u64;
+    MAKE_TIMES[0].fetch_add(1, Ordering::Relaxed);
+    MAKE_TIMES[1].fetch_add(waited, Ordering::Relaxed);
+    MAKE_TIMES[2].fetch_max(waited, Ordering::Relaxed);
+    let memory = state
         .pools
         .get(id)
         .and_then(|pool| pool.as_ref())
         .map(|pool| (pool.memory, if pool.paged { pool.window } else { 0 }));
+    drop(state);
     let Some(memory) = memory else {
         return false;
     };
@@ -665,7 +682,12 @@ fn make(entry: u64, base: usize) -> bool {
         return false;
     }
     let protection = READ_WRITE | if entry & SEEN == 0 { HIDDEN } else { 0 };
-    if !um.show_as(memory, index(entry) * K64 as u64, K64, base, protection) {
+    let began = crate::clock::Instant::now();
+    let shown = um.show_as(memory, index(entry) * K64 as u64, K64, base, protection);
+    let took = began.elapsed().as_nanos() as u64;
+    MAKE_TIMES[3].fetch_add(took, Ordering::Relaxed);
+    MAKE_TIMES[4].fetch_max(took, Ordering::Relaxed);
+    if !shown {
         unsafe {
             mem::VirtualFree(
                 base as *mut c_void,
