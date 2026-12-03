@@ -17,8 +17,8 @@ else
   else crashes="none seen (the game was closed before the time was up)"; fi
 fi
 fsr="FSR (FSR 4), on Quality"
-if grep -q '^VICTORY_FSR_4K=' "$root/local/attention" 2>/dev/null; then
-  fsr="INVALID RUN: FSR 4 was turned off ($(sed -n 's/^VICTORY_FSR_4K=//p' "$root/local/attention"))"
+if grep -q '^VICTORY_FSR=' "$root/local/attention" 2>/dev/null; then
+  fsr="INVALID RUN: FSR 4 was turned off ($(sed -n 's/^VICTORY_FSR=//p' "$root/local/attention"))"
 fi
 if [ -f "$dir/screenshot.png" ]; then shot="$dir/screenshot.png (${s[width]:-?}x${s[height]:-?})"
 else shot="none saved: take one in the world at 4K with the panel showing"; fi

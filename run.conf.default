@@ -77,22 +77,8 @@ VICTORY_BVH_HARDWARE=
 # Title memory paging (0: memory stays where it starts, RAM or card).
 VICTORY_PAGES=
 
-# Paging interval in ms.
-# choices: 200|400|800
-VICTORY_PAGE_PASS_MS=400
-
-# Paging pass budget in MiB.
-# choices: 16|32|64|128
-VICTORY_PAGE_MOVE_MB=32
-
-# Adjust the paging budget using migration time and present intervals.
-VICTORY_PAGE_ADAPTIVE=
-
 # Drain occupied texture blocks under VRAM pressure.
 VICTORY_POOL_MOVE=
-
-# 0: the CPU reads title memory on the card itself (about 100 MB/s).
-VICTORY_CARD_PULL=
 
 # Also move to the card pages it was only shown, never read hot.
 VICTORY_PAGES_SEEN=
@@ -103,7 +89,7 @@ KEEP_FREE=8192
 
 # FSR 4 to the output size (needs ./setup.sh fsr4).
 # choices: quality|balanced|performance
-VICTORY_FSR_4K=
+VICTORY_FSR=
 
 # AMD frame generation on top of FSR 4.
 VICTORY_FIDELITYFX_FRAMEGEN=
@@ -121,9 +107,6 @@ VICTORY_FSR_HOST=
 
 # Log time spent in Present and DXGI display timestamps.
 VICTORY_PRESENT_TIMING=
-
-# Submit behind in-flight cross-queue fences instead of draining on the CPU.
-VICTORY_LATE_FENCE=
 
 # How far detailed models reach (0.05 to 1.0; lower: fewer draws, more pop-in).
 # choices: 0.05|0.1|0.15|0.25|0.35|0.5|0.75|1.0
