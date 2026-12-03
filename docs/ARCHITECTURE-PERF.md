@@ -2974,3 +2974,57 @@ others, and `WANT` is never taken back.
 - Not checked on this machine's settings: ray tracing (`VICTORY_BVH_BUILDER=0` here). A stage with the node
   test keeps the stretch for its own root views; what it read under another draw's stretch it no longer
   finds shown [inference].
+
+### The run with root views held to their kind and buffer (`play-20261203-231102`, go 22:12:35 UTC)
+
+24 windows, 30.3 fps, 33.4 ms a frame at 9,337 draws; preparing 6.22 ms a frame (5.54 at the median). A
+second unless said, beside the 64 MB run (`play-20261203-210227`):
+
+| Figure | Walk before | Walk | Drive before | Drive | Expected (drive) |
+|---|---|---|---|---|---|
+| Mappings | 2,390 | 2,223 | 4,201 | 4,545 | |
+| Shown at once; share of the mappings | 1,526; 64 % | 1,330; 60 % | 2,570; 61 % | 2,830; 62 % | 50 to 56 %: not so |
+| First wanted by a root buffer onward; by a view record | | 42 %; 58 % | 83 %; 17 % | 73 %; 27 % | the root kinds under 66 %: not so |
+| First wanted by a root constant buffer, or a root buffer to its end | | 0 | | 0 | some |
+| Shown when first read | 9 | 10 | 35 | 37 | 100 and more: not so |
+| Shown pages unmapped that nothing asked for | 624 | 490 | 1,280 | 1,370 | not comparable |
+| A flush: the longest hold in a 10 s line | 3 to 37 ms | | 32 to 48 ms | 34 to 44 ms | the same: held |
+| Root views looked up | | 170,100 | | 159,100 | unknown |
+| The title's buffers taken to be changed | | 1,358 | | 3,875 | unknown |
+| Ms a frame; draws | 31.7; 9,500 | | 34.9; 9,500 | 35.7; 9,145 | the same: about 1 ms more |
+| The slowest window | | | 25.6 fps | 23.9 fps | |
+
+- Nothing got better. No page shown at once lay where a constant buffer or a buffer held to its end wanted
+  first: not one in the run. The stretch onward comes first as before on the drive (2,055 pages a second
+  where about 2,130 were).
+- So the root views whose stretches cover the pages the title maps anew are of the kinds this change left
+  as they were: their address lies in no title buffer, or their stage follows addresses. Which of the two
+  the run does not say: the calls were not counted by kind, as the review of the change had asked.
+  [inference: no title buffer, since few programs here read by address with ray tracing off]
+- The expectation was wrong twice over. The pages shown did not fall as with 16 MB, because the bound never
+  applied to the views that matter; and the memo did not hold: the table of title buffers is taken to be
+  changed 1,400 to 3,900 times a second (every taking of its lock for writing counts, also for a copy
+  made), so each of 5,400 root views a frame was looked up again.
+- The drive's frame is 35.7 ms at 9,145 draws where 34.9 at 9,500 were, the slowest window 23.9 fps where
+  25.6. One run, and the run before is older than the audio DSP's convolutions; the lookups are the likely
+  part of it [inference].
+- The user's eyes: not said yet.
+- It is out: `docs/tried/root-view-extent.patch` (the three files of `crates/victory-gpu`, with the tests
+  and the two counts). `crates` is as on `main`; the game is built from it again.
+
+### Where this leaves issue 20
+
+- Settled by reading: no bound per program at translation; the stretches come from `root_word`; a root
+  view's kind and title buffer are all a draw knows.
+- Settled by the run: kind and buffer bound nothing that counts. The views behind the shown pages have no
+  buffer around them (or follow addresses), so for them the bound is in the data only.
+- Next, in order, each the user's to choose:
+  1. Which root views they are, from a log and not a session if one can say: the diagnostics build names a
+     draw's root views with their buffers (`draw.rs`, `op_text`: `root<slot>=<address> host <copy, left>`)
+     in a frame listing. If no listing of a drive is there, one diagnostics session with a count for each
+     `root_word` call by kind, by "in a title buffer" and by the pool its address lies in.
+  2. The issue's step 3 for those views: how far past the address the furthest page lies that another
+     reader names in the same frame.
+  3. The view records: they come first for 27 to 58 % of the pages shown at once and want their buffer
+     once, for good.
+  4. The kernel's pool, as the issue says.

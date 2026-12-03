@@ -2041,38 +2041,19 @@ impl State {
                 };
                 for u in &t.host.user_data {
                     if let RootType::Other(kind) = u.root {
-                        use crate::um::lazy::RootReads;
                         use victory_shader::emit::USER_ROOT_ADDRESS;
                         values[u.index as usize] =
                             if kind == USER_ROOT_ADDRESS || kind == USER_ROOT_ADDRESS + 1 {
-                                // What the program can read from the address:
-                                // anything where it follows addresses it
-                                // loads, a constant buffer's 64 KiB where
-                                // every use is one, else its buffer.
-                                let (mut used, mut writable, mut constants) = (false, false, true);
-                                for v in t
-                                    .used
-                                    .iter()
-                                    .filter(|v| v.slot == u.slot && v.root == RootType::Descriptor)
-                                {
-                                    used = true;
-                                    writable |= v.kind == ResourceType::Uav;
-                                    constants &= v.kind == ResourceType::Cbv;
-                                }
-                                let reads = if uses_memory || uses_card {
-                                    RootReads::Onward
-                                } else if used && constants {
-                                    RootReads::Constants
-                                } else {
-                                    RootReads::Buffer
-                                };
                                 self.root_word(
                                     list,
                                     compute,
                                     kind == USER_ROOT_ADDRESS,
                                     u.slot,
-                                    writable,
-                                    reads,
+                                    t.used.iter().any(|v| {
+                                        v.slot == u.slot
+                                            && v.root == RootType::Descriptor
+                                            && v.kind == ResourceType::Uav
+                                    }),
                                 )
                             } else {
                                 self.host_word(compute, kind, u.slot, u.dword, memory.as_ref())
@@ -2267,7 +2248,6 @@ impl State {
         low: bool,
         slot: u8,
         writable: bool,
-        reads: crate::um::lazy::RootReads,
     ) -> u32 {
         let Some(&Root::View(address)) = self.roots_ref(compute).get(usize::from(slot)) else {
             return 0;
@@ -2277,9 +2257,7 @@ impl State {
             crate::um::cpu_pointer(address, 1, "writable pointer in root constants");
         }
         let address = if address == 0 || ((!cpu || writable) && crate::um::covers(address, 4)) {
-            crate::um::lazy::want_root(address as usize, reads, || {
-                crate::shadow::left_in_buffer(address)
-            });
+            crate::um::lazy::want_onward(address as usize, crate::um::lazy::Who::Root);
             address
         } else {
             *self.root_side.entry(address).or_insert_with(|| {

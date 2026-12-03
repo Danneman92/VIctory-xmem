@@ -11,13 +11,15 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 - 2026-12-03, issue 20: on the branch `root-view-extent` (off `main`, not pushed), section 17 of the record.
   Read: every root view's address goes to its program as host words and is read with no end emitted; the
-  translator knows no size; the stretches come from `draw.rs` `root_word` alone. Built: `lazy::want_root`
-  wants 64 KiB for a constant buffer, to the title buffer's end for another view, the stretch onward where
-  no buffer holds the address or the stage follows addresses. Tests pass (the known 6 fail, the two card
-  tests pass), the game is built from the branch. Not expected to move the stalls: from 1 GiB to 16 MB the
-  pages shown fell by a tenth, the view records keep the addresses wanted. Next, the user's to choose: one
-  measured run for where root views lie and whether it looks right (expected figures in the record; the
-  line counts the buffer lookups, which may cost frame time), then the view records' once-only wants.
+  translator knows no size; the stretches come from `draw.rs` `root_word` alone. Built and run
+  (`play-20261203-231102`): a root view wanted 64 KiB as a constant buffer, to its title buffer's end as
+  another view, the stretch where no buffer holds it or the stage follows addresses. Nothing got better: no
+  page shown at once lay under the two new kinds, the stretch onward came first as before, the memo was
+  emptied 1,400 to 3,900 times a second (5,400 lookups a frame) and the drive's frame was about 1 ms
+  slower. It is out (`docs/tried/root-view-extent.patch`); `crates` is as on `main`. The branch holds the
+  record only. Open, in order: which root views lie in no title buffer (a frame listing of the diagnostics
+  build, or one session with counts by kind and pool); how far another reader names pages past them; the
+  view records' once-only wants; the kernel's pool. The user has not said what the run looked like.
 - 2026-12-03, last: two changes of others are on `main` and pushed (5cd4c31), section 16 of the record. Pull
   request 19 of the fork merged and closed (the audio DSP's mono convolutions are computed: radio, phone,
   reverbs; `VICTORY_DSP_DUMP=1`), and kroeeee-eeee's 560437d picked with `-x`
