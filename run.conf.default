@@ -77,6 +77,11 @@ VICTORY_HDR=
 # choices: 400|600|800|1000|1500|2000
 VICTORY_HDR_NITS=1000
 
+# Guard pixel quad reads from lanes that did not run the block; 2: also the
+# pixel swizzle quad reads.
+# choices: 1|2
+VICTORY_QUAD_GUARD=
+
 # Ray tracing (0: off).
 VICTORY_BVH_BUILDER=1
 
