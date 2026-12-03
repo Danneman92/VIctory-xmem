@@ -2290,3 +2290,34 @@ drive lower in most lines; fewer lines with a flush over 30 ms; preparing not hi
 - The priority change is out: `docs/tried/residency-normal-priority.patch`. No figure of this run speaks for it.
 - What is left is the largest in sum of the lock's line: the copies taken away, 1.1 to 2.2 s waited in every
   10 s of the drive, each a walk over every range shown to the card.
+
+### Built: a copy is taken away without the walk over every shown range (`patches/mesa.patch`, winsys only)
+
+From the driver's lines of `play-20261203-191915`, in 10 s of the drive: 683 to 994 copies taken away under
+1.2 to 1.7 s of the lock held, and 745 to 924 pages moved in 32 to 36 batches with 125 to 144 ms "pointing GPU
+addresses at the new frames"; 4,400 to 5,300 `GEM_VA` calls for both, 2.7 a page. A batch walks the shown
+ranges once, a copy taken away once for each page. [inference from those figures: a walk is about 1.4 ms and a
+`GEM_VA` call about 0.05 ms; the walk was not timed by itself.]
+
+- Each buffer keeps the ranges that show it, by where in it they begin (`um_shown_by_offset`, a second tree
+  node in each range), and the longest such range ever put in (`um_shown_longest`).
+- `radv_amdgpu_um_reshow_pool` reads the pool's ranges from `low - um_shown_longest` to `high` and no others.
+  The same `GEM_VA` calls are made, in the order of the pool's offsets.
+- Every put and take of a shown range goes through `radv_amdgpu_um_shown_link` and `_unlink`. A buffer that
+  goes drops its ranges from its own tree, not by a walk over all.
+- Without `keep` (ranges not kept, the title's aliases walked) nothing changes.
+- Checked: the two card tests pass (`pages_move_between_ram_and_card_with_their_bytes`,
+  `pages_get_a_copy_on_the_card_and_lose_it`: the card reads what the CPU wrote after a copy went);
+  `victory-gpu` fails its known 6. The pipeline key is unchanged.
+
+Expected of the run, beside `play-20261203-191915`, on the drive in 10 s:
+
+| Figure | The run before | Expected |
+|---|---|---|
+| Copies taken away: ms the lock is held | 677 to 1,689 | under 200 |
+| Copies taken away: ms waited behind others | 322 to 2,204 | under 500 |
+| A map: ms waited | 275 to 760 | less than half |
+| A move's swap: ms held | 117 to 151 | lower |
+| A flush's longest hold | 31 to 55 ms | the same: not this change |
+| Frame time at 9,500 draws, drive | 36.1 ms | the same or a little lower |
+| The slowest window | 21.9 fps | not lower |

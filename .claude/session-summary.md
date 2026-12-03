@@ -19,9 +19,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   staging blocks stay 120 s (`Pool::lingering`; makings 53 to 28 in the trace at 20 s, the blocks steady at
   2.4 GB at 120 s). Tried and out: the residency's thread at normal priority
   (`docs/tried/residency-normal-priority.patch`). The untraced run of both (`play-20261203-191915`) moved no
-  figure of the frame or of the driver's lock line. Next, begun: a copy taken away without the walk over every
-  shown range (`radv_amdgpu_um_collapse`, `radv_amdgpu_um_reshow_pool` in `patches/mesa.patch`), 1.1 to 2.2 s
-  waited in every 10 s of the drive. Issue 18 has no comment yet.
+  figure of the frame or of the driver's lock line. Built after it, run pending: a copy taken away without the
+  walk over every shown range (a per-buffer index of the shown ranges in `patches/mesa.patch`, winsys only;
+  card tests pass), 1.1 to 2.2 s waited behind those walks in every 10 s of the drive; the expectation is in
+  the record. Issue 18 has no comment yet.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the
