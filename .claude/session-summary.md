@@ -9,6 +9,15 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
+- 2026-12-03, end: `setup.sh` stopped a user at the Mesa step with a hash that was this patch's own: a plain
+  `git diff` shortens object names by the checkout's size (7 digits here, 8 there). `radv_compiler` now
+  writes the diff with full names and fixed options; the check hash is b9ff86045cb41bb1, the id RADV keys
+  on is unchanged (0e9a395, on `main`, pushed). Gotcha: never hash a plain `git diff`.
+- A user's logs of an RX 9060 XT 16 GB were read (`~/Downloads/play-20261203-185231.log` holds all three
+  sessions; medium preset, 1440p, FSR balanced, 33 ms): at the cap in 60 % of the windows; in heavy scenes
+  25.9 fps, 39.5 ms at 8,250 draws with the card 98 % busy; the card's memory down to 0.8 GB free and
+  textures late by seconds. Their driver printed no lock line and the stretch was 1 GiB: a build older than
+  `main`, the Mesa step having stopped. Nothing of it is in the record: no run of ours.
 - 2026-12-03, issue 20 (open; its record is on `main`, the branch is gone), section 17 of the record.
   Read: every root view's address goes to its program as host words and is read with no end emitted; the
   translator knows no size; the stretches come from `draw.rs` `root_word` alone. Built and run
