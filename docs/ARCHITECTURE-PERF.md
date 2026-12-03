@@ -3094,6 +3094,8 @@ this fork's source, commit by commit, and is listed with what it would take.
 
 ### Not taken, with what each would take
 
+What could still be taken is kept as issue 21 of the fork, in the order it looks worth it.
+
 - A round of its own, the user's to decide: e5243e4 with f0fc990. A wave32 pixel or vertex program's lane
   numbers and masks are the console's in the host's waves of 64. RADV gives pixel programs waves of 64 on
   this card (`radv_physical_device.c`, `ps_wave_size`; the log's `host wave lanes min=32 max=64`), so it

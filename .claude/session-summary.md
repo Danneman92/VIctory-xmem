@@ -9,7 +9,7 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
-- 2026-12-04: upstream's fourth round is on the branch `upstream-1204` (not pushed, not on `main`), section
+- 2026-12-04: upstream's fourth round is on `main` and pushed (the branch `upstream-1204` is gone), section
   18 of the record. `origin/main` went 842767a to 1152b9c, 73 commits; 26 are picked with `-x`: input, the
   DualSense additions, the menu in sections with `F10`, HDR (`VICTORY_HDR=1`), the first-run flow, the warm
   fixes (8 workers where 10), Series S, `tools/backup-saves.sh`, and for the frame ba02ef7 (the guards'
@@ -19,10 +19,11 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   driver's lock 153 ms (not from a pick [inference]); allocators are made again for age 42 times a second
   with the switch off. The run with `VICTORY_KEEP_HOST_BUFFERS=1` (`play-20261204-002810`): no allocator
   made again, the frame and a flush's usual holds unchanged (29 to 56 ms), the 153 ms did not come again
-  (nor in 12 of 13 runs before); the switch stays off. Open, the user's to choose, in order: `main` on to
-  the branch; a translator
-  round for e5243e4 (the blinking bands on glass at their cause; a new key for every shader, `shaders`
-  and `warm`); the port of 34b9685 and e09d42e to the records' copy. Gotchas: `run.conf.default` is ported
+  (nor in 12 of 13 runs before); the switch stays off. What was left out and could still be taken is
+  issue 21 of the fork, in order: a translator round for e5243e4 (the blinking bands on glass at their
+  cause; a new key for every shader, `shaders` and `warm`); the port of 34b9685 and e09d42e to the
+  records' copy; the rest. Nothing of it is in progress. Not reported by the user: how the menu in
+  sections looked in play. Gotchas: `run.conf.default` is ported
   by hand (rows only for switches in this tree; a test of `victory-core` wants a label on every row);
   `docs/CHANGES-FROM-UPSTREAM.md` is of 2026-12-02 and says the menu is not here.
 - 2026-12-03, end: `setup.sh` stopped a user at the Mesa step with a hash that was this patch's own: a plain
