@@ -400,7 +400,7 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `NOSAM=1` | RADV keeps its command buffers and uploads in system memory (`RADV_PERFTEST=nosam`). Off by default: the picture flickers less without it |
 | `KEEP_FREE=<MiB>` | RAM left to the system when the game's memory cap is set (8192) |
 | `MUTE=1` | No sound |
-| `LSFGVK_PROFILE=<profile>` | [lsfg-vk](https://lsfg-vk.dev) 2.x frame generation with that profile of its `conf.toml` (`LSFG_PROCESS=<entry>` for lsfg-vk 1.0). Off by default |
+| `LSFGVK_PROFILE=<profile>` | [lsfg-vk](https://lsfg-vk.dev) 2.x frame generation with that profile of its `conf.toml` (`LSFG_PROCESS=<entry>` for lsfg-vk 1.0; `run.sh` then sets `VICTORY_LSFG_V1_BRIDGE=1`, which gives the game's Vulkan device the surface and swap chain extensions that version looks for). Off by default |
 | `VICTORY_MENU=0` | No settings menu on `F1`. Its rows, descriptions and defaults come from `run.conf.default`; it edits `run.conf`. In it, `F10` saves and restarts the game |
 | `VICTORY_PANEL=full` | The performance panel: `full`, `compact`, `fps` or `off` (`F3` hides it, `Shift+F3` steps through) |
 | `VICTORY_LOG=info` | Log level: `info`, `warn`, `error`, `off` |
@@ -413,14 +413,16 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `VICTORY_FSR_HOST=1` | Without `VICTORY_FSR`: PC FSR 4 serves the title's own upscaling at its own sizes, on any profile |
 | `VICTORY_UI_PLANE=3840x2160` | The interface on a 4K plane of its own over the scene, with FSR too. **Set it whenever frame generation is on**: without it the interface glitches. At `VICTORY_OUTPUT=1920x1080` without FSR a split plane is on by default (`VICTORY_UI_PLANE=0` for none) |
 | `VICTORY_PILLARBOX=1` | With `VICTORY_FULLSCREEN=1`: black bars on a screen that is not 16:9 |
+| `VICTORY_HDR=1` | HDR10 output: the game is told the display is HDR (`VICTORY_HDR_NITS`, 1000, is the peak brightness it is told) and presents PQ/BT.2020. Needs an HDR display and a surface that presents HDR (e.g. `gamescope --hdr-enabled`); without one the log says so and the frame goes out as SDR. Off by default; not tried on the test machine |
 | `VICTORY_KBM_PC=1` | PC-style keyboard and mouse layout (`VICTORY_MOUSE_SENS`, `VICTORY_MOUSE_INVERT_Y=1`); see [docs/CONTROLS.md](docs/CONTROLS.md) |
-| `VICTORY_DUALSENSE=1` | DualSense on USB: light bar, adaptive triggers and haptics as the PS5 build sends them (`VICTORY_HAPTICS_GAIN_DB`, 8) |
+| `VICTORY_DUALSENSE=1` | DualSense on USB: light bar, adaptive triggers and haptics as the PS5 build sends them (`VICTORY_HAPTICS_GAIN_DB`, 8), with its notch on R2 in vehicles, its split of rumble between the motors and vibration per zone (`VICTORY_PAD_EFFECTS_LOG=1` logs each change of a trigger's effect) |
 | `VICTORY_DUALSHOCK=1` | DualShock 4: light bar colours |
 | `VICTORY_RUMBLE_GAIN=2` | Controller motor strength (0.5 to 8); `VICTORY_DUALSENSE_RUMBLE=0` leaves a Sony controller's motors alone |
 | `VICTORY_LOD_SCALE`, `VICTORY_SMALL_CULL`, `VICTORY_VEHICLE_LOD_BIAS` | How far detailed models reach (0.05 to 1.0), when small objects are left out (1.0 to 16.0), how soon far vehicles are simplified. Fewer draws, more pop-in |
 | `VICTORY_LOW_SHADOWS`, `VICTORY_SHADOW_CASCADES`, `VICTORY_SHADOW_DIST`, `VICTORY_GRASS_SHADOWS`, `VICTORY_SHADOW_EXTRAS`, `VICTORY_LOW_VOLUMETRIC`, `VICTORY_VOLUMETRIC_QUALITY`, `VICTORY_TREE_QUALITY`, `VICTORY_TREE_TESS`, `VICTORY_FOLIAGE_TIER`, `VICTORY_TESS_LOW`, `VICTORY_ITER_TIER`, `VICTORY_WORLD_DIST_SCALE` | The engine's own shadow, volumetric, foliage and world distance settings; values and what each does are in `run.conf.default`. Unset: the title's own |
 | `VICTORY_GLASS_DITHER_OFF=1`, `VICTORY_GLASS_DIRT_OPACITY=0.4`, `VICTORY_KILL_CONTINUE=1` | House window glass: no stripes that blink every other frame, no grey drips, no frosted-glass lines. Each changes the shader cache key. Off by default |
-| `VICTORY_WARM_JOBS=<n>`, `VICTORY_WARM_SYNC=1` | Processes that prepare pipelines (two thirds of the processors, at most 16); sync each prepared file to the disk as before |
+| `VICTORY_WARM_JOBS=<n>`, `VICTORY_WARM_SYNC=1` | Processes that prepare pipelines (half the processors, at most 16; lower it if preparing stalls); sync each prepared file to the disk as before |
+| `VICTORY_KEEP_HOST_BUFFERS=1` | Off by default, experimental. Command memory of the host's lists is kept instead of made again after 60 s, while the card's memory is within its budget: fewer buffers made and closed in the driver while playing. Not measured on the test machine |
 | `VICTORY_BENCH=rt`, `VICTORY_BENCH=nort` | A benchmark run with fixed settings (4K, FSR quality, ray tracing on or off) that closes itself after `VICTORY_BENCH_MINUTES` (5); results in `local/benchmark/`. The `F1` menu's benchmark rows start the same run |
 | `VICTORY_KEYS_FILE=<file>` | Diagnostics build: holds the keys the file names, to drive a running game from a shell |
 | `VICTORY_DSP_DUMP=1` | Saves each distinct impulse response the game hands the audio DSP (phone and radio voices, reverbs) to `local/dsp/`, for `tools/dsp-ir.py` to work out their layout |

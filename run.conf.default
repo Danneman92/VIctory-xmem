@@ -68,8 +68,9 @@ VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=
 VICTORY_UI_PLANE=
 
 # HDR10 output: the game is told the display is HDR and renders PQ/BT.2020.
-# Decided at start; needs an HDR display shown through gamescope --hdr-enabled
-# (xmem.sh hdr). Peak brightness told to the game: VICTORY_HDR_NITS (1000).
+# Decided at start; needs an HDR display and a surface that presents HDR
+# (e.g. gamescope --hdr-enabled), else the frame goes out as SDR.
+# Peak brightness told to the game: VICTORY_HDR_NITS (1000).
 # label: HDR output
 VICTORY_HDR=
 

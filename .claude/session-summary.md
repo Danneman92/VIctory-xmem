@@ -9,6 +9,18 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
+- 2026-12-04: upstream's fourth round is on the branch `upstream-1204` (not pushed, not on `main`), section
+  18 of the record. `origin/main` went 842767a to 1152b9c, 73 commits; 26 are picked with `-x`: input, the
+  DualSense additions, the menu in sections with `F10`, HDR (`VICTORY_HDR=1`), the first-run flow, the warm
+  fixes (8 workers where 10), Series S, `tools/backup-saves.sh`, and for the frame ba02ef7 (the guards'
+  lock taken 256 blocks at a time in a remap), 0e8e798 (`VICTORY_KEEP_HOST_BUFFERS=1`, off) and cd62376.
+  Builds; the suites fail their known sets only; the card test passed. No measured run yet: its expected
+  figures are in section 18, beside `play-20261203-210227`. Open, the user's to choose, in order: the run
+  of the branch; one run with `VICTORY_KEEP_HOST_BUFFERS=1` (section 15's makings and closes); a translator
+  round for e5243e4 (the blinking bands on glass at their cause; a new key for every shader, `shaders`
+  and `warm`); the port of 34b9685 and e09d42e to the records' copy. Gotchas: `run.conf.default` is ported
+  by hand (rows only for switches in this tree; a test of `victory-core` wants a label on every row);
+  `docs/CHANGES-FROM-UPSTREAM.md` is of 2026-12-02 and says the menu is not here.
 - 2026-12-03, end: `setup.sh` stopped a user at the Mesa step with a hash that was this patch's own: a plain
   `git diff` shortens object names by the checkout's size (7 digits here, 8 there). `radv_compiler` now
   writes the diff with full names and fixed options; the check hash is b9ff86045cb41bb1, the id RADV keys

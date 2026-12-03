@@ -3033,3 +3033,124 @@ second unless said, beside the 64 MB run (`play-20261203-210227`):
   3. The view records: they come first for 27 to 58 % of the pages shown at once and want their buffer
      once, for good.
   4. The kernel's pool, as the issue says.
+
+## 18. Upstream, fourth round (branch `upstream-1204`)
+
+Upstream `origin/main` went from 842767a to 1152b9c: 73 commits besides merges. Each was tested alone against
+`main` (`git merge-tree`: 14 clean, 59 with conflicts, most of them the README, `docs/SETTINGS.md` which is
+not here, or the translator's version line). What is for the player was taken; the rest was read against
+this fork's source, commit by commit, and is listed with what it would take.
+
+### Taken, cherry-picked with `-x` (26)
+
+- Input (PR 280): 17484c0, 13d661b, 8dfd924 (a plane's controls on A/D/I/J/K/L, only where a plane is
+  flown), 50861c5 (yes and no in the footer's dialogs on Space, Enter, Backspace, Esc).
+- DualSense: e0a1809 (the PS5 build's notch on R2 in vehicles, its split of rumble between the motors,
+  vibration per zone; `VICTORY_PAD_EFFECTS_LOG`). Installs only with `VICTORY_DUALSENSE=1`.
+- The menu: 9eab099 (Left, Right or Del on an action row crashed), cebdfc9 (`F10` saves and restarts),
+  917e2d9, 4893319 (a row for `VICTORY_QUAD_GUARD`), 063178e (benchmark rows), e59b686 (sections, names for
+  the rows, three lines of description).
+- Picture: f3520eb (`VICTORY_HDR=1`, HDR10; off by default).
+- Starting: 62b6424 (a second `run.sh` while one runs says so and exits), decc172 (under 20,000 known
+  pipelines the game opens once to learn them, restarts and prepares), bf82ac5 (a preparing worker has
+  300 s to start: ten started at once took 55 s each upstream and each one's first pipeline was written
+  off as bad for good), cbeb035 (preparing takes half the processors where two thirds: 8 where 10 on this
+  PC's 16 threads; upstream's issue 325 has 12 processes stalling and 8 not on an RX 7900 XT), 1d234cc
+  (pipeline loads of different names no longer wait for each other on one of 64 locks).
+- Series S and small machines: 3748508 (the title's own upscaler there), 5aa9942 (its output is 1920x1080
+  unless set: at 2560x1440 the title stopped while starting), 48c465c (`VICTORY_TILE_HEAP_MB`, off by
+  default: Series X with a smaller streaming heap, for 16 GB of RAM).
+- Other devices: b9fcd5c (an integrated Radeon where there is no other card; this PC's card is still taken
+  first), eefbc45 (`VICTORY_LSFG_V1_BRIDGE`, set by `run.sh` with `LSFG_PROCESS`: lsfg-vk 1.0).
+- `tools/backup-saves.sh` of 45591b0 (its `update.sh` part is left out: `update.sh` is not here).
+- For the frame, each read against this fork's source first:
+  - ba02ef7: `watch::guard_shared` takes the guards' lock for 256 of a remap's blocks at a time where it
+    held it for all of them. Upstream measured one hold of 167.5 ms and the lock's time a minute at 907 ms
+    where 3,027 were (RX 7800 XT). The one hold was still here (section 14 changed the fault's side); its
+    run found no hold of this kind over 5.5 ms on the drive, so this bounds a worst case that the route
+    did not show. Ported: the fork's `guards_timed(Site::Came)` kept.
+  - 0e8e798: `VICTORY_KEEP_HOST_BUFFERS=1`, off by default: host lists' command memory is not made again
+    after 60 s while the card's memory is within its budget. It is what section 15 names as the remedy for
+    makings and closes of buffers in play (350 to 2,700 made and 210 to 2,600 closed in 5 s on the drive,
+    45 sleeps in the kernel's pool); upstream counted 50 to 90 allocators made again a second. Not run
+    here: the next measured item, one run with the switch beside one without.
+  - cd62376: the histogram of indirect ranges is not kept when its report is off. Nothing at
+    `VICTORY_LOG=info`, which is this PC's.
+
+### Fitted to this fork
+
+- The README is ours: the rows of its table and its paragraphs on a first start and on saves were written
+  by hand in each pick. `docs/SETTINGS.md` is not here and its hunks were left out.
+- `run.conf.default` is upstream's with its sections and names, without the rows of switches that are not
+  in this tree (`VICTORY_PAGE_PASS_MS`, `VICTORY_PAGE_MOVE_MB`, `VICTORY_PAGE_ADAPTIVE`, `VICTORY_CARD_PULL`,
+  `VICTORY_CARD_PULL_BATCH`, `VICTORY_LATE_FENCE`, `VICTORY_GPU_GUARD`, `VICTORY_GPU_GUARD_PERCENT`,
+  `VICTORY_RAM_GUARD_STALL`, `VICTORY_STEAMDECK`, `VICTORY_PARTS_ONE_CALL`, `VICTORY_RECORD_PLACES`,
+  `VICTORY_RECORD_RANGES`, `VICTORY_UNIFORM_GUEST_LOADS`, `VICTORY_CLUSTER_GUEST_LOADS`,
+  `VICTORY_HEAP_SPAN_INDEX`, `VICTORY_BAKE_SOURCES_ONLY`, `VICTORY_BVH_LOOKAHEAD`), with `VICTORY_FSR` where
+  upstream has `VICTORY_FSR_4K` and this fork's words on the three settings of frame generation. It gains
+  rows that were missing here: `VICTORY_AMBIENT_ALPHA`, `VICTORY_SKIP_INTRO`, `VICTORY_KEEP_HOST_BUFFERS`.
+- The panel keeps naming FSR by `VICTORY_FSR` (cacaae1 is not taken).
+- `run.sh`: the guard against a second run sits after this fork's `stop` line for a missing game.
+
+### Not taken, with what each would take
+
+- A round of its own, the user's to decide: e5243e4 with f0fc990. A wave32 pixel or vertex program's lane
+  numbers and masks are the console's in the host's waves of 64. RADV gives pixel programs waves of 64 on
+  this card (`radv_physical_device.c`, `ps_wave_size`; the log's `host wave lanes min=32 max=64`), so it
+  applies here. Upstream names the dark bands on window glass that blink every other frame as what it
+  mends: what `VICTORY_GLASS_DITHER_OFF=1` hides. It merges but for the version line, and gives every
+  shader a new key: `./run.sh shaders` and `warm` for everyone who updates. In the same round, free then:
+  da45c04, 8b4ec00, and the three left out before (47f5223, 36df108, ca165e7).
+- Worth a port and one run, off by default: 34b9685 and e09d42e (`VICTORY_RECORD_PLACES`,
+  `VICTORY_RECORD_RANGES`): a view's record carries its table places and a buffer's range, so a program
+  reads them where it hashed the key and read the table's row. It is the resolved-record chain section 10
+  sized on the floor and dropped for its cost to build (0.1 to 0.67 ms a frame). Upstream's figures are
+  instruction counts on RADV (scalar ALU 631 to 487 in a pixel program), no frame time. The port: both read
+  the record's words 4 to 7 at the title's address past this fork's copy of the records
+  (`records_copied`), so the read must follow the copy; 18eab93 needs 36df108. A new key only when set.
+  It gives no bound for a root view (issue 20): a root view passes no record.
+- Worth a look, off by default: a2c8b12 with 83cfa8a (`VICTORY_BAKE_SOURCES_ONLY`: before a bake only the
+  bake's own sources are prepared). They merge as a pair; with the switch off the pass before a bake is
+  still split in two calls, so it is not free of risk. Upstream has no figure.
+- A port of 15 lines, low: 0b3d415. `residency::tick` here fills its candidate lists on every 200 ms tick
+  and uses them on one tick in five. The residency's cost in the record is moving, not planning.
+- Here already, done another way: 294219a (`VICTORY_PARTS_ONE_CALL`; this fork's `VICTORY_ONE_EXECUTE`, on
+  by default since 552c9f0), 00e353f (the texture queue's index by due frame; here nearly all slots are
+  due and the handed order of 31b4d15 took the walk off the frame, section 10), 3c3c20e (the view heap's
+  spans; here the packed index of 91ad4ca), d094c72 and dfb517c (as many streaming workers as processors:
+  `VICTORY_DSTORAGE_WORKERS=16` does it here without code; 8 by default).
+- Ray tracing only, which is off on this PC (`VICTORY_BVH_BUILDER=0`): c7b4e1e, e7e7bb4, a5afe77 (they
+  patch 2039e43 and 8aec563, which are not here), 2533c7c, 085634f, 8e77827, 28c280c, 076a19b, 1fc6138,
+  9a4c8c6, d14c4c3, 44f5b82, 70caaf5, 6218c91 and fda8fa0 (the benchmark of memory paths). 2533c7c, 8e77827
+  and 076a19b merge clean, should the ray tracing files be kept near upstream.
+- Not for this fork: `pull.rs` (f6ca8d3, 9b660b7, 6064c04), the memory guard for 16 GiB hosts (5ea8221,
+  128cb86, 1cc1cd7; 89e407f was left out before), `update.sh` (383b18c, ecc2ec1), 7b38ade (the `deps` and
+  `local` links were never tracked here), 3b73abe (RADV: an alias made twice is kept; here an alias is
+  made once at its bind [inference], and the function it patches is rewritten), 2951045, d192205, the
+  three repairs of a doubled version line (fdfc125, 966784d, 766997b).
+- Left for the user: cacaae1 (FSR 3.1 where the card has no FSR 4.1). It also hands the upscaler no
+  allocator of the title's any more, on the FSR 4 path that works here, and its panel hunk is against
+  upstream's `VICTORY_FSR_4K`. 7156c9e (the display pool sized once for a set interface plane): no account
+  of what it mends, and it rewrites `resolution.rs` around upstream's FSR, which is not this fork's.
+
+### Checked
+
+- The game and the test binaries of `victory-gpu`, `victory-hle`, `victory-core` and `victory-loader`
+  build.
+- `victory-gpu`: 350 passed, 6 failed, the known six. `victory-hle`: 166 passed, 5 failed, the known five.
+  `victory-core`: 35 passed (the menu's, with `every_real_setting_has_a_name_and_a_section` on this
+  fork's `run.conf.default`). `victory-loader`: 83 passed. The card test passed.
+- Not tried: the menu's new look and `F10` in the game, the first-run flow (99,323 pipelines are known
+  here, so it does not start), HDR, the DualSense additions, the plane's keys, Series S.
+
+### What the run should show
+
+With `run.conf` as it is, beside `play-20261203-210227` (`main`, the stretch at 64 MB), walk / drive:
+
+| Figure | `-210227` | Expected |
+|---|---|---|
+| frame time at 9,500 draws | 31.7 / 34.9 ms | the same: no pick changes what a frame does but ba02ef7, and the menu's draw when it is open |
+| the slowest window of the drive | 25.6 fps | the same |
+| the guards' lock, waits a frame; the longest | 0.21 ms; none over 6 ms (`play-20261203-173829`) | not above; the `Came` site's longest hold not above its own before [inference: the route showed no long hold there] |
+| a flush: the longest hold in a 10 s line | 32 to 48 ms on the drive | the same: `VICTORY_KEEP_HOST_BUFFERS` is not set |
+| seen | | the `F1` menu in sections with names; nothing else |
