@@ -9,6 +9,13 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
+- 2026-12-03, last: two changes of others are on the branch `take-dsp-libdeflate` (off `main`, not pushed, not
+  on `main`), section 16 of the record. Pull request 19 of the fork merged (the audio DSP's mono convolutions
+  are computed: radio, phone, reverbs; `VICTORY_DSP_DUMP=1`), and kroeeee-eeee's 560437d picked with `-x`
+  (`VICTORY_DSTORAGE_LIBDEFLATE=1`, off by default, new C dependency libdeflate 1.26.1). Both build;
+  `victory-hle` fails its 5 known only; the game is built from the branch. No measured run: the user verifies
+  in play, then says whether `main` moves on to it (pushing `main` closes the pull request as merged).
+  Not measured here: frame time with the convolutions on the audio thread; libdeflate's gain on this machine.
 - 2026-12-03, night: issue 18 is closed and merged; its follow-up is issue 20 of the fork. Section 15 of the
   record has every step. What a first touch (and everything else that touches GPU memory) waits for: a
   `GEM_VA` call asleep in the kernel's pool of command memory for page table updates (`amdgpu_sa_bo_new`,

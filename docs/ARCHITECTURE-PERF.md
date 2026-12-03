@@ -2850,3 +2850,41 @@ Solved: stalls by staging blocks made in play (13 to 3 on a drive); the lock hel
 1,107 ms in 10 s to 16 to 66). Not solved: the stalls where a `GEM_VA` call waits for the kernel's pool of
 command memory, 45 on a drive. What is left for them is issue 20 of the fork (how far a shader reads past a
 root view's address) or the kernel's pool made larger.
+
+## 16. Taken from others: the audio DSP's convolutions and libdeflate for DirectStorage (branch `take-dsp-libdeflate`)
+
+No measured run: the user verifies both in play.
+
+### Taken
+
+- Pull request 19 of the fork (JoshuuDev, 337661e and e942fb1), merged as it is (cd2d23c; its base 8e89b9e is
+  in `main`, no conflict). `VICTORY_DSP_DUMP=1` saves the impulse responses the title hands the audio DSP to
+  `local/dsp/`; mono convolutions are computed from them (`crates/victory-hle/src/modules/dsp/convolve.rs`),
+  where short ones passed the input through five times louder and the rest gave silence. On by default. Its
+  account is in `docs/CHANGES-FROM-UPSTREAM.md` ("Audio").
+- kroeeee-eeee/RDNA-proton-line 560437d, picked with `-x` (f3acf7a): `VICTORY_DSTORAGE_LIBDEFLATE=1` inflates
+  DirectStorage's zlib streams with libdeflate in one call. Off by default: nothing changes until the switch
+  is set. A new C dependency (`libdeflater` and `libdeflate-sys`, pinned to 1.26.1 in `Cargo.lock`). Ported
+  by hand: the README, which differs there (the row is beside `VICTORY_DSTORAGE_ORDER`, and says whose the
+  figures are).
+
+### Checked
+
+- Read: both diffs whole. A stream's block length reaches the FFT only as 0x200 or 0x400 (`dsp::valid`), so
+  its power-of-two assertion cannot fail. `libdeflate-sys`'s `build.rs` compiles libdeflate's eleven C files
+  with `cc` and copies a header: no network, no process.
+- `PKG=victory-hle ./build.sh test --lib --no-run` and `PKG=victory ./build.sh build` pass with `--locked`
+  (clang-cl compiles libdeflate against the SDK there is).
+- `victory-hle` under Wine: 166 pass, the 5 known fail, no other. The new tests pass (four of `dsp`, two of
+  `dstorage`). `a_block_of_a_long_reverb_costs`: 0.058 ms a block of 21.3 ms here (0.051 in the pull request).
+- `victory-gpu` was not run: neither change touches it.
+
+### Not measured here
+
+- The libdeflate figures are its author's, on another machine and route (a 30 s flight: frame 24.8 ms where
+  28.1 to 28.3 were, 1 % low 11.1 to 11.4 fps where 9.9 to 10.1). What it does on this machine's walk and
+  drive is not known; a flight streams more than they do [inference].
+- The convolutions run on the title's audio thread: about 1.3 ms of every 21.3 ms with 25 streams open
+  [inference: the pull request's estimate from the time per stream]. Whether the frame moves is not measured.
+- Open in the pull request: the output level (the radio's band comes out near +15 dB and is no longer clamped
+  to 1; not compared with a console), and the header words after `0xfffface1`.
