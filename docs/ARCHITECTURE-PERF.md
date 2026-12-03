@@ -2373,5 +2373,9 @@ Looked into after the user's report, no run:
 - It is out all the same: no figure of the frame got better, the 1 ms left of a copy taken away is the kernel's
   calls, which an index cannot shorten, and the user saw faults. `patches/mesa.patch` is as it was at 84c27eb;
   Mesa is rebuilt, the two card tests pass.
-- Not settled: whether the staging blocks that stay (84c27eb) have a part in what the user saw. It takes the
-  user's eyes: one run as it is now.
+- Settled by the user's eyes, two starts of the game without a measured run: with the index out and the
+  staging blocks that stay, still much flicker ("hesitantly less"); with the staging change out too (the code
+  of `play-20261203-175403`), the same flicker. So neither change of this section makes it. Where it comes
+  from is open: it may have been there before today, or come with something merged earlier (the page made
+  before the guards' lock, 70575d5; the tables' marks, 9561dae; upstream's picks) [inference: not looked into].
+  The staging change is back in.

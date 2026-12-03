@@ -23,8 +23,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   ranges in the driver (`docs/tried/radv-shown-index.patch`; run `play-20261203-193128`): a copy taken away
   holds the lock 1.1 ms where 1.5, the frame the same, the slowest window 20.6 fps, and the user saw more
   flicker and texture faults. The index was checked against the walk (3 million random steps, the same
-  ranges); no cause for the faults was found. Not settled: whether the staging blocks that stay have a part in
-  them (ask the user what he sees in a run of the branch as it is). What is left of the lock is the number of
+  ranges); no cause for the faults was found. Two starts by the user after it: the flicker is there with the
+  index out, and the same with the staging change out too, so neither makes it; the staging change is back
+  in. Open: where the flicker comes from (before today, or 70575d5, 9561dae, upstream's picks; not looked
+  into; a spot where it shows every time would make each check short). What is left of the lock is the number of
   kernel calls on one reservation: copies taken away beside the title's submits cost eight times what the same
   calls cost in a batch of moves; 3,300 to 5,400 maps a second on the drive. Issue 18 has no comment yet.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
