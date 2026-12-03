@@ -2674,3 +2674,17 @@ take here.
 - What this allows: the stretch onward is the one source worth narrowing. How far past a root view's address
   the card reads is not known from this; a narrower stretch that is wrong shows as zeros or stale bytes on
   screen, not as an error.
+
+### Built: the stretch onward of a root view's address is 64 MB (`VICTORY_ONWARD_MB`)
+
+`lazy::want_onward` wants 64 MB from a root view's address where it wanted up to 1 GiB; `VICTORY_ONWARD_MB=1024`
+in `run.conf` is as it was (4 to 1024). A trial for the user's eyes: nothing read says how far the card reads
+past such an address.
+
+- Checked: `victory-gpu` fails its known 6, the two card tests pass. Nothing checks what the card reads.
+- Expected of the run, beside `play-20261203-205207`, on the drive: fewer pages shown at once than 3,084 a
+  second, by up to the 1,578 that nothing asked for; more shown when first read than 2 a second (addresses
+  that others ask for and the stretch no longer covers); the frame's figures the same. A page past the
+  stretch that the card reads and no one names shows as geometry or a texture that is missing or wrong:
+  the user's eyes are the check.
+- If it looks right: narrower still, then a traced run for the stalls.

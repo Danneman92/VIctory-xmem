@@ -258,6 +258,26 @@ fn want_as(at: usize, len: usize, who: Who) {
     }
 }
 
+/// How far onward of a root view's address the card is taken to read, in
+/// bytes: `VICTORY_ONWARD_MB`, 64 without it (1024 is what it was). Nine in
+/// ten pages shown to the card at once lay in such a stretch, and half of
+/// the shown pages of a drive, 1,578 a second, were unmapped again without
+/// any reader having named them (run `play-20261203-205207`); each is a
+/// `GEM_VA` call. The card reads zeros or what was there before in what
+/// lies past the stretch and no one else wants.
+fn onward() -> usize {
+    static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let mb = std::env::var("VICTORY_ONWARD_MB")
+            .ok()
+            .and_then(|mb| mb.trim().parse::<usize>().ok())
+            .unwrap_or(64)
+            .clamp(CELL >> 20, 1024);
+        tracing::info!(mb, "lazy pages: the card is taken to read this far onward of a root view's address");
+        mb << 20
+    })
+}
+
 pub(crate) fn want_onward(at: usize, who: Who) {
     if at >= SPACE.1 {
         return;
@@ -267,7 +287,7 @@ pub(crate) fn want_onward(at: usize, who: Who) {
     if ONWARD[word].load(Ordering::Relaxed) & bit != 0 {
         return;
     }
-    let end = (super::reach(at as u64) as usize).min(at.saturating_add(1 << 30));
+    let end = (super::reach(at as u64) as usize).min(at.saturating_add(onward()));
     want_as(at, end.saturating_sub(at).max(CELL - at % CELL), who);
     ONWARD[word].fetch_or(bit, Ordering::Release);
 }
