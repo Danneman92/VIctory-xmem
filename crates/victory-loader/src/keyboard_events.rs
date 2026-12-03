@@ -947,6 +947,61 @@ fn is_axis(source: u32) -> bool {
 /// `INPUT_SELECT_ITEM_WHEEL` = `RB + DDown`): ALL pad sources in `desc` must be held together.
 const CHORD_ENTRY_VTABLE: usize = 0x65b_4e00;
 
+/// Plane-specific actions that the title may keep flagged active across all vehicles.
+/// Gated by [`in_plane_now`] so `A`/`D`/`I`/`J`/`K`/`L` only trigger them in planes, never in
+/// cars, bikes, boats, helicopters, or on foot.
+const PLANE_ONLY_ACTIONS: [u32; 8] = [
+    joaat("INPUT_VEH_PLANE_YAW_LEFT"),
+    joaat("INPUT_VEH_PLANE_YAW_RIGHT"),
+    joaat("INPUT_VEH_PLANE_ROLL_LEFT_ONLY"),
+    joaat("INPUT_VEH_PLANE_ROLL_RIGHT_ONLY"),
+    joaat("INPUT_VEH_PLANE_ROLL_LR"),
+    joaat("INPUT_VEH_PLANE_PITCH_UP_ONLY"),
+    joaat("INPUT_VEH_PLANE_PITCH_DOWN_ONLY"),
+    joaat("INPUT_VEH_PLANE_PITCH_UD"),
+];
+
+const PLANE_CHECK_ACTION: u32 = joaat("INPUT_VEH_PLANE_PITCH_UP_ONLY");
+
+const NON_PLANE_VEH_ACTIONS: [u32; 6] = [
+    joaat("INPUT_VEH_CAR_ACCELERATE"),
+    joaat("INPUT_VEH_CAR_TURN_LEFT_ONLY"),
+    joaat("INPUT_VEH_PUSHBIKE_PEDAL"),
+    joaat("INPUT_VEH_BOAT_ACCELERATE"),
+    joaat("INPUT_VEH_BOAT_TURN_LEFT_ONLY"),
+    joaat("INPUT_VEH_HELI_STRAFE"),
+];
+
+fn is_plane_context(play: bool, plane_pitch_up: bool, non_plane_veh: bool) -> bool {
+    !play && plane_pitch_up && !non_plane_veh
+}
+
+fn in_plane_now(base: usize) -> bool {
+    // SAFETY (both): the title's action array and its objects, read only.
+    let read32 = |at: usize| unsafe { std::ptr::read_volatile(at as *const u32) };
+    let read = |at: usize| unsafe { std::ptr::read_volatile(at as *const usize) };
+    let count = read32(base + ACTION_COUNT) as usize;
+    let array = read(base + ACTION_ARRAY);
+    if count == 0 || array == 0 {
+        return false;
+    }
+    let (mut play, mut plane_pitch_up, mut non_plane_veh) = (false, false, false);
+    for a in (0..count).map(|i| array + i * 0x160) {
+        if read32(a + 0x158) & 2 == 0 {
+            continue;
+        }
+        let id = read32(a + 0x128);
+        if id == PLAY_ACTION {
+            play = true;
+        } else if id == PLANE_CHECK_ACTION {
+            plane_pitch_up = true;
+        } else if NON_PLANE_VEH_ACTIONS.contains(&id) {
+            non_plane_veh = true;
+        }
+    }
+    is_plane_context(play, plane_pitch_up, non_plane_veh)
+}
+
 /// Finds the first active action in `actions` that has pad binding record(s) (`0x3000..=0x3013`).
 /// Returns `(action_id, vec![(pad_source, is_axis, value), ...])` — 1 source for normal OR entries,
 /// or all sources in the chord for `CHORD_ENTRY_VTABLE` entries so holding the PC key holds the full chord.
@@ -959,7 +1014,11 @@ fn resolve_active_sources(base: usize, actions: &[u32]) -> Option<(u32, Vec<(u32
     if count == 0 || array == 0 {
         return None;
     }
+    let mut in_plane: Option<bool> = None;
     for &id in actions {
+        if PLANE_ONLY_ACTIONS.contains(&id) && !*in_plane.get_or_insert_with(|| in_plane_now(base)) {
+            continue;
+        }
         let Some(action) = (0..count)
             .map(|i| array + i * 0x160)
             .find(|&a| read32(a + 0x128) == id)
@@ -1697,5 +1756,13 @@ mod tests {
         let (rmb_play, rmb_menu) = find(0x7d);
         assert!(rmb_play.contains(&joaat("INPUT_SCRIPT_LT")));
         assert_eq!(rmb_menu[0], joaat("INPUT_SCRIPT_LT"));
+    }
+
+    #[test]
+    fn plane_context_excludes_foot_and_non_plane_vehicles() {
+        assert!(is_plane_context(false, true, false));
+        assert!(!is_plane_context(true, true, false));
+        assert!(!is_plane_context(false, true, true));
+        assert!(!is_plane_context(false, false, false));
     }
 }
