@@ -9,6 +9,19 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
+- 2026-12-03, night: issue 18, branch `first-touch-mapping` (not pushed, not on `main`), section 15 of the
+  record. Two traced runs (the script under `local/perf/` is changed, not in git; it prints flushes, makings
+  with flags, and the kernel stack of a thread asleep inside a GEM call). Found: the lock everything waits for
+  is the reservation of the title's address space on the card; every `GEM_VA`, every buffer made and every
+  buffer closed takes it. Named holders: 64 MB staging blocks made in play (the pool gave blocks back and made
+  them again), threads taken off the processor inside `GEM_VA`, the kernel's pool of page table command memory
+  running full; 78 of 119 long waits of frame threads have no holder the trace shows. Built and kept: emptied
+  staging blocks stay 120 s (`Pool::lingering`; makings 53 to 28 in the trace at 20 s, the blocks steady at
+  2.4 GB at 120 s). Tried and out: the residency's thread at normal priority
+  (`docs/tried/residency-normal-priority.patch`). The untraced run of both (`play-20261203-191915`) moved no
+  figure of the frame or of the driver's lock line. Next, begun: a copy taken away without the walk over every
+  shown range (`radv_amdgpu_um_collapse`, `radv_amdgpu_um_reshow_pool` in `patches/mesa.patch`), 1.1 to 2.2 s
+  waited in every 10 s of the drive. Issue 18 has no comment yet.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the

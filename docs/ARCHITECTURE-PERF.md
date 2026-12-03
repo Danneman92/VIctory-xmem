@@ -2189,3 +2189,104 @@ Against what was expected:
   every `GEM_VA` call share. So a buffer created in play, a texture block for one, would hold up the flush, the
   mapping calls behind it, and CPU faults on driver pages. Not measured on this build.]
 - A flush runs on the thread that submits: 36 to 54 ms of it is a submission that late.
+
+### The traced run: what a long flush is (`play-20261203-180645`, go 17:08:49 UTC)
+
+`local/perf/wine-trace-20261203-170648.log`, 124 s from the go mark, the walk its first 60 s. The trace script
+(under `local/`, not in git) names the driver's functions as they are now and prints a flush of 5 ms and more
+with its `GEM_VA` calls, a buffer made in 1 ms and more with its size, domains and flags, and a fence wait of
+1 ms and more inside a GEM call. Frame figures of a traced run do not compare with the others.
+
+- Flushes of 5 ms and more: 14 on the walk (29.7 ms at the median, 41.2 at the longest), 86 on the drive (9.0,
+  53.1); 36 of 20 ms and more. They run on vkd3d's queue thread, `victory-submit` and the uploads thread.
+- 27 of the 100 made no `GEM_VA` call: they waited for `um->lock` behind another thread's flush.
+- The others made 115 `GEM_VA` calls at the median on the drive, 917 at the most. One call took up to 25.5 ms; in
+  11 of the drive's 86 one call is half the flush or more.
+- No fence wait inside any GEM call: the calls wait for a lock of the kernel, not for the card.
+- Buffers made in 1 ms and more: 150. Of the texture thread, 53 of 64 MB (GTT, CPU access, always valid:
+  `pool::staging`), 0.7 a second on the drive, 2.8 ms at the median, 10 of 20 to 31 ms. Of the recording threads,
+  97 of 16 to 640 KB (VRAM or GTT, write combined, not always valid; command memory that grows [inference]),
+  8.3 ms at the median on the drive.
+- A 64 MB buffer holds the others up, by the times: at +109.145 s one took 26.6 ms, and three `GEM_VA` calls on
+  three threads took 23.2 ms each and returned with it. 13 of the 54 `GEM_VA` calls of 10 ms and more end with
+  such a making, and 4 of the 36 long flushes hold one.
+- Why they are made in play, from the game's log: the staging pool's blocks go from 704 to 1,920 MB and back
+  within the drive with 53 to 81 MB held. A piece rests 5 s before it is used again, so the blocks in use follow
+  what was uploaded in the last 5 s, and the pool kept two empty ones (issue 9 of the fork is the same blocks).
+- Most long waits have no 64 MB buffer in them: several small makings, `GEM_VA` calls and a CPU fault's wait for
+  the reservation end together. Who holds the lock there is not in this trace.
+
+### Built: an emptied block of staging buffers stays for a while (`pool.rs`)
+
+`Pool::lingering`: empty blocks past those kept stay until they have been empty for `STAGING_LINGER`, at most
+`STAGING_LINGERING` of them. The texture pool is as it was. Checked by `pool::tests::
+an_emptied_block_lingers_before_it_goes`; `victory-gpu` fails its known 6; the card test passes. First with 20 s
+and 30 blocks, then with 120 s and 40 (2.6 GB at the most).
+
+Expected of the traced run with 20 s: 64 MB makings near none after the drive's start, the blocks steady, near
+no `GEM_VA` call of 10 ms and more that ends with one; long flushes fewer by a few.
+
+### The second traced run: who the threads wait for (`play-20261203-181929`, go 17:21:27 UTC)
+
+`local/perf/wine-trace-20261203-171930.log`, 128 s from the go mark. New in the script: the kernel stack of a
+thread of the game that goes off the processor inside a GEM call and comes back 3 ms and more later.
+
+| Figure, go to end | The trace before | This trace | Expected |
+|---|---|---|---|
+| 64 MB buffers made in 1 ms and more | 53 | 28 | near none after the drive's start |
+| Of those, 20 ms and more | 10 | 3 | near none |
+| On the walk | 9 | 2 | near none |
+| Staging blocks, walk | 704 to 960 MB | 832 to 960 MB | steady |
+| Staging blocks, drive | 768 to 1,920 MB, back and forth | 1,600, 2,112, 2,368 MB | up once, then steady |
+
+- Wrong for the drive: 20 of the 28 came in 9 s at its start and 7 near its end. The pool held 2,496 MB at the
+  go mark, from loading, gave 1.5 GB back on the walk after the 20 s and made them again.
+- The lock the threads wait for is the reservation of the title's address space on the card (`__ww_mutex_lock`
+  under `drm_exec_lock_obj`). Every `GEM_VA` call takes it, and so does every buffer made
+  (`amdgpu_gem_object_open`) and closed (`amdgpu_gem_object_close`), always valid or not: 87 sleeps in `GEM_VA`
+  (26 ms at the median), 68 in a making (21 ms), 31 in a close (22 ms).
+- Threads of a frame (recording, `victory-submit`, vkd3d's queue, the title's main thread, late work) waited
+  15 ms and more for it 119 times, 4.1 s in sum. Matched against who was off the processor inside a GEM call for
+  more than half of the wait:
+
+| The holder | Waits |
+|---|---|
+| Nobody asleep: the holder ran, or is not a thread this trace shows | 78 |
+| A thread taken off the processor inside a `GEM_VA` call (the residency's thread 8, late work 7, the queue 4) | 24 |
+| A `GEM_VA` call that waits for room in the kernel's pool of command memory for page table updates (`drm_suballoc_insert` under `amdgpu_vm_sdma_prepare`) | 13 |
+| A making that waits for the device file's mapping lock (`unmap_mapping_pages`) | 3 |
+| A 64 MB staging block | 1 |
+
+- The residency's thread, below normal priority, was off the processor inside a `GEM_VA` call 17 times for 200
+  to 640 ms; what ran in its place is not in the trace. [inference: its priority; the trace's own load may have
+  a part.]
+- The kernel's pool was full 43 times (10 ms at the median, 80 at the longest), 41 of them on the drive.
+
+### Built and run: 120 s for the staging blocks, the residency's thread at normal priority (`play-20261203-191915`, go 18:21:10 UTC)
+
+One run without the trace for both. Expected: the drive's frame time the same or a little lower; the slowest
+window at the upper end of the day's 22 to 26 fps; the blocks steady near 2.5 GB; a map's longest wait on the
+drive lower in most lines; fewer lines with a flush over 30 ms; preparing not higher.
+
+| Figure | `play-20261203-175403` | This run | Expected |
+|---|---|---|---|
+| Fps; the slowest window | 30.1; 24.6 | 29.5; 21.9 (at 11,200 draws) | the upper end of 22 to 26 |
+| Draws a frame | 9,481 | 9,920 | the route |
+| Walk, ms a frame at 9,500 draws | 31.8 | 31.7 | the same |
+| Drive, ms a frame at 9,500 draws | 35.0 | 36.1 | the same or lower |
+| Preparing, ms a frame | 5.73 | 5.93 | not higher |
+| Staging blocks | 768 to 2,112 MB | 2,432 MB; 2,304 to 2,368 in the last 20 s | steady near 2.5 GB: held |
+| A map's longest wait, the drive's lines | 19 to 41 ms | 11 to 40 ms | lower: not so |
+| A flush's longest hold, the drive's lines | 36 to 54 ms | 31 to 55 ms | fewer over 30: not so |
+| Waited behind copies taken away, the drive, in 10 s | 298 to 1,880 ms | 322 to 2,204 ms | not said |
+
+(Frame time at 9,500 draws: the 5 s windows, each moved by 1.2 ms for 1,000 draws; windows 1 to 12 the walk,
+13 to 25 the drive. The `texture_late` and page move lines of this run were not read.)
+
+- The frame and the driver's lock did not move with either change. The blocks are steady, at about 1.5 GB more
+  RAM held than the pool had at its low points.
+- The staging change stays (the user's word): it does what the trace asked of it, and nothing wrong was seen;
+  the slowest window is 0.1 fps under the day's range, at the most draws of the run.
+- The priority change is out: `docs/tried/residency-normal-priority.patch`. No figure of this run speaks for it.
+- What is left is the largest in sum of the lock's line: the copies taken away, 1.1 to 2.2 s waited in every
+  10 s of the drive, each a walk over every range shown to the card.

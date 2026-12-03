@@ -34,6 +34,20 @@ const SPARE_WITH_ROOM: usize = 6;
 /// The same of blocks of staging buffers, which are the PC's memory: run
 /// crash-1 held 5.2 GB of them.
 const STAGING_KEPT: usize = 2;
+/// How long an emptied block of staging buffers stays before it is given
+/// back (ms), and how many may wait so. A piece rests 5 s before it is used
+/// again ([`REST`]), so the blocks in use follow what was uploaded in the
+/// last 5 s: 704 to 1,920 MB within a drive, with 53 to 81 MB held. With
+/// only [`STAGING_KEPT`] kept, a block went as soon as it was empty and was
+/// made again seconds later, 0.7 times a second on the drive, and a block
+/// is made under the reservation that all unified memory shares: 10 of 53
+/// such makings took 20 to 31 ms, and every `GEM_VA` call and every fault
+/// on a driver page waited for them (trace of 2026-12-03, run
+/// `play-20261203-180645`).
+/// (At 20 s the 1.5 GB of a walk's end went and was made again as the drive
+/// began, 20 blocks in 9 s: run `play-20261203-181929`.)
+const STAGING_LINGER: u64 = 120_000;
+const STAGING_LINGERING: usize = 40;
 /// How many are kept now.
 static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 
@@ -225,6 +239,9 @@ struct Block<B> {
     out: u64,
     leaving: u64,
     draining: bool,
+    /// When it was found empty (ms; 0: it holds pieces, or was not looked
+    /// at since its last one came back).
+    empty_since: u64,
 }
 
 struct Pool<B> {
@@ -237,6 +254,10 @@ struct Pool<B> {
     /// The empty blocks it was last told to keep, and the most it keeps.
     spare: usize,
     most: usize,
+    /// Empty blocks past those stay until they have been empty this long
+    /// (ms), at most so many of them.
+    linger: u64,
+    lingering: usize,
     /// No new block is asked for before this time after one was refused
     /// ([`Pool::grow`]).
     retry_growth_at: u64,
@@ -244,12 +265,19 @@ struct Pool<B> {
 
 impl<B: Clone> Pool<B> {
     const fn new(most: usize) -> Pool<B> {
+        Pool::lingering(most, 0, 0)
+    }
+
+    /// [`Pool::new`] with `lingering` more empty blocks kept for `linger` ms.
+    const fn lingering(most: usize, linger: u64, lingering: usize) -> Pool<B> {
         Pool {
             blocks: Vec::new(),
             resting: VecDeque::new(),
             resting_bytes: 0,
             spare: 0,
             most,
+            linger,
+            lingering,
             retry_growth_at: 0,
         }
     }
@@ -365,6 +393,7 @@ impl<B: Clone> Pool<B> {
         let again = start < block.used_to;
         block.used_to = block.used_to.max(start + len);
         block.out += len;
+        block.empty_since = 0;
         if std::mem::take(&mut block.draining) {
             REFILLED.fetch_add(1, Ordering::Relaxed);
         }
@@ -410,6 +439,7 @@ impl<B: Clone> Pool<B> {
             out: 0,
             leaving: 0,
             draining: false,
+            empty_since: 0,
         });
         i
     }
@@ -453,8 +483,14 @@ impl<B: Clone> Pool<B> {
                 if let Some(b) = block.as_mut().filter(|b| b.free.whole(BLOCK)) {
                     b.draining = false;
                     b.leaving = 0;
+                    if b.empty_since == 0 {
+                        b.empty_since = now.max(1);
+                    }
                     spare += 1;
-                    if spare > most
+                    let stays = spare <= most
+                        || spare <= most + self.lingering
+                            && now.saturating_sub(b.empty_since) < self.linger;
+                    if !stays
                         && let Some(old) = block.take()
                     {
                         dropped.push(old.memory);
@@ -477,7 +513,11 @@ struct Upload(ID3D12Resource, *mut u8);
 unsafe impl Send for Upload {}
 
 static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(64));
-static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::new(STAGING_KEPT));
+static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::lingering(
+    STAGING_KEPT,
+    STAGING_LINGER,
+    STAGING_LINGERING,
+));
 
 fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1123,6 +1163,33 @@ mod tests {
         assert_eq!(pool.resting_bytes, BLOCK / 4);
         pool.reclaim(REST, SPARE, false);
         assert_eq!(pool.resting_bytes, 0);
+    }
+
+    /// An emptied block past those kept stays for a while, and goes when it
+    /// has been empty that long; one taken from again starts anew.
+    #[test]
+    fn an_emptied_block_lingers_before_it_goes() {
+        let mut pool: Pool<u32> = Pool::lingering(0, 1000, 1);
+        let whole = BLOCK / 2;
+        let (a, _, _) = pool.take(whole, 1, 0, || Some(1)).unwrap();
+        let (b, _, _) = pool.take(whole, 1, 0, || Some(1)).unwrap();
+        let (c, _, _) = pool.take(whole, 1, 0, || Some(2)).unwrap();
+        assert_eq!((a.block, b.block, c.block, pool.blocks()), (0, 0, 1, 2));
+        for piece in [a, b, c] {
+            pool.give(piece, 0);
+        }
+        // Both empty at REST: one lingers, the second is past the count.
+        assert_eq!(pool.reclaim(REST, usize::MAX, false), vec![2]);
+        assert_eq!(pool.blocks(), 1);
+        assert!(pool.reclaim(REST + 999, usize::MAX, true).is_empty());
+        // Taken from again, and empty again later: its time starts anew.
+        let (d, _, _) = pool.take(whole, 1, REST + 999, || None).unwrap();
+        assert_eq!(d.block, 0);
+        pool.give(d, REST + 999);
+        assert!(pool.reclaim(2 * REST + 999, usize::MAX, true).is_empty());
+        assert!(pool.reclaim(2 * REST + 1998, usize::MAX, true).is_empty());
+        assert_eq!(pool.reclaim(2 * REST + 1999, usize::MAX, true), vec![1]);
+        assert_eq!(pool.blocks(), 0);
     }
 
     #[test]
