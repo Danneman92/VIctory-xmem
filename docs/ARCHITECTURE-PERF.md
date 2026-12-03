@@ -2321,3 +2321,32 @@ Expected of the run, beside `play-20261203-191915`, on the drive in 10 s:
 | A flush's longest hold | 31 to 55 ms | the same: not this change |
 | Frame time at 9,500 draws, drive | 36.1 ms | the same or a little lower |
 | The slowest window | 21.9 fps | not lower |
+
+### The run with the index (`play-20261203-193128`, go 18:33:29 UTC)
+
+23 windows (the drive ended 10 s early), 29.3 fps, 34.6 ms a frame at 10,003 draws. Seven lines of the driver's
+lock on the walk, four on the drive; the figures of the drive's lines, in 10 s:
+
+| Figure | `play-20261203-191915` | This run | Expected |
+|---|---|---|---|
+| Copies taken away: takings; ms the lock is held | 394 to 1,445; 677 to 1,689 | 393 to 1,244; 482 to 1,072 | under 200: not so |
+| The same for one taking | 1.2 to 1.8 ms | 0.9 to 1.2 ms | |
+| Copies taken away: ms waited | 322 to 2,204 | 308 to 1,956 | under 500: in one line of four |
+| A map: ms waited | 275 to 760 | 288 to 1,125 | less than half: not so |
+| A move's swap: ms held | 116 to 151 | 103 to 139 | lower: a little |
+| A flush's longest hold | 31 to 55 ms | 28 to 71 ms | the same |
+| Walk, ms a frame at 9,500 draws | 31.7 | 31.9 | |
+| Drive, ms a frame at 9,500 draws | 36.1 | 36.4 | the same or lower: the same |
+| The slowest window | 21.9 fps | 20.6 fps (at 11,700 draws) | not lower: lower |
+| Preparing, ms a frame, mean and median | 5.93, 5.52 | 6.55, 5.70 | |
+| Staging blocks | 2,304 to 2,432 MB | 2,368 to 2,496 MB | |
+
+- The expectation was wrong, and the inference it stood on: the walk was about 0.4 ms of a copy taken away, not
+  1.4. About 1 ms is left for one, with the same `GEM_VA` calls as before (4,000 to 5,600 in 10 s, for these and
+  the moves). A page pointed at its frame in a batch of moves costs 0.13 ms ("pointing GPU addresses", 98 to
+  131 ms for 630 to 1,024 pages), so the calls of a copy taken away take about eight times as long as the same
+  calls in a batch. [inference: a batch runs with the title's submits held off, a copy is taken away beside
+  them, and its calls wait for the reservation as every other `GEM_VA` call of the traces does. Not measured.]
+- No figure of the frame got better. The slowest window is the lowest of the day; its 10 s line of the lock
+  has the most maps of any line (53,700, 1,125 ms waited) and a flush that held the lock 71 ms.
+- Whether it stays is the user's to say; the control is the revert of 3f59695.
