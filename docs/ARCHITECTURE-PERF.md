@@ -3186,3 +3186,38 @@ the drive [inference: no mark was given for where the drive began]; frame time b
   already closing is not known.
 - No copy of a second and more, no gap over 1.4 s between `stats: clock` lines (1.08 s at the most).
 - Seen by the user: not reported yet.
+
+### The run with `VICTORY_KEEP_HOST_BUFFERS=1` (`play-20261204-002810`, go 23:29:56 UTC)
+
+The same binary, the switch on the command line, nothing else changed. 30.3 fps, 33.3 ms a frame at 9,360
+draws, the card 98.6 % busy. A flush's longest hold was looked up in the 13 runs before that have the
+driver's lock line: 38 to 69 ms in play in ten of them, 84 and 97 in two, 153 in the run before this one.
+Beside that run (`play-20261204-002052`), walk / drive (the 10 s lines of the driver halved the same way):
+
+| Figure | `-002052`, off | This run, on | Expected |
+|---|---|---|---|
+| allocators made again for age, a second | 42.8 (883.9 at the most) | 0; 46.7 left out (710.4 at the most) | 0: held |
+| allocators made, a second | 45.0 | 4.3 (304.0 at the most: new host lists) | |
+| frame time at 9,500 draws | 31.2 / 35.2 ms | 31.4 / 35.3 ms | the same: held |
+| the slowest window of the drive | 24.9 fps | 24.3 fps | |
+| a flush: the longest hold in a 10 s line, drive | 22 to 51 ms, one of 153 | 29 to 56 ms | not above; whether the usual 40 to 55 ms falls: it did not |
+| a flush: ms held in 10 s | 160 / 522 | 161 / 469 | |
+| the driver's lock: ms held in 10 s, all takers | 215 / 721 | 232 / 685 | |
+| a map's longest wait for the driver's lock | 15 / 51 ms, one of 144 | 4 / 35 ms | lower: so on this run |
+| maps in 10 s; unmaps | 8,900 / 30,100; 2,300 / 9,200 | 11,900 / 35,200; 2,400 / 8,700 | |
+| `GEM_VA` calls in a line of page moves | 1,604 (3,223 at the most) | 1,479 (3,856 at the most) | |
+| longest first touch, mean of the frame lines | 24.8 ms (144.2 at the most) | 16.7 ms (35.5 at the most) | |
+| longest touch wait, mean of the frame lines | 13.2 ms (31.8 at the most) | 10.5 ms (35.1 at the most) | |
+| `written_to_shown` from the go mark; intervals over 50 ms | 49.9 ms; 161, 152, 428 | 43.5 ms; 177, 78, 269, 64 | |
+| card memory free at the end | 1,816 MB | 1,736 MB | somewhat less: 80 MB less |
+
+- The switch does what it says: no allocator is made again for age, and nine in ten of the allocators
+  made before are not made.
+- Nothing else moved by more than two runs of the drive differ by. The frame is the same. A flush holds
+  the driver's lock as long as before in its usual lines and for as much of the time; the maps and unmaps
+  the driver counts did not fall, so the allocators' buffers are a small part of them.
+- The hold of 153 ms did not come again, and with it went the map that waited 144 ms and the first touch of
+  144 ms. That is not shown to be the switch: 12 of the 13 runs before had no such hold without it.
+- No copy of a second and more, no gap over 1.4 s between `stats: clock` lines (1.10 s at the most).
+- Stays as upstream has it: in the tree, off by default. Not shown to gain here in one run; what would
+  show it is the count of holds over 60 ms across several sessions, which is not worth sessions of its own.
