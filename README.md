@@ -170,7 +170,9 @@ them, as they are, from the same place in the other installation. Folders
 from an older VIctory, without the `~`, are converted the next time the game
 starts.
 
-To back up your saves, copy that folder somewhere else. `git pull` and
+To back up your saves, run `./tools/backup-saves.sh`: it writes the saves and
+the game's settings to `saves-backup/` in this checkout and keeps the newest
+10 (`--help` for more). Or copy that folder somewhere else. `git pull` and
 `./setup.sh` never touch it: git ignores everything under `local/` except the
 empty `local/data` itself.
 

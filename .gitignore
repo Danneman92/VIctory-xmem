@@ -83,6 +83,7 @@ Thumbs.db
 !/local/data/
 /local/data/*
 !/local/data/.gitkeep
+/saves-backup
 /run.conf
 /probe/
 /bisect/
