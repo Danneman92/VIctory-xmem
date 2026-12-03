@@ -198,7 +198,14 @@ zero buffer (`patch:348`, `:677-721`).
    lines 83-87). The patch's mode that keeps the L2 across buffer barriers on such cards is off unless
    `RADV_LAZY_L2_WRITEBACK=2` (`patch:9-42`); `run.sh` does not set it. Title buffers are read in place by address,
    so where a page lives sets the latency of the first loads after every barrier: from RAM over PCIe they cost 2-3
-   times those from VRAM (`ARCH:287-288`).
+   times those from VRAM (`ARCH:287-288`). Checked since: with the mode on in play the L2 was kept across 95 % of
+   the barriers and the frame was no shorter (step 14, `git show 71955de:docs/PERF-PLAN.md`), and the floor run
+   under the mode on 2026-12-03 (`docs/ARCHITECTURE-PERF.md`, section 6, "The floor with
+   `RADV_LAZY_L2_WRITEBACK=2`") splits the cost. A line read again from RAM behind a barrier is a refill (0.60
+   microseconds, 0.01 with the L2 kept); a line read for the first time costs the same in both modes (0.27 from
+   VRAM, 0.79 from RAM), and a refill from VRAM costs 0.01. So the title, not the flush, sets most of this point:
+   the refill is at most about 0.75 ms a frame [inference], and where a page lives matters for first reads with or
+   without the flush.
 3. **The console contract shares pages; a split machine must pick one side.** On the console a page is fast for both
    processors. Here a page in RAM is slow for the card (point 2), a page in VRAM is uncached for the CPU (VKtory
    measured CPU reads of VRAM through the BAR at 0.02 GB/s against 25-28 GB/s from cached RAM on its machine,

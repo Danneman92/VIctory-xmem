@@ -135,7 +135,7 @@ The console's GPU: 52 CUs at 1.825 GHz, 10 GB at 560 GB/s ([Xbox Wire, 2020-03-1
 5. **Work the console never has.** 172 clamp passes, about 93 full waits, 945 prelude transitions, 21 joints, 30 placed copies a frame (latest run); 8,200 indirect mesh draws whose records are first copied by our pass. On the card, a full wait is a drain with nothing allowed to overlap (step 12).
 6. **CPU emulation stalls frames instead of the card.** Page moves make title threads wait 20-42 ms; the texture pass is held to an allowance so as not to delay frames, and textures come 1.5 s late on average for it (section 1.5). The CPU's 2-3x advantage is spent on re-interpreting 59,000-74,000 list calls (48-58 ms of CPU a frame) and on detiling, hashing, decompressing and telling descriptors; off the critical path today because the card is the limit.
 
-What is not a cause, from the record: pipeline compiles in play (none made in play, record §9); the barrier's own cache flush (0.76 ms a frame, step 11); a cold L2 after barriers (step 14, no gain); root constants set every draw (0.054 against 0.041 µs on the floor without `nosam`, record §6); argument fetch (parser waiting 2.7 %, step 12).
+What is not a cause, from the record: pipeline compiles in play (none made in play, record §9); the barrier's own cache flush (0.76 ms a frame, step 11); a cold L2 after barriers (step 14, no gain; the floor under the mode bounds it at about 0.75 ms a frame, record §6); root constants set every draw (0.054 against 0.041 µs on the floor without `nosam`, record §6); argument fetch (parser waiting 2.7 %, step 12).
 
 ## 4. Candidate large changes
 

@@ -20,8 +20,10 @@
 //! Run (inside the build box, then under wine):
 //! `PKG=victory-gpu ./build.sh test --lib --no-run`, then
 //! `victory_gpu-*.exe indirect::floor --ignored --nocapture --test-threads=1`,
-//! once more with `RADV_PERFTEST=nosam`. `floor_followup` alone runs the
-//! stamping and barrier rows, with the keep-awake load only.
+//! once more with `RADV_PERFTEST=nosam`, and each of the two again with
+//! `RADV_LAZY_L2_WRITEBACK=2` (the header of a pass names both).
+//! `floor_followup` alone runs the stamping and barrier rows, with the
+//! keep-awake load only.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -1470,10 +1472,11 @@ fn line(name: &str, n: u32, run: &Run, extra: Option<String>) {
 
 fn header(card: &Card, what: &str) {
     println!(
-        "== {what} on {} ({} lists of {N}: {WARM} warm-up, {TIMED} timed, back to back); RADV_PERFTEST={:?}; precise barriers {}; mesh tier {}; DXC from {}; clock files: card {} sclk {} freq {}",
+        "== {what} on {} ({} lists of {N}: {WARM} warm-up, {TIMED} timed, back to back); RADV_PERFTEST={:?}; RADV_LAZY_L2_WRITEBACK={:?}; precise barriers {}; mesh tier {}; DXC from {}; clock files: card {} sclk {} freq {}",
         card.name,
         LISTS,
         std::env::var("RADV_PERFTEST").unwrap_or_default(),
+        std::env::var("RADV_LAZY_L2_WRITEBACK").unwrap_or_default(),
         card.precise,
         card.mesh_tier,
         card.dxc.dir,

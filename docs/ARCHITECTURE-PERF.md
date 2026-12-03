@@ -41,7 +41,7 @@ Tried, one run each, and not shown to gain. The rows are not equally firm:
 | Where title memory lives (page moves, a VRAM copy of the descriptor records) | 2, 6 | fps higher by 2 to 7 % in each of the four draw bands compared, 0.7 to 2.6 ms a frame, which one run cannot tell from noise | Bounded, not ruled out. Not run: the committed heaps (step 9), and the driver's own buffers, which `nosam` keeps in system memory (section 6). Decided by option B's memory variants, not by more game runs |
 | Waiting only for stages that wrote something | 13 | The case it was built for happens 1.5 times a frame; the share of time held at a drain did not move | Firm for tracking by stage. Tracking by resource has not been tried |
 | The barrier's own cache flush | 11 | 0.76 ms a frame for all barriers | Measured |
-| The cold cache a barrier leaves | 14 | The L2 stayed warm across 95 % of the barriers; frame 35.4 ms at 8,000 draws against 33.8 before | Open until the control run: this was the first run on the rebuilt driver, which is 2 to 3 ms slower for a reason not yet known |
+| The cold cache a barrier leaves | 14 | The L2 stayed warm across 95 % of the barriers; frame 35.4 ms at 8,000 draws against 33.8 before, and 35.1 ms at 7,500 to 8,500 draws in the control run on the same driver (section 9) | Settled, no gain in play. The floor under the mode (section 6, "The floor with `RADV_LAZY_L2_WRITEBACK=2`") shows which loads a barrier makes dearer by the refill and which not, and bounds the refill at about 0.75 ms a frame [inference]. The mode stays off |
 | Fewer clamp passes (116 instead of 174) | 15 | Share of time held at a drain unchanged; frame 36.6 ms at 8,000 draws | Open until the control run, for the same reason; three switches were on in that one run |
 | Joining consecutive indirect draws | 15 | 0 of 7,516 can join | Settled: a count, not a frame time |
 
@@ -299,6 +299,51 @@ Reading:
 - The gap of section 6, worked out again [inference]: the floor of the mix is about 830 times 0.42 plus 1,800 times 0.04 microseconds, 0.4 ms a frame. The title's 12.8 ms are sums of intervals stamped the old way; on the floor, that way lengthens an interval by about 0.14 microseconds (a mean of 0.21 against 0.07 resolved once per list), 0.4 ms over 2,600 dispatches. So about 12 ms of compute a frame lies above the floor.
 - The stand-ins come to little of it [inference, a rough estimate]: stacked behind every one of the 830 waits, constants and views with `nosam`, loads from shared memory and a record chain add about 2.1 microseconds each, 1.8 ms a frame. Dispatches without a wait showed no cost from any of them. The rest is the title's own shaders, which first step 5 of option B times.
 - Not covered: the test's shaders run one thread on zeroed data, and the chains read the same cached lines every time.
+- The rows behind a barrier were run again on 2026-12-03 with the L2 kept across barriers: the next part.
+
+### The floor with `RADV_LAZY_L2_WRITEBACK=2` (2026-12-03, no game run)
+
+The question (issue 14 of the fork): are the costs behind a barrier above refills of the L2 the barrier emptied, or latency a wait lays bare? Step 14 kept the L2 across 95 % of the title's barriers and gained nothing in play; the reading above puts the `nosam` step down to the barrier's flush; the floor had never run under the mode.
+
+What changed: the header of a floor pass prints `RADV_LAZY_L2_WRITEBACK` beside `RADV_PERFTEST` (`floor.rs`, `header`). Nothing else: the mode is an environment variable of the built driver.
+
+What it should show, as the issue put it before the run: the rows fall to near the figures without a barrier, and the cost is the refill; or they hold, and it is latency. Read from the test before the figures were looked at, not written down before the run: a row that reads a new line every dispatch cannot be served from the L2 in either mode and should hold, so only the rows that read the same lines again can tell the two apart.
+
+How it ran: `indirect::floor --ignored --nocapture --test-threads=1`, four passes one after another from 15:17:18 UTC, nothing else on the card: mode unset and 2, each without and with `nosam`. Output in `local/perf/floor-l2-20261203-151718/`. Every header names its mode. Figures are from the keep-awake part of each pass, best of 8 lists; the shader clock while the lists ran was at a median of 2,770 to 2,822 MHz in every row of all four passes (lowest single reading 2,425). With mode 2 stderr has "radv: RADV_LAZY_L2_WRITEBACK=2: barriers that name no image keep the L2 unless an RB wrote a misaligned image." and the last counts line of a pass reads 12,582,912 wrote back only, 12,572,911 kept the L2, 0 invalidated it (RB dirty): no barrier of the pass, `floor_mesh` included, emptied the L2. The passes with the mode unset repeat the pass of record of 2026-12-01 within 0.03 (the barrier alone 0.416 and 0.403 where 0.438 and 0.417 were).
+
+Microseconds a dispatch, added to the precise barrier after every dispatch of the same pass:
+
+| Behind a barrier, added to each dispatch | Unset, off | Unset, `nosam` | Mode 2, off | Mode 2, `nosam` |
+|---|---|---|---|---|
+| The precise barrier alone (`waits::after(COMPUTE)`), whole | 0.416 | 0.403 | 0.359 | 0.353 |
+| Another of 8 pipelines | +0.03 | +0.04 | +0.03 | +0.04 |
+| 4 or 8 root constants alone | 0 to +0.02 | 0 | 0 to +0.02 | 0 |
+| 16 to 60 root constants alone, set once | +0.01 to +0.03 | +0.57 to +0.58 | +0.01 to +0.03 | +0.01 to +0.03 |
+| 16 to 60 root constants alone, set every dispatch | +0.05 to +0.12 | +0.57 to +0.58 | +0.08 to +0.18 | +0.36 at 16, +0.62 from 24 |
+| Views alone, set once | +0.13 | +0.13 | +0.07 | +0.07 |
+| 8 to 40 root constants and the views, set once | +0.26 to +0.27 | +0.85 to +0.89 | +0.14 | +0.14 to +0.15 |
+| 8 to 40 root constants and the views, set every dispatch | +0.31 to +0.35 | +0.83 to +0.86 | +0.21 to +0.29 | +0.46 at 8, +0.62 at 16, +0.76 from 24 |
+| 16 words from card memory, the same line | +0.01 | +0.01 | +0.01 | +0.01 |
+| 16 words from card memory, a new line each | +0.27 | +0.27 | +0.26 | +0.27 |
+| 16 or 64 words from shared write-back memory, the same line | +0.60, +0.61 | +0.57, +0.58 | +0.01, +0.04 | +0.01, +0.04 |
+| 16 or 64 words from shared write-back memory, a new line each | +0.79, +0.80 | +0.77, +0.80 | +0.78, +0.80 | +0.76, +0.78 |
+| Record chain, four times (record, row of the records' table, data) | +0.49 | +0.49 | +0.31 | +0.31 |
+| The same twelve loads, independent | +0.02 | +0.02 | +0.01 | +0.02 |
+| Resolved records, four times (record, data; `floor_records`) | +0.29 | +0.29 | +0.18 | +0.17 |
+| Slot chain with both probes at new lines, four times (`floor_records`) | +1.11 | +1.11 | +0.81 | +0.81 |
+
+Rows the mode did not move, whole: the floor (0.040 in all four), another pipeline every dispatch without a barrier (0.104), indirect mesh draws (0.195 off, 0.384 with `nosam`), the precise barrier `after(DRAWS)` (0.437, 0.423, 0.436, 0.430) and `after(SHADERS)` (0.492, 0.478, 0.492, 0.485). Moved a little: the legacy UAV barrier (0.714 and 0.803 to 0.685 and 0.784), the stamp pair resolved after each dispatch (0.856 to 0.820), the row of all together (0.874 and 1.020 to 0.689 and 0.855), the clamp pass in one group over 256 jobs (2.29 and 2.42 a pass to 2.23 and 2.32).
+
+Reading:
+
+- Neither of the two answers alone. A load of lines read before, from system memory, is a refill: the same line of shared write-back memory costs 0.60 behind a barrier and 0.01 with the L2 kept, and push data past the step under `nosam`, set once, costs 0.57 and then 0.01 to 0.03. The inference in the reading above (the barrier's flush makes every dispatch fetch the push data again) is measured now for constants set once.
+- A load of a line not read before holds, from the card (0.27) and from shared memory (0.79), as it must. So do constants set every dispatch under `nosam`: 0.976 whole in both modes from 24 constants on. [Inference: each set writes a new place in the upload buffer, a first read from system memory whatever the L2 holds.]
+- The same line from card memory costs 0.01 behind a barrier that empties the L2, a new one 0.27. So a refill from the card is close to free on the floor and one from system memory is not. Why a line not read before costs 0.27 from the card when a refill costs 0.01 was not looked into.
+- The record chain falls by 0.18 of 0.49, the resolved records by 0.11 of 0.29: about two fifths of a chain's cost is refill, the rest is the latency of loads that depend on each other, which the wait lays bare. The independent loads cost 0.02 either way.
+- The barrier itself is 0.06 cheaper when it writes back and does not invalidate. `after(DRAWS)` and `after(SHADERS)` did not move; why was not read in the driver.
+- Step 14 against this [inference]: what the mode saves on the floor, stacked behind every one of the about 830 waits of a frame, is the barrier (0.06), a line of shared memory read again (0.60), a record chain (0.18) and the views (0.07): 0.9 microseconds, 0.75 ms a frame, as a ceiling, under the 1.3 ms by which single runs differ (section 7). Step 14 ran with `nosam` [inference: `run.sh` added it to every game run until the set of section 8], and the title sets constants before nearly every dispatch (step 15), the case that holds. A title dispatch behind a waiting barrier takes 13 microseconds (section 9) against at most 1.53 for any row here in either mode: the refill is not what fills that gap.
+- So step 14 is settled and the mode stays off: no gain in play, a ceiling of 0.75 ms a frame on the floor, against its risk of stale texels (step 14). A cold L2 is a cause for loads read again from system memory behind a wait, and a small one; it is no cause for first reads. A game run on `main` with the mode is the user's to ask for.
+- Not covered, as before: one thread on zeroed data, and nothing here says how many of the title's loads behind a wait are read again and how many are first reads.
 
 ## 7. Open questions
 

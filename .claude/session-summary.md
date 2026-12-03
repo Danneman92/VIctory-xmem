@@ -9,6 +9,14 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
+- 2026-12-03, later: issue 14 of the fork, on the branch `floor-l2-mode2` (not on `main` until the user says). The
+  floor ran four times, `RADV_LAZY_L2_WRITEBACK` unset and 2, without and with `nosam` (section 6 of the record,
+  "The floor with `RADV_LAZY_L2_WRITEBACK=2`"; `local/perf/floor-l2-20261203-151718/`). Lines read again from
+  system memory behind a barrier are refills (0.60 to 0.01 microseconds); first reads and constants set every
+  dispatch under `nosam` hold; a record chain falls by 0.18 of 0.49. Step 14 is closed: at most about 0.75 ms a
+  frame [inference], the mode stays off. No game run, no change of default. The floor's header prints the mode.
+  Not looked into: why `after(DRAWS)` and `after(SHADERS)` did not move, and why a first read from the card costs
+  0.27 when a refill costs 0.01.
 - 2026-12-03: upstream's features for the player are on `main` and pushed (65 picks and one port; section 12 of
   the record): frame generation, keyboard and mouse, DualSense and DualShock, the `F1` menu with presets, the
   interface plane, black bars, LOD and glass switches. FSR stays `VICTORY_FSR`; `run.conf.default` is new (the
