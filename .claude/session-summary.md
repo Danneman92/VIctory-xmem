@@ -9,7 +9,7 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
-- 2026-12-03, issue 20: on the branch `root-view-extent` (off `main`, not pushed), section 17 of the record.
+- 2026-12-03, issue 20 (open; its record is on `main`, the branch is gone), section 17 of the record.
   Read: every root view's address goes to its program as host words and is read with no end emitted; the
   translator knows no size; the stretches come from `draw.rs` `root_word` alone. Built and run
   (`play-20261203-231102`): a root view wanted 64 KiB as a constant buffer, to its title buffer's end as
@@ -17,10 +17,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   many pages shown at once, the stretch onward came first as before (the run did not split root views by
   kind: who wanted first hides the bounded ones; only calls counted by kind would), the memo was
   emptied 1,400 to 3,900 times a second (5,400 lookups a frame) and the drive's frame was about 1 ms
-  slower. It is out (`docs/tried/root-view-extent.patch`); `crates` is as on `main`. The branch holds the
-  record only. Open, in order: which root views lie in no title buffer (a frame listing of the diagnostics
-  build, or one session with counts by kind and pool); how far another reader names pages past them; the
-  view records' once-only wants; the kernel's pool. The user has not said what the run looked like.
+  slower; the user saw more stutter. It is out (`docs/tried/root-view-extent.patch`); `crates` is as it
+  was. Open, in order: how root views split by kind and buffer (a frame listing of the diagnostics build,
+  or one session with calls counted by kind and pool); how far another reader names pages past them; the
+  view records' once-only wants; the kernel's pool.
 - 2026-12-03, last: two changes of others are on `main` and pushed (5cd4c31), section 16 of the record. Pull
   request 19 of the fork merged and closed (the audio DSP's mono convolutions are computed: radio, phone,
   reverbs; `VICTORY_DSP_DUMP=1`), and kroeeee-eeee's 560437d picked with `-x`

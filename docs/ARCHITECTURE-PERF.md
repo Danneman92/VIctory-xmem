@@ -3012,7 +3012,7 @@ second unless said, beside the 64 MB run (`play-20261203-210227`):
 - The drive's frame is 35.7 ms at 9,145 draws where 34.9 at 9,500 were, the slowest window 23.9 fps where
   25.6. One run, and the run before is older than the audio DSP's convolutions; the lookups are the likely
   part of it [inference].
-- The user's eyes: not said yet.
+- The user: it stuttered more than before. Closed as a change that did nothing.
 - It is out: `docs/tried/root-view-extent.patch` (the three files of `crates/victory-gpu`, with the tests
   and the two counts). `crates` is as on `main`; the game is built from it again.
 
