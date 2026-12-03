@@ -13,7 +13,7 @@ MESA=(https://gitlab.freedesktop.org/mesa/mesa.git mesa-26.3.1)
 # the hash of the Mesa version and the patch's parts that reach a compiled
 # shader. step_mesa stops when the hash no longer matches: give a new id (any
 # 40 hex digits) with the hash it prints, and the pipelines are made again.
-RADV_BUILD_ID=(94a2da49204f9423889fc7107d8d604091e2688e 943bb871ebf554a9)
+RADV_BUILD_ID=(94a2da49204f9423889fc7107d8d604091e2688e b9ff86045cb41bb1)
 VKD3D=(https://github.com/HansKristian-Work/vkd3d-proton 71cae091b06571e51446cf2a937f0b04c237c04d)
 WINE=(https://gitlab.winehq.org/wine/wine.git)
 XWIN=(https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88)
@@ -151,11 +151,15 @@ step_dlls() {
 }
 
 # The patch outside the winsys, the memory calls and the command buffer: the
-# parts whose change can change a compiled shader.
+# parts whose change can change a compiled shader. Written the same whatever
+# the user's git is set to and however many objects the checkout holds (the
+# short object names of a plain diff were 7 digits here and 8 elsewhere).
 radv_compiler() {
   {
     echo "${MESA[1]}"
-    git -C "$deps/mesa" diff HEAD -- . ':!src/amd/vulkan/winsys' ':!src/amd/vulkan/radv_device_memory.c' \
+    git -C "$deps/mesa" diff --full-index --no-color --no-ext-diff --no-textconv --no-renames \
+      --src-prefix=a/ --dst-prefix=b/ -U3 --diff-algorithm=myers --indent-heuristic \
+      HEAD -- . ':!src/amd/vulkan/winsys' ':!src/amd/vulkan/radv_device_memory.c' \
       ':!src/amd/vulkan/radv_radeon_winsys.h' ':!src/amd/vulkan/radv_um.h' \
       ':!src/amd/vulkan/radv_cmd_buffer.c' ':!src/amd/vulkan/radv_cmd_buffer.h'
   } | sha256sum | cut -c1-16
