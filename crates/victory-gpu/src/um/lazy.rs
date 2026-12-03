@@ -48,6 +48,68 @@ const NOT_REVEALED: usize = 17;
 const RETIRED: usize = 18;
 static COUNTS: [AtomicU64; 19] = [const { AtomicU64::new(0) }; 19];
 
+/// Who says that the card reads an address ([`want`]).
+#[derive(Clone, Copy)]
+pub(crate) enum Who {
+    Root = 1,
+    Table,
+    Buffer,
+    CardWrite,
+    Directory,
+    Record,
+    LookupOnward,
+    Lookup,
+    Geometry,
+    Mirror,
+}
+
+const WHO: [&str; 11] = [
+    "nobody",
+    "a root buffer onward",
+    "a descriptor table",
+    "an in-place buffer refreshed",
+    "a write of the card",
+    "the directory",
+    "a view record",
+    "a lookup onward",
+    "a lookup",
+    "geometry",
+    "a mirror asked for",
+];
+
+// For one question, how many of the pages shown to the card are read by it
+// before the title unmaps them (section 15 of the record): measuring only.
+/// Pages some [`want`] named while they were mapped: set for the range of
+/// every call (of [`want_onward`], for its first cell), cleared at a bind.
+static ASKED: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
+/// Who first wanted a page's address ([`Who`]; 0: nobody yet).
+static FIRST: [std::sync::atomic::AtomicU8; PAGES] =
+    [const { std::sync::atomic::AtomicU8::new(0) }; PAGES];
+/// When a page was bound (ms, cut to 32 bits).
+static BOUND_AT: [std::sync::atomic::AtomicU32; PAGES] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; PAGES];
+/// Pages shown at once, by who first wanted their address.
+static AT_ONCE_BY: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+/// Pages shown to the card, at their unmap: asked for while mapped, only
+/// touched by the processor, neither; then mapped for under 15 ms, under a
+/// second, longer.
+static UNMAPPED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+fn asked(at: usize, len: usize) {
+    if len == 0 || at >= SPACE.1 {
+        return;
+    }
+    let (first, last) = (at >> 16, (at.saturating_add(len).min(SPACE.1) - 1) >> 16);
+    for word in first / 64..=last / 64 {
+        let low = if word == first / 64 { first % 64 } else { 0 };
+        let high = if word == last / 64 { last % 64 } else { 63 };
+        let mask = (u64::MAX << low) & (u64::MAX >> (63 - high));
+        if ASKED[word].load(Ordering::Relaxed) & mask != mask {
+            ASKED[word].fetch_or(mask, Ordering::Relaxed);
+        }
+    }
+}
+
 const SITES: usize = 64;
 static SITE: [AtomicUsize; SITES] = [const { AtomicUsize::new(0) }; SITES];
 static SITE_HITS: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
@@ -169,7 +231,12 @@ fn reveal(page: usize) {
     }
 }
 
-pub(crate) fn want(at: usize, len: usize) {
+pub(crate) fn want(at: usize, len: usize, who: Who) {
+    asked(at, len);
+    want_as(at, len, who);
+}
+
+fn want_as(at: usize, len: usize, who: Who) {
     if len == 0 || at >= SPACE.1 {
         return;
     }
@@ -183,22 +250,25 @@ pub(crate) fn want(at: usize, len: usize) {
         }
         let mut new = mask & !WANT[word].fetch_or(mask, Ordering::AcqRel);
         while new != 0 {
-            reveal(word * 64 + new.trailing_zeros() as usize);
+            let page = word * 64 + new.trailing_zeros() as usize;
+            FIRST[page].store(who as u8, Ordering::Relaxed);
+            reveal(page);
             new &= new - 1;
         }
     }
 }
 
-pub(crate) fn want_onward(at: usize) {
+pub(crate) fn want_onward(at: usize, who: Who) {
     if at >= SPACE.1 {
         return;
     }
+    asked(at, CELL - at % CELL);
     let (word, bit) = ((at >> 16) / 64, 1u64 << ((at >> 16) % 64));
     if ONWARD[word].load(Ordering::Relaxed) & bit != 0 {
         return;
     }
     let end = (super::reach(at as u64) as usize).min(at.saturating_add(1 << 30));
-    want(at, end.saturating_sub(at).max(CELL - at % CELL));
+    want_as(at, end.saturating_sub(at).max(CELL - at % CELL), who);
     ONWARD[word].fetch_or(bit, Ordering::Release);
 }
 
@@ -524,6 +594,15 @@ pub fn bind(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
         let shown = super::map(id, from, n * K64, base, protection);
         if shown {
             count(if seen { SEEN_AT_ONCE } else { NOT_SEEN }, n as u64);
+            let now = crate::host::now_ms() as u32;
+            for page in first + k..first + k + n {
+                ASKED[page / 64].fetch_and(!(1 << (page % 64)), Ordering::Relaxed);
+                BOUND_AT[page].store(now, Ordering::Relaxed);
+                if seen {
+                    let who = FIRST[page].load(Ordering::Relaxed) as usize;
+                    AT_ONCE_BY[who.min(WHO.len() - 1)].fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
         if !shown {
             super::unalias(base, n * K64);
@@ -603,6 +682,18 @@ pub fn unbind(at: usize, len: usize) -> Option<bool> {
         }
         if e & (BOUND | SEEN) == BOUND | SEEN {
             uncount(NOW_SEEN);
+            let page = first + k;
+            let how = if ASKED[page / 64].load(Ordering::Relaxed) & 1 << (page % 64) != 0 {
+                0
+            } else if e & (REAL | KEPT) != 0 {
+                1
+            } else {
+                2
+            };
+            UNMAPPED[how].fetch_add(1, Ordering::Relaxed);
+            let age = (crate::host::now_ms() as u32).wrapping_sub(BOUND_AT[page].load(Ordering::Relaxed));
+            let band = if age < 15 { 3 } else if age < 1000 { 4 } else { 5 };
+            UNMAPPED[band].fetch_add(1, Ordering::Relaxed);
         }
         if e & (BOUND | REAL) == BOUND | REAL {
             uncount(NOW_REAL);
@@ -993,9 +1084,17 @@ pub(super) fn line() -> Option<String> {
             let _ = write!(from, " exe+{site:#x}={hits}");
         }
     }
+    let u: Vec<u64> = UNMAPPED.iter().map(|c| c.load(Ordering::Relaxed)).collect();
+    let mut by = String::new();
+    for (who, pages) in WHO.iter().zip(&AT_ONCE_BY) {
+        let pages = pages.load(Ordering::Relaxed);
+        if pages != 0 {
+            let _ = write!(by, " {who}={pages}");
+        }
+    }
     let card = format!(
-        "; {} of the mapped shown to the card, since the start {} at once, {} not, {} of those when first read",
-        n[NOW_SEEN], n[SEEN_AT_ONCE], n[NOT_SEEN], n[SEEN_LATER]
+        "; {} of the mapped shown to the card, since the start {} at once, {} not, {} of those when first read; of the shown ones unmapped since the start {} were asked for while mapped, {} only touched by the processor, {} neither, and {} were mapped under 15 ms, {} under a second, {} longer; shown at once by who first wanted the address:{by}",
+        n[NOW_SEEN], n[SEEN_AT_ONCE], n[NOT_SEEN], n[SEEN_LATER], u[0], u[1], u[2], u[3], u[4], u[5]
     );
     Some(format!(
         "lazy pages: {} mapped in the table, {} of them at the title's address{card}; since the start {} mappings and {} unmappings, {} pages touched by the title, {} by us, {} beside those, {} for the kernel ({} failed); {} MiB read and {} MiB written through pool windows, {} copies stopped at an unmapped page; {} MiB of windows touched ahead; touched from:{from}",

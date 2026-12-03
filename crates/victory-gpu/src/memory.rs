@@ -502,7 +502,7 @@ impl Memory {
             let empty = unsafe { self.entry(other).read() } == 0;
             if empty && (other == page || self.direct(other)) {
                 fill(self.entry(other), n, within(other));
-                crate::um::lazy::want((other * PAGE) as usize, PAGE as usize);
+                crate::um::lazy::want((other * PAGE) as usize, PAGE as usize, crate::um::lazy::Who::Directory);
                 self.placed += 1;
             }
         }
@@ -526,7 +526,7 @@ impl Memory {
             placed += 1;
         }
         if placed != 0 {
-            crate::um::lazy::want(at as usize, len as usize);
+            crate::um::lazy::want(at as usize, len as usize, crate::um::lazy::Who::Directory);
             self.placed += placed;
             PLACED.store(true, std::sync::atomic::Ordering::Release);
             tracing::info!(

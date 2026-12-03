@@ -2626,3 +2626,21 @@ Read by a subagent in source and in the last two logs, its citations not checked
 - Its order: counters for one session (shown pages by who wanted them, and by whether they were asked for or
   touched before their unmap); then a page at a wanted address shown when it first gets content, not when it
   is mapped (1,000 to 2,500 pages a second fewer [inference]); then the widest sources of `WANT` narrowed.
+
+### Built: counts of the pages shown to the card, on the `lazy pages:` line (measuring only)
+
+- `want` and `want_onward` take who asks (`lazy::Who`: a root buffer onward, a descriptor table, an in-place
+  buffer refreshed, a write of the card, the directory, a view record, a lookup onward, a lookup, geometry, a
+  mirror asked for). The first to want an address is kept for its page.
+- A page shown at once is counted by who first wanted its address.
+- A shown page is counted at its unmap: asked for while it was mapped (any `want` that named it since its
+  bind; of `want_onward` the first 4 MB cell only, so a root buffer read further on counts as not asked),
+  only touched by the processor, or neither; and by how long it was mapped: under 15 ms, under a second,
+  longer.
+- Checked: `victory-gpu` fails its known 6, `victory-hle` its known 5, the two card tests pass.
+
+What the run should say, no figure of the frame expected to move: of the 3,000 to 3,300 pages a second shown at
+once on the drive, which askers hold most of them, and how many are unmapped again without the card having
+been told to read them. Many of "neither" under one source says that source is too wide; "neither" all over
+says that showing at first content is worth building. A share of "asked for" near all says there is nothing to
+take here.

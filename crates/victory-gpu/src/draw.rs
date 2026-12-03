@@ -2257,7 +2257,7 @@ impl State {
             crate::um::cpu_pointer(address, 1, "writable pointer in root constants");
         }
         let address = if address == 0 || ((!cpu || writable) && crate::um::covers(address, 4)) {
-            crate::um::lazy::want_onward(address as usize);
+            crate::um::lazy::want_onward(address as usize, crate::um::lazy::Who::Root);
             address
         } else {
             *self.root_side.entry(address).or_insert_with(|| {
@@ -2581,7 +2581,7 @@ impl State {
                 continue;
             };
             let len = u64::from(group.max_dword) * 4 + 32;
-            crate::um::lazy::want(table as usize, len as usize);
+            crate::um::lazy::want(table as usize, len as usize, crate::um::lazy::Who::Table);
             // A table in the view heap that has a copy on the card is read
             // there: its pages in title memory are not the card's to heat.
             if !crate::records::in_copy(table, len) {

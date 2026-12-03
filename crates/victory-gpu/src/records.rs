@@ -345,7 +345,7 @@ fn row(at: usize, view: Option<&View>) {
     let words = match view.map(|view| (kind(view), view)) {
         Some((Kind::Buffer, view)) => match range(view) {
             Some((start, len)) => {
-                crate::um::lazy::want(start as usize, len as usize);
+                crate::um::lazy::want(start as usize, len as usize, crate::um::lazy::Who::Record);
                 crate::um::cpu_pointer(start, len, "raw address in record");
                 [
                     start as u32,
@@ -711,7 +711,7 @@ pub(crate) fn describe(view: &View, i: u32, generation: u32) -> u32 {
                 && start != 0
                 && bytes != 0
             {
-                crate::um::lazy::want(start as usize, bytes as usize);
+                crate::um::lazy::want(start as usize, bytes as usize, crate::um::lazy::Who::Record);
                 if !covered(start, bytes) {
                     word |= UNCOVERED;
                 }

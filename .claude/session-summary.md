@@ -42,8 +42,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   after it: staging blocks of 16 MB where 64 were (`STAGING_BLOCK`); its run (`play-20261203-203925`) moved
   nothing, as expected of a run without a trace. Read by a subagent (`docs/RESEARCH-SHOWN-AT-ONCE.md`): a
   mapping is shown to the card at once when its address was ever wanted (`WANT`, never cleared), a set far
-  wider than what the card reads; clearing it at an unmap is not safe. Next, the user's to say: its counters
-  for one session, then a page shown when it first gets content. Issue 18 has no comment yet.
+  wider than what the card reads; clearing it at an unmap is not safe. Built, run pending: its counters on the
+  `lazy pages:` line (shown pages by who first wanted the address; at their unmap asked for, only touched,
+  neither; how long mapped). Then, by what they say: a page shown when it first gets content, or the widest
+  asker narrowed. Issue 18 has no comment yet.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the

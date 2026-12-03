@@ -373,7 +373,7 @@ pub(crate) fn gpu_at(at: u64, len: u64) -> Option<u64> {
     match MIRROR_GPU.get(chunk)?.load(Ordering::Acquire) {
         0 => None,
         gpu => {
-            lazy::want(at as usize, len as usize);
+            lazy::want(at as usize, len as usize, lazy::Who::Geometry);
             residency::heat(at as usize, len as usize, Reader::Geometry);
             Some(gpu + (at - base))
         }
@@ -385,7 +385,7 @@ pub(crate) fn mirror_at(at: u64, len: u64) -> Option<(ID3D12Resource, u64)> {
         return None;
     }
     let found = mirror_over(at, len)?;
-    lazy::want(at as usize, len as usize);
+    lazy::want(at as usize, len as usize, lazy::Who::Mirror);
     Some(found)
 }
 

@@ -1709,10 +1709,10 @@ fn card_reads(found: Option<Arc<Shadow>>, address: u64, len: u64) -> Option<Arc<
         && shadow.place.is_some()
     {
         if len <= 1 && shadow.window {
-            crate::um::lazy::want_onward(address as usize);
+            crate::um::lazy::want_onward(address as usize, crate::um::lazy::Who::LookupOnward);
         } else {
             let len = if len <= 1 { shadow.left(address) } else { len };
-            crate::um::lazy::want(address as usize, len as usize);
+            crate::um::lazy::want(address as usize, len as usize, crate::um::lazy::Who::Lookup);
         }
     }
     found
