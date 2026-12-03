@@ -26,9 +26,14 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   ranges); no cause for the faults was found. Two starts by the user after it: the flicker is there with the
   index out, and the same with the staging change out too, so neither makes it; both are in again (the index
   for its third less of the lock held). Open: where the flicker comes from (before today, or 70575d5, 9561dae, upstream's picks; not looked
-  into; a spot where it shows every time would make each check short). What is left of the lock is the number of
-  kernel calls on one reservation: copies taken away beside the title's submits cost eight times what the same
-  calls cost in a batch of moves; 3,300 to 5,400 maps a second on the drive. Issue 18 has no comment yet.
+  into; a spot where it shows every time would make each check short). Read after it (the record, "The
+  kernel's calls"): the second trace's sleep times are wrong (no GEM call took over 30 ms), so the holder table
+  and the "residency's thread preempted for 200 to 640 ms" are withdrawn. The calls are cheap in sum (1.5 ms a
+  frame); the cost is 37 stalls a minute of 10 to 30 ms on the drive with no holder shown. They come from the
+  title mapping 2,300 to 5,000 pages a second, two thirds shown to the card at once, a `GEM_VA` call a page.
+  Next: one traced run with the changed script (`local/perf/wine-trace.bt`: waits for a reservation and for
+  the kernel's pool of command memory, by entry and return) to name the holder; what to build follows from it
+  (the record has the table). Issue 18 has no comment yet.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the

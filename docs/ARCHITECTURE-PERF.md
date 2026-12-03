@@ -2383,3 +2383,72 @@ Looked into after the user's report, no run:
   the run measured for it stands, 0.9 to 1.2 ms of the lock for a copy taken away where 1.2 to 1.8 were, 482 to
   1,072 ms in 10 s where 677 to 1,689. The waits and the frame did not move with it. `patches/mesa.patch` is as
   at 3f59695; Mesa rebuilt, the two card tests pass.
+
+### The kernel's calls: where they come from, and what the second trace can no longer be used for (no run)
+
+A correction first. The second trace's sleep times are not to be trusted, and what was built on them is
+withdrawn: the table of who holds the reservation while a thread of a frame waits, and the residency's thread
+"off the processor for 200 to 640 ms inside a `GEM_VA` call". The same trace times every GEM call from entry to
+return, and none took more than 29.7 ms (270 of 1 ms and more, none over 100); 157 of the 714 sleeps are longer
+than any call they could lie in. [inference: the probe on the scheduler missed wakings, so a sleep ran on to a
+later one.] What stands of that trace: the kinds of stack a thread sleeps at (a wait for a reservation in
+`GEM_VA`, in a making's `amdgpu_gem_object_open`, in a close; a wait for room in the kernel's pool of command
+memory under `amdgpu_vm_sdma_prepare`; a making at `unmap_mapping_pages`), and every figure taken from entry
+and return. The priority change was taken out on its run, not on this, and stays out.
+
+From the trace's sums (entry to return, all threads of the game), in 5 s:
+
+| | Walk | Drive |
+|---|---|---|
+| In `GEM_VA` | 66 to 151 ms | 94 to 307 ms (638 in one) |
+| In buffer makings | 16 to 83 ms | 20 to 200 ms |
+| In closes | 6 to 27 ms | 6 to 48 ms |
+| In submits | 300 to 340 ms | 263 to 312 ms |
+| The longest `GEM_VA` of a line | under 5 ms in 9 of 12 lines | 8 to 30 ms in 11 of 13 lines |
+
+So the calls are cheap in sum, about 1.5 ms of a frame on the drive over all threads. What they cost is their
+tail: on the drive 37 times in a minute two or more calls of 5 ms and more ended together, or one took 10 ms
+and more, the longest of each 10 to 30 ms (2 on the walk). Six of those hold a 64 MB staging block (at 20 s of
+staying). For the others the trace shows waiters and no holder.
+
+Where the `GEM_VA` calls come from, from the game's `lazy pages:` line and the driver's lines of
+`play-20261203-193128`:
+
+| A second | Walk (61 s) | Drive (51 s) |
+|---|---|---|
+| Mappings of the title's (a 64 KB page each, a line in the table) | 2,260 | 4,970 |
+| Of them shown to the card at once | 1,410 | 3,320 |
+| Of them not shown (and shown when first read: 29 in the whole drive) | 850 | 1,650 |
+| Pages the title touched (mapped for the CPU) | 157 | 407 |
+| Ranges the driver wrote into the card's page tables at a flush | about 720 | 1,500 to 3,100 |
+| Pages pointed at another frame (moves, copies taken away) | 20 to 60 | 190 to 200 |
+
+- The title maps and unmaps its own pages 2,300 to 5,000 times a second, and two thirds of those are pages the
+  card is to see at once. Each is written into the card's page tables at the next flush.
+- Read in source: a paged pool's page is a buffer of its own, so a range is one `GEM_VA` call for each 64 KB
+  page and each view of the card (`radv_amdgpu_um_bo_va`), and none is delayed: each call updates the page
+  tables itself, a job on the card with command memory from the kernel's pool
+  (`amdgpu_vm_sdma_prepare`). How many calls a range takes was not counted.
+- Maps wait little on average for the driver's lock (9 to 20 microseconds); what hurts is the longest wait of a
+  line, 28 to 70 ms, behind a flush that holds the lock that long. A flush holds it 0.6 to 1.5 ms on average.
+  So a flush is long when one of its kernel calls is, and the question is who holds the reservation then.
+- [inference, not measured: page table updates that take a mapping away wait for the card's work that still
+  uses the address space, so their jobs pile up for a frame; the kernel's pool for their command memory (1 MB)
+  fills, and the next `GEM_VA` sleeps in it with the reservation held, for up to a frame. The stack is in the
+  trace 43 times, 41 on the drive; its times are not usable. The first trace's "no fence wait inside a GEM
+  call" does not speak against it: the pool waits by `dma_fence_wait_any_timeout`, which that probe does not
+  see.]
+
+The trace script is changed for this (under `local/`, not in git): the scheduler probes are out; a GEM call and
+a submit print how long they waited for a reservation (`drm_exec_lock_obj`) and for the pool
+(`amdgpu_sa_bo_new`), both from entry and return, and the calls are counted. A call with a short wait and a
+long rest is the holder. One traced run answers who holds; nothing is proposed to build before it.
+
+What could be built, by what the run shows:
+
+| The run shows | Then |
+|---|---|
+| Holders wait for the pool | the flush's calls delayed (`AMDGPU_VM_DELAY_UPDATE`): the page tables are written in the submit that follows, in one pass; an earlier session found that this made the submit of a batch of moves hold the reservation 5 to 23 ms, so it is a trade to measure, not a sure gain |
+| Holders are makings or closes | fewer of them in play: the recording threads' command memory, frames of moves |
+| No call of ours holds | the holder is outside the game's calls (an eviction, a worker of the kernel); the script counts buffers moved for other processes |
+| Whatever it shows | a map need not wait for a flush: the flush could make its kernel calls outside `um->lock`. It frees the title's threads, not the submit, and every place that points addresses (moves, copies taken away, a buffer that goes) must then be ordered against it: a risk of the card reading a stale frame |
