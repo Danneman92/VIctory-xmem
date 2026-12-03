@@ -1740,3 +1740,76 @@ comparison, every ask looks its pages up). Beside it nothing: these figures were
 | Pool 15's pages read in the last two ticks, by state | on the card under a third; of those in RAM most watched or standing back after a touch, few about to go up [inference from 3,941 watched pages touched in 112 s] | a CPU read that leaves the copy would move the watched and standing ones |
 | Pool 15's pages read lately but not in the last two ticks | most of the 550 MB [inference] | how far "read lately" overstates |
 | Pool 7's pages read in the last two ticks, by state | mapped by the CPU or standing back | nothing to build for pool 7 |
+
+### The run with the `page reads:` line (`play-20261203-164235`, go 15:44:49 UTC)
+
+29.9 fps, 33.8 ms a frame at 9,187 draws, 23 windows, with the counting on; not compared. Figures are the
+difference of the lines at 15:44:46 and 15:46:38 (112 s, about 3,350 frames, 519 ticks); the walk and the drive
+differ little and are not given apart.
+
+Asks a frame, by reader and pool, first page on the card / in RAM:
+
+| Reader | Pool 1 | Pool 5 | Pool 7 | Pool 15 | In RAM |
+|---|---|---|---|---|---|
+| Title buffers a list uses in place | 4,990 / 0 | 178 / 0 | 15 / 4,103 | 1 / 1 | 44 % |
+| Buffers named by descriptors (sampled: once a view in 0.4 s) | 74 / 0 | 16 / 0 | 1,282 / 5,313 | 131 / 322 | 79 % |
+| Descriptor tables | | | 0 / 42,296 | | 100 % |
+| Vertex and index buffers | 100 / 0 | | 0 / 17 | | 14 % |
+| Placed writes of the card | 435 / 0 | 129 / 0 | 14 / 11 | 1 / 1 | 2 % |
+| Culling's page writes | | | 0 / 13 (409 pages) | | 100 % |
+| Ray-tracing structures | 4 / 0 | | | | 0 % |
+
+Pages by state, MB on average at a tick:
+
+| | Pool 7 | Pool 15 |
+|---|---|---|
+| Read in the last two ticks: on the card | 41 | 54 |
+| about to go up | 0 | 2 |
+| mapped by the CPU, not yet watched | 0.3 | 14 |
+| watched | 0.6 | 2 |
+| standing back after a touch | 54 | 61 |
+| written by the card, the CPU came back | 5 | 0 |
+| Read lately, not in the last two ticks: on the card / in RAM | 3 / 10 | 106 / 158 |
+
+In the 112 s: 4,379 pages up (4,292 with a copy), 1,340 down at a CPU touch, 3,411 copies taken away at a
+window write, 9,285 pages taken to watch, 9,681 struck, 6.7 s moving; 44 pages wanted up a wave (13 on the walk,
+84 on the drive). First touches of watched pages: pool 15 6,320 reads and 284 writes, pool 7 997 and 2,383.
+
+Against what was expected:
+
+| Figure | Expected | The run |
+|---|---|---|
+| Share of asks in RAM, by reader | not known | buffers 44 %, views 79 %, tables 100 %, geometry 14 %: over the 15 % of the rule, and all of it pool 7, not pool 15 |
+| Geometry asks by pool | nine tenths in pools 1 and 5 | 86 % in pool 1, and geometry is 117 asks a frame in all: held, and it matters little |
+| Pool 15's asks in RAM by reader | tables and views first | wrong: views only, 322 a frame, 6 % of all views; one buffer use a frame; no table, no geometry |
+| Pool 15's pages read in the last two ticks | on the card under a third, the rest watched or standing back | 54 of 133 MB on the card, 61 standing back, 14 mapped by the CPU: held |
+| Pool 15's pages read lately only | most of the 550 MB | 264 MB on average (338 on the drive) against 133 read in the last two ticks: held |
+| Pool 7 by state | mapped by the CPU or standing back | 54 of 101 MB standing back, 41 on the card: held |
+
+Reading:
+
+- Pool 15 is not where the card is sent. Of what lists use in place it is one use in 9,000, and 6 % of the
+  views. Its 550 MB "read lately" are about 133 MB read in the last two ticks, and those by few asks. The two
+  changes of `docs/DESIGN-UM-COPIES.md`'s last section would keep such pages on the card, and by this run the
+  card is rarely sent to them: not worth building for frame time [inference: the views are sampled, so their
+  count a frame is a floor; their share between pools is not].
+- Pool 7 is. 4,103 of the 9,288 uses a frame of a title buffer in place, and three quarters of the distinct
+  buffers that descriptors name, lie in pages of pool 7 that are in RAM; so do the 409 pages a frame that
+  culling writes. 54 MB of the pool are read by the card at every tick and stand back after a CPU touch, and
+  the CPU's touches there are writes. This is what the CPU makes each frame and the card reads each frame.
+  Nothing built or designed keeps such a page on the card: a copy is taken away at a write.
+- The tables' 42,296 asks a frame mark pages of pool 7 as read by the card while the card reads the view
+  heap's records in a copy of ours on the card (`records::copy_wanted`, on in this run by its log line).
+  [inference: for the slots the copy holds, these marks are false; they make the residency watch and strike
+  pages of the title's view heap that the card does not read. How many of the 9,285 pages taken to watch are
+  such was not counted, and whether every table read goes to the copy was not read through the shaders.]
+- What a use of a buffer in RAM costs is still not measured. The floor's figures: a dispatch that reads 16 to
+  64 words from shared memory costs the same as from the card when nothing waits (0.041 both), and 0.5
+  microseconds more behind a barrier (section 6). [inference: if that carries over, 4,103 uses a frame cost
+  between nothing and 2 ms, by how many stand behind a wait; with about 830 waits a frame, about 0.4 ms. Pool
+  1's 6 to 7 ms were geometry, megabytes a frame, and do not size constants.]
+- So the issue as it stood (pools 7 and 15 may cost milliseconds; get pool 15's pages up) is answered for pool
+  15: no. For pool 7 the question is narrower now and open: what a frame pays for the buffers the CPU writes
+  and the card reads from RAM, and that can be sized on the floor before anything is built (a draw and a
+  dispatch that read a buffer written before each list, from shared memory and from the card, with and without
+  a wait).
