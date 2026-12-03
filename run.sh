@@ -34,6 +34,15 @@ if [ ! -d "${GAME:-}" ] && [ ! -f "$root/run.conf" ] && [ -t 0 ]; then
   done || exit 1
 fi
 if [ ! -d "${GAME:-}" ]; then stop "no game" "write GAME=/path/to/your/dump in $root/run.conf"; fi
+# One run at a time: two share the prefix and the caches, the second fails
+# with "Access denied (os error 5)" and its exit stops the wineserver under
+# the first (both runs of 11:09 and of 11:22 on 2026-12-02 ended together).
+running=$(systemctl --user list-units --state=active --no-legend 'um-*.scope' 2>/dev/null | awk '{print $1; exit}')
+if [ -n "$running" ]; then
+  echo "already running ($running): it shows no window while it prepares shaders and pipelines."
+  echo "Progress: tail -f $state/run/last.log    Stop it: systemctl --user stop $running"
+  exit 1
+fi
 if [ -z "${EXE:-}" ]; then
   if [ -f "$root/target/x86_64-pc-windows-msvc/release/victory.exe" ]; then
     exe="$root/target/x86_64-pc-windows-msvc/release/victory.exe"
