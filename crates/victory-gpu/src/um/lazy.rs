@@ -327,6 +327,9 @@ static ROOTS_WANTED: [AtomicU64; ROOT_MEMO] = [const { AtomicU64::new(0) }; ROOT
 static ROOT_BYTES: [AtomicUsize; ROOT_MEMO] = [const { AtomicUsize::new(0) }; ROOT_MEMO];
 /// How often the title's buffers or reservations changed ([`roots_changed`]).
 static ROOTS_CHANGED: AtomicU64 = AtomicU64::new(0);
+/// Root views [`want_root`] did not find in its memo (measuring only: each
+/// is a look at the title's buffers on a recording thread).
+static ROOT_LOOKUPS: AtomicU64 = AtomicU64::new(0);
 
 /// A root view's address goes to a program as it is (a host word,
 /// `victory_shader::emit::USER_ROOT_ADDRESS`), and the program reads the
@@ -363,6 +366,7 @@ pub(crate) fn want_root(
     if ROOTS_WANTED[entry].load(Ordering::Relaxed) == key {
         return asked(at, ROOT_BYTES[entry].load(Ordering::Relaxed));
     }
+    ROOT_LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let in_buffer = if reads == RootReads::Buffer {
         left_in_buffer()
     } else {
@@ -1211,8 +1215,10 @@ pub(super) fn line() -> Option<String> {
         }
     }
     let card = format!(
-        "; {} of the mapped shown to the card, since the start {} at once, {} not, {} of those when first read; of the shown ones unmapped since the start {} were asked for while mapped, {} only touched by the processor, {} neither, and {} were mapped under 15 ms, {} under a second, {} longer; shown at once by who first wanted the address:{by}",
-        n[NOW_SEEN], n[SEEN_AT_ONCE], n[NOT_SEEN], n[SEEN_LATER], u[0], u[1], u[2], u[3], u[4], u[5]
+        "; {} of the mapped shown to the card, since the start {} at once, {} not, {} of those when first read; of the shown ones unmapped since the start {} were asked for while mapped, {} only touched by the processor, {} neither, and {} were mapped under 15 ms, {} under a second, {} longer; shown at once by who first wanted the address:{by}; {} root views looked up since the start, the title's buffers taken to be changed {} times",
+        n[NOW_SEEN], n[SEEN_AT_ONCE], n[NOT_SEEN], n[SEEN_LATER], u[0], u[1], u[2], u[3], u[4], u[5],
+        ROOT_LOOKUPS.load(Ordering::Relaxed),
+        ROOTS_CHANGED.load(Ordering::Relaxed)
     );
     Some(format!(
         "lazy pages: {} mapped in the table, {} of them at the title's address{card}; since the start {} mappings and {} unmappings, {} pages touched by the title, {} by us, {} beside those, {} for the kernel ({} failed); {} MiB read and {} MiB written through pool windows, {} copies stopped at an unmapped page; {} MiB of windows touched ahead; touched from:{from}",

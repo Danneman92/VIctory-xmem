@@ -13,9 +13,11 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   Read: every root view's address goes to its program as host words and is read with no end emitted; the
   translator knows no size; the stretches come from `draw.rs` `root_word` alone. Built: `lazy::want_root`
   wants 64 KiB for a constant buffer, to the title buffer's end for another view, the stretch onward where
-  no buffer holds the address or the stage follows addresses. Tests pass (the known 6 fail), the game is
-  built from the branch. Next: one measured run (expected figures in the record), the user's eyes, one run
-  with `RADV_VUM_AUDIT=1`; a traced run for the stalls only if pages shown at once fell.
+  no buffer holds the address or the stage follows addresses. Tests pass (the known 6 fail, the two card
+  tests pass), the game is built from the branch. Not expected to move the stalls: from 1 GiB to 16 MB the
+  pages shown fell by a tenth, the view records keep the addresses wanted. Next, the user's to choose: one
+  measured run for where root views lie and whether it looks right (expected figures in the record; the
+  line counts the buffer lookups, which may cost frame time), then the view records' once-only wants.
 - 2026-12-03, last: two changes of others are on `main` and pushed (5cd4c31), section 16 of the record. Pull
   request 19 of the fork merged and closed (the audio DSP's mono convolutions are computed: radio, phone,
   reverbs; `VICTORY_DSP_DUMP=1`), and kroeeee-eeee's 560437d picked with `-x`

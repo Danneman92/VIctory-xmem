@@ -14,7 +14,7 @@ Fork of lobomfz/VIctory-xmem (remote `origin`; ours is `fork`). The work is fram
 ## How a change goes
 
 1. Build it complete and on by default. The comparison is the run before it at the same spot: one run for a change. A control run by a switch is the user's to ask for.
-2. Before the run, write down what it should show, beside the figures of the run before.
+2. Before the run, write down what it should show, beside the figures of the run before. First read every run in the record that changed the same thing: what they showed bounds what this one can.
 3. Check it offline: it builds, the test suites fail only where they are known to, the card test passes.
 4. One measured run (below). Report what it showed against what was expected, also where the expectation was wrong.
 5. Record it (below) and commit.

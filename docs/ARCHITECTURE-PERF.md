@@ -2925,8 +2925,11 @@ No measured run: the user verifies both in play.
 | Any other view, inside a title buffer | to the buffer's end, the stretch at most | a root buffer to its end |
 | Any other view, in no title buffer | the stretch onward, as before | a root buffer onward |
 
-- The buffer is looked up once for an address: a table of 16,384 addresses, emptied when a buffer comes or
-  goes or a reservation is freed. A constant buffer needs no lookup.
+- The buffer is looked up once for an address: a table of 16,384 addresses, all of it out of date whenever
+  the table of title buffers is taken to be changed (a buffer comes, goes, gets its copy or is let go in
+  place) or a reservation is freed. How often that is in play is not known: the `lazy pages:` line counts
+  the lookups and the changes, and a lookup is a shared lock and a walk of the table on a recording thread.
+  A constant buffer needs no lookup.
 - Neither end is enforced in the program. 64 KiB is the most a program can declare as a constant buffer
   [inference: no program was seen to index past it]; the buffer's end is where the host's own view ended
   before the address was handed on. What the card reads past them, and no one else wants, is zeros or
@@ -2934,26 +2937,36 @@ No measured run: the user verifies both in play.
 - `VICTORY_ONWARD_MB` still sets the stretch and the most a buffer view wants. No new switch: the control
   is the revert of this commit.
 - Checked: six new tests of `lazy::want_root` (failing three of six against the stretch, passing with the
-  change); `victory-gpu` fails its known 6. Nothing offline checks what the card reads.
+  change); `victory-gpu` fails its known 6; the two card tests pass. Nothing offline checks what the card
+  reads.
 - Reviewed (two readers, standards and the issue). Taken: the pages marked as asked for are those wanted,
   not the 4 MiB cell; one lookup shared with the diagnostics' `extent`. Left as it is: no check is emitted
   in the program for a constant buffer's 64 KiB (it would change every shader's key).
 
-Expected of the run, beside `play-20261203-210227` (64 MB, the drive):
+Expected of the run, beside `play-20261203-210227` (64 MB) and the 16 MB run (`play-20261203-211406`), the
+drive. The first expectation written here ("fewer by up to 1,280", "far less") was written before the
+16 MB run of section 15 was read again, and is withdrawn: from 1 GiB to 16 MB the pages shown at once fell
+by a tenth of the mappings, the view records came first for what the stretch left (9 % to 34 %), and the
+stalls at the kernel's pool stayed. A narrower root view meets the same wall: the addresses stay wanted by
+others, and `WANT` is never taken back.
 
-| Figure, drive | `play-20261203-210227` | Expected |
-|---|---|---|
-| Shown at once, a second | 2,570 | fewer, by up to the 1,280 below [inference: nothing says how many root views lie in a buffer shorter than the stretch] |
-| Shown at once, first wanted by a root buffer onward | 83 % | far less; the rest under the two new names and "a view record" |
-| Shown when first read, a second | 35 | more: addresses others ask for that a stretch covered |
-| Shown pages unmapped that nothing asked for, a second | 1,280 (48 %) | fewer |
-| A flush: the longest hold | 32 to 48 ms | lower only if the bursts fall under 300 calls |
-| Drive, ms a frame at 9,500 draws | 34.9 | the same |
+| Figure, drive | 64 MB | 16 MB | Expected |
+|---|---|---|---|
+| Shown at once; share of the mappings | 2,570; 61 % | 2,781; 56 % | near the 16 MB run's share, 50 to 56 % [inference] |
+| First wanted by a root buffer onward; by a view record | 83 %; 17 % | 66 %; 34 % | the root kinds together under 66 %, a view record over 34 % |
+| Shown when first read, a second | 35 | 113 | 100 and more |
+| Shown pages unmapped that nothing asked for, a second | 1,280 (48 %) | 1,370 (46 %) | not comparable: a root view's ask was its first 4 MiB, now what it wants |
+| A flush: the longest hold | 32 to 48 ms | | the same |
+| Root views looked up, a frame | | | unknown; over a few hundred it costs frame time |
+| Drive, ms a frame at 9,500 draws | 34.9 | traced | the same, unless the lookups are many |
 
+- What the run is for, then: not the stalls. It says where root views lie (the three root names on the
+  line), and whether a root view held to its buffer looks right where 16 MB for all did not (the user's
+  eyes; one run with `RADV_VUM_AUDIT=1`, where a page not shown reads as cleared). If it does, root views
+  no longer hide what the view records keep wanted, and those are the next source: a record wants its
+  buffer once, when it is written, for good (`records.rs`, `describe`).
 - If "a root buffer onward" still comes first for most pages, the root views lie in no title buffer, or in
   buffers of 64 MB and more: then the bound is in the data only, and the count of the issue's step 3 is next.
-- The check of what the card reads is the user's eyes (geometry, textures, signs), and one run with
-  `RADV_VUM_AUDIT=1`, where a page not shown reads as cleared.
 - Not checked on this machine's settings: ray tracing (`VICTORY_BVH_BUILDER=0` here). A stage with the node
   test keeps the stretch for its own root views; what it read under another draw's stretch it no longer
   finds shown [inference].
