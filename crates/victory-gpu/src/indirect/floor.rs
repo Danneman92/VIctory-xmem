@@ -612,7 +612,7 @@ void main() {
     s += d.x + tsrv.Load(0) + tuav.Load(0) + rsrv.Load(0);
 #endif
 #if LOADS
-    uint base = (prev * 256u) & 0x0FFFFF00u;
+    uint base = (prev * STRIDE) & 0x0FFFFF00u;
     [unroll] for (uint j = 0; j < LOADS / 4; j++) {
         uint4 v = src.Load4(base + j * 16);
         s += v.x + v.y + v.z + v.w;
@@ -723,11 +723,12 @@ impl Spec {
             Chain::SlotResolved => 6,
         };
         let head = format!(
-            "#define RS \"{}\"\n#define CONSTS {}\n#define VIEWS {}\n#define LOADS {}\n#define FRESH {}\n#define CHAIN {}\n#define SALT {}u\n",
+            "#define RS \"{}\"\n#define CONSTS {}\n#define VIEWS {}\n#define LOADS {}\n#define STRIDE {}u\n#define FRESH {}\n#define CHAIN {}\n#define SALT {}u\n",
             rs.join(", "),
             self.consts,
             u32::from(self.views),
             self.loads,
+            (self.loads * 4).max(256),
             u32::from(self.fresh),
             chain,
             self.salt,
@@ -1827,6 +1828,10 @@ const MESH: &str = r#"
 #define RS "RootFlags(0)"
 #endif
 struct V { float4 p : SV_Position; };
+#ifdef LOADS
+cbuffer L : register(b0) { uint at; }
+ByteAddressBuffer src : register(t3);
+#endif
 [RootSignature(RS)]
 [outputtopology("triangle")]
 [numthreads(1, 1, 1)]
@@ -1834,6 +1839,16 @@ void ms(uint3 g : SV_GroupID, out vertices V v[3], out indices uint3 t[1]) {
     // Empty by a value known only at run time (the only group is 0): the
     // validator refuses a mesh shader that never writes its position.
     bool emit = g.x == (EMPTY ? 1u : 0u);
+#ifdef LOADS
+    // LOADS dwords from the line the draw's root constant names.
+    uint s = 0;
+    uint base = (at * STRIDE) & 0x0FFFFF00u;
+    [unroll] for (uint j = 0; j < LOADS / 4; j++) {
+        uint4 q = src.Load4(base + j * 16);
+        s += q.x + q.y + q.z + q.w;
+    }
+    emit = emit && s != 0xDEADBEEFu;
+#endif
     SetMeshOutputCounts(emit ? 3 : 0, emit ? 1 : 0);
     if (emit) {
         v[0].p = float4(-0.1, -0.1, 0.5, 1);
@@ -2098,6 +2113,76 @@ fn floor_records() {
     }
 }
 
+/// What a dispatch pays for a kilobyte it loads, by where the buffer lies:
+/// card memory or the write-back heap the CPU shares (as title memory in
+/// RAM read in place), the same kilobyte every time or one no dispatch
+/// loaded before, back to back and behind a barrier after every dispatch.
+/// The rows of `floor_compute` load 64 and 256 bytes. Keep-awake load only.
+#[test]
+#[ignore = "a measurement on the card: run it by name with --ignored --nocapture"]
+fn floor_buffer_reads() {
+    let Some(card) = Card::new() else {
+        eprintln!("no hardware adapter or no DXC; skipped");
+        return;
+    };
+    header(&card, "compute floor, loads of a kilobyte");
+    let v0 = card.compute(V0, false);
+    let pipes = [false, true].map(|fresh| {
+        (
+            fresh,
+            card.compute(
+                Spec {
+                    loads: 256,
+                    fresh,
+                    ..V0
+                },
+                false,
+            ),
+        )
+    });
+    let _awake = Awake::start(&card.device);
+    println!("-- clocks held by: warm-up + keep-awake load beside");
+    let behind = Some((
+        if card.precise {
+            Wait::Precise(crate::waits::COMPUTE)
+        } else {
+            Wait::Legacy
+        },
+        1,
+    ));
+    for (wait, how) in [(None, "back to back"), (behind, "barrier after every dispatch")] {
+        // SAFETY: a live buffer.
+        let card_memory = unsafe { card.big[0].GetGPUVirtualAddress() };
+        measure(
+            &card,
+            &format!("K V0, {how}"),
+            &Plan {
+                wait,
+                ..plain(std::slice::from_ref(&v0), card_memory)
+            },
+            false,
+        );
+        for (fresh, pipe) in &pipes {
+            for (m, memory) in [(0, "card memory"), (2, "shared write-back memory")] {
+                measure(
+                    &card,
+                    &format!(
+                        "K 256 dwords from {memory}, {}, {how}",
+                        if *fresh { "a new kilobyte each" } else { "the same kilobyte" }
+                    ),
+                    &Plan {
+                        wait,
+                        // SAFETY: a live buffer.
+                        src: unsafe { card.big[m].GetGPUVirtualAddress() },
+                        ..plain(std::slice::from_ref(pipe), card_memory)
+                    },
+                    false,
+                );
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "a measurement on the card: run it by name with --ignored --nocapture"]
 fn floor_mesh() {
@@ -2114,16 +2199,8 @@ fn floor_mesh() {
         .dxc
         .compile(&format!("#define EMPTY 0\n{MESH}"), "ps", "ps_6_0")
         .expect("pixel shader");
-    let pipeline = |empty: bool, constants: bool| {
-        let source = format!(
-            "{}#define EMPTY {}\n{MESH}",
-            if constants {
-                "#define RS \"RootConstants(num32BitConstants=5, b0)\"\n"
-            } else {
-                ""
-            },
-            u32::from(empty)
-        );
+    let pipeline = |empty: bool, head: &str| {
+        let source = format!("{head}#define EMPTY {}\n{MESH}", u32::from(empty));
         let ms = card
             .dxc
             .compile(&source, "ms", "ms_6_5")
@@ -2195,11 +2272,28 @@ fn floor_mesh() {
             (root, pso)
         }
     };
-    let pipelines = [false, true].map(|empty| pipeline(empty, false));
+    let pipelines = [false, true].map(|empty| pipeline(empty, ""));
+    // With a root constant and a root view: a draw that loads 0, 16 or 256
+    // dwords from the line its constant names.
+    let loading = [0u32, 16, 256].map(|loads| {
+        (
+            loads,
+            pipeline(
+                false,
+                &format!(
+                    "#define RS \"RootConstants(num32BitConstants=1, b0), SRV(t3)\"\n#define LOADS {loads}\n#define STRIDE {}u\n",
+                    (loads * 4).max(256)
+                ),
+            ),
+        )
+    });
     // With five root constants a draw: what a title draw's binding changes
     // most often, set by a call before each execution (today) or carried in
     // each record of an execution with a state template.
-    let (const_root, const_pso) = pipeline(false, true);
+    let (const_root, const_pso) = pipeline(
+        false,
+        "#define RS \"RootConstants(num32BitConstants=5, b0)\"\n",
+    );
     let template_args = [
         D3D12_INDIRECT_ARGUMENT_DESC {
             Type: D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT,
@@ -2347,6 +2441,82 @@ fn floor_mesh() {
                     &run,
                     None,
                 );
+            }
+        }
+        // A draw that loads from a buffer, by where the buffer lies: card
+        // memory, or the write-back heap the CPU shares (as a title buffer
+        // in RAM used in place).
+        for wait in [false, true] {
+            if wait && !card.precise {
+                continue;
+            }
+            for (loads, (root, pso)) in &loading {
+                for (m, memory) in [(0, "card memory"), (2, "shared write-back memory")] {
+                    for fresh in [false, true] {
+                        if *loads == 0 && (m != 0 || fresh) {
+                            continue;
+                        }
+                        // SAFETY: a live buffer.
+                        let src = unsafe { card.big[m].GetGPUVirtualAddress() };
+                        let run = card.run(&mut |l, k| {
+                            // SAFETY: an open list; live objects; one word.
+                            unsafe {
+                                l.SetGraphicsRootSignature(root);
+                                l.SetPipelineState(pso);
+                                l.OMSetRenderTargets(1, Some(&rtv), false, None);
+                                l.RSSetViewports(&[D3D12_VIEWPORT {
+                                    Width: SIDE as f32,
+                                    Height: SIDE as f32,
+                                    MaxDepth: 1.0,
+                                    ..Default::default()
+                                }]);
+                                l.RSSetScissorRects(&[RECT {
+                                    left: 0,
+                                    top: 0,
+                                    right: SIDE as i32,
+                                    bottom: SIDE as i32,
+                                }]);
+                                l.SetGraphicsRootShaderResourceView(1, src);
+                                for i in 0..N {
+                                    let at = if fresh { k * N + i } else { 0 };
+                                    l.SetGraphicsRoot32BitConstants(0, 1, (&raw const at).cast(), 0);
+                                    l.DispatchMesh(1, 1, 1);
+                                    if wait && i + 1 < N {
+                                        let b = crate::waits::after(crate::waits::DRAWS);
+                                        l.Barrier(&[D3D12_BARRIER_GROUP {
+                                            Type: D3D12_BARRIER_TYPE_GLOBAL,
+                                            NumBarriers: 1,
+                                            Anonymous: D3D12_BARRIER_GROUP_0 {
+                                                pGlobalBarriers: &b,
+                                            },
+                                        }]);
+                                    }
+                                }
+                            }
+                        });
+                        let what = if *loads == 0 {
+                            "loading nothing".to_owned()
+                        } else {
+                            format!(
+                                "loading {loads} dwords from {memory}, {}",
+                                if fresh { "a new line each" } else { "the same line" }
+                            )
+                        };
+                        line(
+                            &format!(
+                                "L a root constant set, then a direct DispatchMesh of one group (one small triangle) {what}, {}",
+                                if wait {
+                                    "precise barrier (waits::after(DRAWS)) after every draw"
+                                } else {
+                                    "back to back"
+                                }
+                            ),
+                            N,
+                            &run,
+                            None,
+                        );
+                    }
+                }
             }
         }
         let Some(template) = &template else {

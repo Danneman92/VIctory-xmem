@@ -1813,3 +1813,67 @@ Reading:
   and the card reads from RAM, and that can be sized on the floor before anything is built (a draw and a
   dispatch that read a buffer written before each list, from shared memory and from the card, with and without
   a wait).
+
+### What a read from RAM costs a draw and a dispatch, sized on the floor (no game run)
+
+New rows: `indirect::floor::floor_buffer_reads` (a dispatch that loads 256 dwords, a kilobyte) and the `L` rows of
+`floor_mesh` (a direct mesh draw of one small triangle, a root constant set before it, whose mesh shader loads
+16 or 256 dwords at the line the constant names). Each from card memory and from the write-back heap the CPU
+shares, the same line every time and a line not loaded before, back to back and with a precise barrier after
+every one. One pass at 15:53:36 UTC, `RADV_PERFTEST` empty, keep-awake part, best of 8 lists, shader clock at a
+median of 2,809 to 2,822 MHz; output in `local/perf/floor-buffers-20261203-155336/`. Expected, thought before
+the pass and not written down: no difference back to back, about 0.5 microseconds more from shared memory
+behind a barrier.
+
+Microseconds each; behind a barrier as what the load adds to the barrier alone (0.416 a dispatch, 0.772 a draw):
+
+| | Back to back, card | Back to back, shared | Behind a barrier, card | Behind a barrier, shared |
+|---|---|---|---|---|
+| Draw, loading nothing | 0.016 | | 0.772 whole | |
+| Draw, 16 dwords, the same line | 0.024 | 0.024 | +0.10 | +0.70 |
+| Draw, 16 dwords, a new line each | 0.024 | 0.025 | +0.19 | +0.70 |
+| Draw, 256 dwords, the same lines | 0.025 | 0.025 | +2.92 | +6.05 |
+| Draw, 256 dwords, new lines each | 0.026 | 0.053 | +3.38 | +7.11 |
+| Dispatch, loading nothing | 0.040 | | 0.416 whole | |
+| Dispatch, 256 dwords, the same lines | 0.041 | 0.041 | +2.50 | +6.13 |
+| Dispatch, 256 dwords, new lines each | 0.041 | 0.041 | +0.52 | +1.02 |
+
+- Back to back, where the memory lies costs nothing: a draw or dispatch reads 64 bytes or a kilobyte from
+  shared memory at the price of card memory. The one row that differs is a draw reading a new kilobyte, 0.027
+  microseconds more.
+- Behind a barrier it costs: 0.5 to 0.6 microseconds more for 64 bytes, 3.1 to 3.7 for a kilobyte (0.5 for the
+  dispatch that reads new lines). The expectation held for 64 bytes and was too low for a kilobyte.
+- A kilobyte behind a barrier is dear from the card too: 2.5 to 3.4 microseconds. Not looked into: why the
+  dispatch that loads the same kilobyte every time costs more than the one that loads a new one (2.50 against
+  0.52 from the card); the two shaders differ in how the address is made.
+- For pool 7 [inference]: a frame has about 830 waits (step 13: 660 behind compute, 169 behind draws). If the
+  piece behind each reads pool 7 at the share the run found in RAM (44 %), the frame pays 0.2 ms for reads of
+  64 bytes and 1.3 ms for reads of a kilobyte; the 4,103 uses that wait for nothing add at most 0.1 ms. So
+  between 0.3 and 1.4 ms a frame, by sizes and by which pieces wait, neither of which is counted.
+- What would take it away is the buffers the CPU writes each frame brought to the card before the lists that
+  read them: copies again where title memory is used in place now, paid for on the submitting thread. Not
+  designed, and not proposed on these figures: the gain is at most what a run can tell from the route.
+
+### Built: a descriptor table read in the card's copy of the view heap does not heat title memory
+
+Read in source: a translated shader reads a record in the copy on the card when its locator lies in the one
+heap the copy holds, and in title memory otherwise (`records_copied` in `victory-shader`'s `emit/lower.rs`;
+the row is written in `records::heap_copy`). `draw.rs` marked every table's pages as read by the card all the
+same: 42,296 marks a frame, all in pool 7, all in RAM (the run above).
+
+What changed: `records::in_copy` tells whether a table lies in the heap the copy holds, and `draw.rs` leaves
+the mark out then. The pages are still shown to the card (`lazy::want`), as the copy can go.
+
+Checked offline: builds; `victory-gpu` 334 passed and the 6 known failures; the card test passes.
+
+What the run should show, with `VICTORY_PAGE_READS=1` as in the run before (`play-20261203-164235`):
+
+| Figure, go mark to end | The run before | Expected |
+|---|---|---|
+| Table asks a frame | 42,296, all pool 7 in RAM | near none [inference: the tables looked at lie in the one view heap] |
+| Pages taken from the CPU to watch / struck | 9,285 / 9,681 | fewer, by the heap's pages; how many is not known |
+| Pool 7, read in the last two ticks: on the card / standing back after a touch, MB | 41 / 54 | both lower by the heap's hot pages [inference] |
+| First touches of watched pages, pool 7: reads / writes | 997 / 2,383 | fewer |
+| Preparing a frame | 5.75 ms | not above; lower if the title's faults on watched heap pages cost it [inference] |
+| Frame time, draws | 33.8 ms at 9,187 | the same at the same draws: the card is the limit |
+| Seen | | nothing new: no missing or wrong textures or geometry |
