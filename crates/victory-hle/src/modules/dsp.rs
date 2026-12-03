@@ -20,8 +20,10 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
@@ -43,6 +45,7 @@ pub(crate) struct Dsp {
 }
 
 /// What activation describes.
+#[derive(Clone, Copy)]
 #[repr(C, packed)]
 pub(crate) struct StreamDesc {
     kind: u32,
@@ -67,6 +70,10 @@ pub(crate) struct Stream {
     frames: u32,
     channels: u32,
     passes: bool,
+    /// The impulse response as activation found it, kept to see whether the
+    /// title fills it later: the description and the hash. Only with a dump.
+    ir: Option<(StreamDesc, u64)>,
+    commands: u32,
     status: Box<Status>,
 }
 
@@ -161,6 +168,7 @@ pub(crate) extern "system" fn XDspActivate(
         desc.ir_floats,
     );
     let passes = kind == CONVOLUTION && ir_floats <= PASS_IR_FLOATS;
+    let ir = dump_ir(desc, passes, "activate");
     tracing::debug!(
         kind,
         options,
@@ -184,6 +192,8 @@ pub(crate) extern "system" fn XDspActivate(
         frames,
         channels,
         passes,
+        ir,
+        commands: 0,
         status: Box::new(Status {
             submitted: 0,
             completed: 0,
@@ -223,6 +233,10 @@ pub(crate) extern "system" fn XDspSubmitCommand(
     }
     // SAFETY: a stream from `XDspActivate`, the title's command.
     let (stream, command) = unsafe { (&mut *stream, &*command) };
+    if stream.commands == 0 {
+        dump_first_command(stream, command);
+    }
+    stream.commands = stream.commands.saturating_add(1);
     if !command.output.is_null() {
         let samples = (stream.frames * stream.channels) as usize;
         if stream.passes && !command.input.is_null() {
@@ -250,6 +264,122 @@ pub(crate) extern "system" fn XDspSubmitCommand(
         unsafe { ticket.write(next) };
     }
     S_OK
+}
+
+/// `VICTORY_DSP_DUMP=<dir>` (`run.sh` takes `1` for `local/dsp`): saves each
+/// distinct impulse response a stream is activated with, as the raw floats
+/// the title hands in, to work out the coprocessor's layout outside the
+/// title. The name holds the stream's shape:
+/// `<kind>-o<options>-f<frames>-c<channels>-n<floats>-<hash>.<when>.f32`.
+fn dump_dir() -> Option<&'static PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = PathBuf::from(std::env::var_os("VICTORY_DSP_DUMP")?);
+        std::fs::create_dir_all(&dir).ok()?;
+        tracing::info!(dir = %dir.display(), "audio DSP impulse responses dumped");
+        Some(dir)
+    })
+    .as_ref()
+}
+
+/// At most this many files, so a title that builds responses on the fly
+/// does not fill the disk.
+const DUMP_LIMIT: usize = 512;
+
+fn ir_floats<'a>(ir: *const f32, floats: u32) -> &'a [f32] {
+    // SAFETY: the title's impulse response of `floats` floats, readable
+    // while its stream is active.
+    unsafe { std::slice::from_raw_parts(ir, floats as usize) }
+}
+
+fn hash(floats: &[f32]) -> u64 {
+    // FNV-1a over the bits.
+    floats.iter().fold(0xcbf2_9ce4_8422_2325, |h, f| {
+        f.to_bits()
+            .to_le_bytes()
+            .iter()
+            .fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    })
+}
+
+/// The contents saved so far, by hash and kind.
+static SEEN: Mutex<Option<HashSet<(u64, u32)>>> = Mutex::new(None);
+
+/// Saves the floats under the stream's shape in `dir`, once per distinct
+/// content.
+fn save(dir: &std::path::Path, desc: &StreamDesc, floats: &[f32], hash: u64, when: &str) -> bool {
+    let (kind, options, frames, channels) = (desc.kind, desc.options, desc.frames, desc.channels);
+    {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = seen.get_or_insert_with(HashSet::new);
+        if seen.len() >= DUMP_LIMIT || !seen.insert((hash, kind)) {
+            return false;
+        }
+    }
+    let name = format!(
+        "{kind}-o{options}-f{frames}-c{channels}-n{}-{hash:016x}.{when}.f32",
+        floats.len()
+    );
+    let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let _ = std::fs::write(dir.join(name), bytes);
+    true
+}
+
+/// With a dump: saves the impulse response at activation and keeps where it
+/// is, to look again at the first command.
+fn dump_ir(desc: &StreamDesc, passes: bool, when: &str) -> Option<(StreamDesc, u64)> {
+    let dir = dump_dir()?;
+    let (kind, options, frames, channels, floats, ir) = (
+        desc.kind,
+        desc.options,
+        desc.frames,
+        desc.channels,
+        desc.ir_floats,
+        desc.ir,
+    );
+    if ir.is_null() || floats == 0 {
+        tracing::info!(kind, options, frames, channels, floats, "audio DSP stream with no impulse response");
+        return None;
+    }
+    let data = ir_floats(ir, floats);
+    let h = hash(data);
+    if save(dir, desc, data, h, when) {
+        let peak = data.iter().fold(0f32, |m, f| m.max(f.abs()));
+        tracing::info!(
+            kind,
+            options,
+            frames,
+            channels,
+            floats,
+            passes,
+            peak,
+            hash = format_args!("{h:016x}"),
+            "audio DSP impulse response saved"
+        );
+    }
+    Some((*desc, h))
+}
+
+/// The first command of a dumped stream: its gains, and the impulse
+/// response again if it changed since activation.
+fn dump_first_command(stream: &Stream, command: &Command) {
+    let Some((desc, before)) = stream.ir else {
+        return;
+    };
+    let data = ir_floats(desc.ir, desc.ir_floats);
+    let now = hash(data);
+    let gains = command.gains;
+    tracing::info!(
+        gains = ?gains,
+        changed = now != before,
+        hash = format_args!("{before:016x}"),
+        "audio DSP stream's first command"
+    );
+    if now != before
+        && let Some(dir) = dump_dir()
+    {
+        save(dir, &desc, data, now, "first");
+    }
 }
 
 pub(crate) fn module() -> HleModule {
@@ -336,5 +466,32 @@ mod tests {
         );
         assert_eq!(XDspDeactivate(stream), S_OK);
         assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
+
+    #[test]
+    fn an_impulse_response_is_saved_once_under_its_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let ir: Vec<f32> = (0..0x800).map(|i| i as f32 * 0.25).collect();
+        let desc = StreamDesc {
+            kind: CONVOLUTION,
+            options: 2,
+            frames: 0x400,
+            channels: 2,
+            ir_floats: 0x800,
+            ir: ir.as_ptr(),
+        };
+        let h = hash(&ir);
+        assert_ne!(h, hash(&ir[1..]));
+        assert!(save(dir.path(), &desc, &ir, h, "activate"));
+        assert!(!save(dir.path(), &desc, &ir, h, "activate"));
+        let path = dir
+            .path()
+            .join(format!("1-o2-f1024-c2-n2048-{h:016x}.activate.f32"));
+        let bytes = std::fs::read(path).unwrap();
+        let back: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        assert_eq!(back, ir);
     }
 }
