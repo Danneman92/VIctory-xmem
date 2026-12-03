@@ -2517,3 +2517,26 @@ What follows for building (nothing built yet):
 - The kernel's pool made larger is one line of the kernel (`AMDGPU_IB_POOL_SIZE`), for someone who builds
   theirs.
 - The staging blocks made in smaller pieces, or not under the shared reservation, for the burst at a new peak.
+
+### Built: the ranges of a flush are written ahead by a thread of the driver (`patches/mesa.patch`, winsys only)
+
+- `radv_amdgpu_um_ahead_thread`: when 32 ranges are noted for the card's page tables (`RADV_AMDGPU_UM_AHEAD`),
+  the thread is woken and writes what is noted, as a flush would, under `um->lock`. The flush at a submit
+  writes what is left. The same `GEM_VA` calls in a second, some tens at a time, not 300 to 900 at a submit.
+- It is started by the first winsys that flushes and ends with it (`radv_amdgpu_um_release`).
+- The driver's lock line has its takings: "ranges written ahead".
+- Checked: the two card tests pass, `victory-gpu` fails its known 6. The pipeline key is unchanged.
+
+Expected of the run (no trace), beside `play-20261203-193128`, in the drive's 10 s lines:
+
+| Figure | The run before | Expected |
+|---|---|---|
+| A flush: the longest hold of the lock | 28 to 71 ms | under 15 ms in most lines |
+| A flush: ms held | 419 to 1,064 | a third or less; the rest under "ranges written ahead" |
+| A map: the longest wait | 28 to 70 ms | lower in most lines |
+| Ranges written ahead: the longest hold | none | a few ms; a line with 20 ms and more says the pool still fills |
+| Drive, ms a frame at 9,500 draws | 36.4 | the same |
+| The slowest window | 20.6 fps | above 22 |
+
+Not known before the run: whether the kernel's pool stays below full when the calls are spread. If it does
+not, the wait moves from the submit's thread to this one, which still holds the reservation while it sleeps.
