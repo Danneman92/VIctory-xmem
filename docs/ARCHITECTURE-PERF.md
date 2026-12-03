@@ -2836,3 +2836,17 @@ The user's eyes for geometry, textures and ray-traced shadows that are wrong.
 - So what is still shown is, as far as this code can know, what the card may read. The count of pages shown
   cannot be cut further from here without knowing how far a shader reads past a root view's address.
 - The slowest window 24.8 fps; no new warning in the log.
+- The user: more flicker than with the 64 MB run. It is out (`docs/tried/show-when-asked.patch`); `lazy.rs` is as
+  at 5ca839f. Checked: the known 6, the two card tests.
+
+### Where issue 18 ends
+
+On `main` from this section: the driver's lock line (c1f60c8), staging blocks that stay 120 s and are 16 MB
+(84c27eb, 0b3ecee), the driver's index of shown ranges (3750023), the counts on the `lazy pages:` line
+(95953f2), the stretch onward of a root view at 64 MB (116c143, 5ca839f). Under `docs/tried/`: the
+residency's thread at normal priority, the thread that wrote ranges ahead, pages shown when asked for.
+
+Solved: stalls by staging blocks made in play (13 to 3 on a drive); the lock held for copies taken away (366 to
+1,107 ms in 10 s to 16 to 66). Not solved: the stalls where a `GEM_VA` call waits for the kernel's pool of
+command memory, 45 on a drive. What is left for them is issue 20 of the fork (how far a shader reads past a
+root view's address) or the kernel's pool made larger.

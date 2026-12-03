@@ -208,137 +208,26 @@ fn wanted(page: usize) -> bool {
     WANT[page / 64].load(Ordering::Acquire) & 1 << (page % 64) != 0
 }
 
-impl Who {
-    /// Says it once and reads on, whatever is mapped at the address later:
-    /// a view record and a typed view when they are made, the directory
-    /// when an entry is filled. The others say it at each use.
-    fn once(self) -> bool {
-        matches!(self, Who::Record | Who::Directory | Who::Mirror)
+fn reveal(page: usize) {
+    let seen = TABLE[page].load(Ordering::Acquire);
+    if seen & BUSY == 0 && seen & (BOUND | EAGER | SEEN) != BOUND {
+        return;
     }
-}
-
-/// Addresses one that says it once ([`Who::once`]) wants: a page mapped
-/// there is shown to the card at once, as every wanted address was.
-static STICKY: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
-/// Addresses asked for in this turn of [`RECENT_MS`] and in the one before:
-/// a page mapped there is shown at once too.
-static RECENT: [[AtomicU64; PAGES / 64]; 2] = [const { [const { AtomicU64::new(0) }; PAGES / 64] }; 2];
-static TURN: AtomicU64 = AtomicU64::new(0);
-const RECENT_MS: u64 = 1000;
-/// Pages mapped and not shown to the card: an ask looks here for what it
-/// has to show ([`show_run`]).
-static UNSEEN: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
-
-/// Whether a page mapped at a wanted address is shown to the card only if
-/// the address is [`STICKY`] or was asked for lately ([`RECENT`]), and else
-/// when it is next asked for. `VICTORY_SHOW_ASKED=0`: at once at every
-/// address ever wanted, as it was. Half of the pages shown so on a drive,
-/// 1,300 to 1,600 a second, were unmapped again without a reader having
-/// named them, each a `GEM_VA` call (runs `play-20261203-205207` to
-/// `-211406`).
-fn show_asked() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("VICTORY_SHOW_ASKED").map_or(true, |v| v.trim() != "0");
-        tracing::info!(
-            on,
-            "lazy pages: a page mapped where the card once read is shown to it only if that was lately or is said once for good"
+    let entry = lock(page);
+    if entry & (BOUND | EAGER | SEEN) != BOUND {
+        unlock(page, entry);
+        return;
+    }
+    let shown = get().is_some_and(|um| um.reveal(page << 16, K64));
+    unlock(page, if shown { entry | SEEN } else { entry });
+    if shown {
+        count(SEEN_LATER, 1);
+        count(NOW_SEEN, 1);
+    } else if COUNTS[NOT_REVEALED].fetch_add(1, Ordering::Relaxed) < 8 {
+        tracing::warn!(
+            at = format_args!("{:#x}", page << 16),
+            "lazy pages: a page the card is to read could not be shown to it"
         );
-        on
-    })
-}
-
-/// The bitmap of [`RECENT`] that asks note in now. The turn that begins
-/// takes the older one, emptied.
-fn turn() -> usize {
-    let now = crate::host::now_ms() / RECENT_MS;
-    let was = TURN.load(Ordering::Relaxed);
-    if now != was
-        && TURN
-            .compare_exchange(was, now, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-    {
-        for word in &RECENT[(now & 1) as usize] {
-            word.store(0, Ordering::Relaxed);
-        }
-        if now > was + 1 {
-            for word in &RECENT[((now + 1) & 1) as usize] {
-                word.store(0, Ordering::Relaxed);
-            }
-        }
-    }
-    (now & 1) as usize
-}
-
-/// Whether a page mapped at this address is shown to the card at once.
-fn shown_at_bind(page: usize) -> bool {
-    if !show_asked() {
-        return wanted(page);
-    }
-    let (word, bit) = (page / 64, 1u64 << (page % 64));
-    (STICKY[word].load(Ordering::Relaxed)
-        | RECENT[0][word].load(Ordering::Relaxed)
-        | RECENT[1][word].load(Ordering::Relaxed))
-        & bit
-        != 0
-}
-
-/// Shows the card the pages of `n` (at most 64) from `first` that are
-/// mapped and not shown, each run of them in one call of the driver.
-fn show_run(first: usize, n: usize) {
-    let mut was = [0u64; 64];
-    for (k, e) in was[..n].iter_mut().enumerate() {
-        *e = lock(first + k);
-    }
-    let hidden = |e: u64| e & (BOUND | EAGER | SEEN) == BOUND;
-    let mut k = 0;
-    while k < n {
-        if !hidden(was[k]) {
-            k += 1;
-            continue;
-        }
-        let m = (k..n).take_while(|&i| hidden(was[i])).count();
-        let shown = get().is_some_and(|um| um.reveal((first + k) << 16, m * K64));
-        if shown {
-            for e in &mut was[k..k + m] {
-                *e |= SEEN;
-            }
-            count(SEEN_LATER, m as u64);
-            count(NOW_SEEN, m as u64);
-        } else if COUNTS[NOT_REVEALED].fetch_add(1, Ordering::Relaxed) < 8 {
-            tracing::warn!(
-                at = format_args!("{:#x}", (first + k) << 16),
-                pages = m,
-                "lazy pages: pages the card is to read could not be shown to it"
-            );
-        }
-        k += m;
-    }
-    for (k, &e) in was[..n].iter().enumerate() {
-        let page = first + k;
-        if !hidden(e) {
-            UNSEEN[page / 64].fetch_and(!(1 << (page % 64)), Ordering::Relaxed);
-        }
-        unlock(page, e);
-    }
-}
-
-/// An ask for the pages of `mask` in `word`: noted for the pages mapped
-/// there next ([`RECENT`], and [`STICKY`] for one who says it once), and
-/// those mapped there now and not shown are shown.
-fn ask(word: usize, mask: u64, who: Who, now: usize) {
-    if who.once() && STICKY[word].load(Ordering::Relaxed) & mask != mask {
-        STICKY[word].fetch_or(mask, Ordering::Relaxed);
-    }
-    if RECENT[now][word].load(Ordering::Relaxed) & mask != mask {
-        RECENT[now][word].fetch_or(mask, Ordering::Relaxed);
-    }
-    let mut unseen = UNSEEN[word].load(Ordering::Relaxed) & mask;
-    while unseen != 0 {
-        let from = unseen.trailing_zeros() as usize;
-        let n = (unseen >> from).trailing_ones() as usize;
-        show_run(word * 64 + from, n);
-        unseen &= !(u64::MAX >> (64 - n) << from);
     }
 }
 
@@ -351,21 +240,21 @@ fn want_as(at: usize, len: usize, who: Who) {
     if len == 0 || at >= SPACE.1 {
         return;
     }
-    let now = turn();
     let (first, last) = (at >> 16, (at.saturating_add(len).min(SPACE.1) - 1) >> 16);
     for word in first / 64..=last / 64 {
         let low = if word == first / 64 { first % 64 } else { 0 };
         let high = if word == last / 64 { last % 64 } else { 63 };
         let mask = (u64::MAX << low) & (u64::MAX >> (63 - high));
-        if WANT[word].load(Ordering::Relaxed) & mask != mask {
-            let mut new = mask & !WANT[word].fetch_or(mask, Ordering::AcqRel);
-            while new != 0 {
-                let page = word * 64 + new.trailing_zeros() as usize;
-                FIRST[page].store(who as u8, Ordering::Relaxed);
-                new &= new - 1;
-            }
+        if WANT[word].load(Ordering::Relaxed) & mask == mask {
+            continue;
         }
-        ask(word, mask, who, now);
+        let mut new = mask & !WANT[word].fetch_or(mask, Ordering::AcqRel);
+        while new != 0 {
+            let page = word * 64 + new.trailing_zeros() as usize;
+            FIRST[page].store(who as u8, Ordering::Relaxed);
+            reveal(page);
+            new &= new - 1;
+        }
     }
 }
 
@@ -400,18 +289,6 @@ pub(crate) fn want_onward(at: usize, who: Who) {
     asked(at, CELL - at % CELL);
     let (word, bit) = ((at >> 16) / 64, 1u64 << ((at >> 16) % 64));
     if ONWARD[word].load(Ordering::Relaxed) & bit != 0 {
-        // Asked again: for what of the stretch was wanted the first time
-        // (it ends with the span, which only that time looks up).
-        let now = turn();
-        let (first, last) = (at >> 16, (at.saturating_add(onward()).min(SPACE.1) - 1) >> 16);
-        for word in first / 64..=last / 64 {
-            let low = if word == first / 64 { first % 64 } else { 0 };
-            let high = if word == last / 64 { last % 64 } else { 63 };
-            let mask = (u64::MAX << low) & (u64::MAX >> (63 - high)) & WANT[word].load(Ordering::Relaxed);
-            if mask != 0 {
-                ask(word, mask, who, now);
-            }
-        }
         return;
     }
     let end = (super::reach(at as u64) as usize).min(at.saturating_add(onward()));
@@ -678,7 +555,6 @@ pub(super) fn released(at: usize, len: usize) {
         }
         TABLE[page].fetch_and(BUSY, Ordering::AcqRel);
         WANT[page / 64].fetch_and(!(1 << (page % 64)), Ordering::AcqRel);
-        STICKY[page / 64].fetch_and(!(1 << (page % 64)), Ordering::AcqRel);
         ONWARD[page / 64].fetch_and(!(1 << (page % 64)), Ordering::AcqRel);
     }
     if left != 0 {
@@ -729,7 +605,7 @@ pub fn bind(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
             };
         }
     }
-    let kind = |k: usize| (was[k] & (BOUND | REAL) == BOUND | REAL, shown_at_bind(first + k));
+    let kind = |k: usize| (was[k] & (BOUND | REAL) == BOUND | REAL, wanted(first + k));
     let mut ok = true;
     let mut k = 0;
     while k < was.len() {
@@ -746,11 +622,6 @@ pub fn bind(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
             for page in first + k..first + k + n {
                 ASKED[page / 64].fetch_and(!(1 << (page % 64)), Ordering::Relaxed);
                 BOUND_AT[page].store(now, Ordering::Relaxed);
-                if seen {
-                    UNSEEN[page / 64].fetch_and(!(1 << (page % 64)), Ordering::Relaxed);
-                } else {
-                    UNSEEN[page / 64].fetch_or(1 << (page % 64), Ordering::Relaxed);
-                }
                 if seen {
                     let who = FIRST[page].load(Ordering::Relaxed) as usize;
                     AT_ONCE_BY[who.min(WHO.len() - 1)].fetch_add(1, Ordering::Relaxed);
@@ -812,29 +683,6 @@ pub fn bind(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
         k += n;
     }
     count(BINDS, was.len() as u64);
-    // An ask that came between the look at what is asked for and the
-    // mapping found nothing to show yet: what it named is shown now.
-    let (mut page, end) = (first, first + was.len());
-    while page < end {
-        let n = (64 - page % 64).min(end - page);
-        let word = page / 64;
-        let mask = u64::MAX >> (64 - n) << (page % 64);
-        let named = if show_asked() {
-            STICKY[word].load(Ordering::Relaxed)
-                | RECENT[0][word].load(Ordering::Relaxed)
-                | RECENT[1][word].load(Ordering::Relaxed)
-        } else {
-            WANT[word].load(Ordering::Acquire)
-        };
-        let mut late = UNSEEN[word].load(Ordering::Relaxed) & mask & named;
-        while late != 0 {
-            let from = late.trailing_zeros() as usize;
-            let m = (late >> from).trailing_ones() as usize;
-            show_run(word * 64 + from, m);
-            late &= !(u64::MAX >> (64 - m) << from);
-        }
-        page += n;
-    }
     Some(ok)
 }
 
@@ -856,7 +704,6 @@ pub fn unbind(at: usize, len: usize) -> Option<bool> {
             uncount(NOW_BOUND);
             count(UNBINDS, 1);
         }
-        UNSEEN[(first + k) / 64].fetch_and(!(1 << ((first + k) % 64)), Ordering::Relaxed);
         if e & (BOUND | SEEN) == BOUND | SEEN {
             uncount(NOW_SEEN);
             let page = first + k;

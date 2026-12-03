@@ -9,57 +9,30 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
-- 2026-12-03, night: issue 18, branch `first-touch-mapping` (not pushed, not on `main`), section 15 of the
-  record. Two traced runs (the script under `local/perf/` is changed, not in git; it prints flushes, makings
-  with flags, and the kernel stack of a thread asleep inside a GEM call). Found: the lock everything waits for
-  is the reservation of the title's address space on the card; every `GEM_VA`, every buffer made and every
-  buffer closed takes it. Named holders: 64 MB staging blocks made in play (the pool gave blocks back and made
-  them again), threads taken off the processor inside `GEM_VA`, the kernel's pool of page table command memory
-  running full; 78 of 119 long waits of frame threads have no holder the trace shows. Built and kept: emptied
-  staging blocks stay 120 s (`Pool::lingering`; makings 53 to 28 in the trace at 20 s, the blocks steady at
-  2.4 GB at 120 s). Tried and out: the residency's thread at normal priority
-  (`docs/tried/residency-normal-priority.patch`). The untraced run of both (`play-20261203-191915`) moved no
-  figure of the frame or of the driver's lock line. Built, run and taken out: a per-buffer index of the shown
-  ranges in the driver (`docs/tried/radv-shown-index.patch`; run `play-20261203-193128`): a copy taken away
-  holds the lock 1.1 ms where 1.5, the frame the same, the slowest window 20.6 fps, and the user saw more
-  flicker and texture faults. The index was checked against the walk (3 million random steps, the same
-  ranges); no cause for the faults was found. Two starts by the user after it: the flicker is there with the
-  index out, and the same with the staging change out too, so neither makes it; both are in again (the index
-  for its third less of the lock held). Open: where the flicker comes from (before today, or 70575d5, 9561dae, upstream's picks; not looked
-  into; a spot where it shows every time would make each check short). Read after it (the record, "The
-  kernel's calls"): the second trace's sleep times are wrong (no GEM call took over 30 ms), so the holder table
-  and the "residency's thread preempted for 200 to 640 ms" are withdrawn. The calls are cheap in sum (1.5 ms a
-  frame); the cost is 37 stalls a minute of 10 to 30 ms on the drive with no holder shown. They come from the
-  title mapping 2,300 to 5,000 pages a second, two thirds shown to the card at once, a `GEM_VA` call a page.
-  Then the third traced run (`play-20261203-201026`, script with waits by entry and return): the holder is
-  named. In 41 of 56 stalls a `GEM_VA` call sleeps in the kernel's pool of command memory for page table
-  updates (`amdgpu_sa_bo_new`) with the reservation held; it happens in flushes that make 300 calls and more
-  (31 of 48 such flushes; 10 of 52 below). 13 stalls are staging blocks made as the drive passed the peak of
-  loading. Built and run (`play-20261203-202114`): a thread of the driver that writes a flush's ranges ahead
-  (`radv_amdgpu_um_ahead_thread`). It took over little (woken 16 to 71 times in 10 s; its trigger counts
-  entries, a burst is one entry) and met the same wait (29 to 39 ms); a burst of 600 pages cannot be spread
-  below the pool's size before the next submit. Taken out (`docs/tried/radv-write-ahead-thread.patch`). Built
-  after it: staging blocks of 16 MB where 64 were (`STAGING_BLOCK`); its run (`play-20261203-203925`) moved
-  nothing, as expected of a run without a trace. Read by a subagent (`docs/RESEARCH-SHOWN-AT-ONCE.md`): a
-  mapping is shown to the card at once when its address was ever wanted (`WANT`, never cleared), a set far
-  wider than what the card reads; clearing it at an unmap is not safe. Its counters are on the `lazy pages:`
-  line; their run (`play-20261203-205207`): 91 to 94 % of the pages shown at once lie where a root buffer's
-  stretch onward (`want_onward`, up to 1 GiB) wanted first, and half of the shown pages on the drive (1,578 a
-  second) are unmapped without any reader having named them. Built and run (`play-20261203-210227`): that
-  stretch is 64 MB (`VICTORY_ONWARD_MB`, 1024 is as it was). Shown at once fell by a sixth only (many root
-  views, their stretches overlap), but a copy taken away holds the driver's lock a twentieth as long (16 to
-  66 ms in 10 s where 366 to 1,107) and maps wait half as long; the drive 34.9 ms a frame at 9,500 draws, the
-  day's lowest. A flush's longest hold is as it was. The user saw barely any flicker and everything there but
-  the text of some signs (may be older; noted only). The stretch at 16 MB, traced (`play-20261203-211406`):
-  nothing over 64 MB; `GEM_VA` calls a tenth fewer than with 1 GiB, the stalls at the kernel's pool as many (45
-  on the drive). The staging blocks of 16 MB work: 3 stalls by a making where 13 were. Left: nearly half of
-  the shown pages (1,370 a second) are unmapped unasked. The default is 64 MB again (the user saw more faults
-  with 16). Built and run (`play-20261203-212938`): a page is shown at its mapping only where a view record,
-  the directory or a typed view reads, or where something asked in the last second or two; elsewhere when
-  next asked for (`VICTORY_SHOW_ASKED`, `0` is as it was). A third fewer ranges written on the walk, a tenth on
-  the drive: the unasked pages lie within 64 MB of root views in use and cannot be told from what the card
-  reads. The stalls at the kernel's pool are not solved; what is left is in the kernel (its pool of 1 MB) or
-  in knowing how far shaders read past a root view. Open: what the user saw. Issue 18 has no comment.
+- 2026-12-03, night: issue 18 is closed and merged; its follow-up is issue 20 of the fork. Section 15 of the
+  record has every step. What a first touch (and everything else that touches GPU memory) waits for: a
+  `GEM_VA` call asleep in the kernel's pool of command memory for page table updates (`amdgpu_sa_bo_new`,
+  1 MB [from memory of the kernel's source]) with the reservation of the title's address space held; it
+  happens when a flush makes 300 calls and more, 45 times on a drive. Three traced runs; the trace script
+  (`local/perf/wine-trace.bt`, not in git) now times waits for a reservation and for that pool by entry and
+  return. The second trace's sleep times were wrong and are withdrawn in the record.
+- On `main` from it: the driver's lock line by who takes it; staging blocks that stay 120 s and are 16 MB
+  (stalls by their making 13 to 3 on a drive; about 1.5 GB more RAM held, noted on issue 9); the driver's
+  per-buffer index of shown ranges; counts on the `lazy pages:` line (shown at once by who first wanted the
+  address; shown pages at their unmap asked for, only touched, neither); a root view's stretch onward at 64 MB
+  where 1 GiB was (`VICTORY_ONWARD_MB`): a copy taken away holds the driver's lock 0.05 ms where 1, maps wait
+  half as long, and the user saw barely any flicker.
+- Tried and out, under `docs/tried/`: the residency's thread at normal priority; a driver thread that wrote
+  ranges ahead (a burst larger than the pool cannot be spread); the stretch at 16 MB (more flicker, wrong
+  textures, sound cut; no figure better); pages shown only when asked for lately (`show-when-asked.patch`:
+  a third fewer ranges on the walk, a tenth on the drive, more flicker).
+- Open, in order: issue 20 (how far a translated shader reads past a root view's address; half of the pages
+  shown to the card are covered by that stretch alone); the kernel's pool (`AMDGPU_IB_POOL_SIZE`, for whoever
+  builds the kernel); the text missing on some signs (seen with 64 MB, may be older, not looked into); where
+  the flicker of earlier runs came from (it was there without that day's changes; not looked into).
+- Gotchas of this session: `commit.draft()` does not see files written by a script (`take` them); a `kprobe`
+  in the trace script recorded nothing where `fentry` does; a trace started on a running game hung, start it
+  before the game; durations from scheduler probes must be checked against entry and return times.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the

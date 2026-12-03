@@ -56,7 +56,8 @@ Each needs reading or one count before anyone builds; the issue has what is know
 | Who holds the guards' lock on the drive | 6.3 ms a frame of all threads waiting for it | #6 |
 | Single slots of 30 to 60 ms on the texture pass thread | textures queued behind them | #7 |
 | Run lengths of mesh executions; what the direct queue records while a compute run is out | would reopen two dropped items | #8 |
-| 1.6 GB of staging blocks kept in RAM for 56 MB in use | RAM on a 30 GB PC | #9 |
+| 1.6 GB of staging blocks kept in RAM for 56 MB in use | RAM on a 30 GB PC. Since issue 18 the blocks stay 120 s on purpose (2.2 to 2.8 GB in play): made in play they stalled every GPU memory call | #9 |
+| How far a shader reads past a root view's address | half of the pages shown to the card (1,300 to 1,600 a second on the drive) are covered by that 64 MB stretch alone; bursts of 300 such pages fill the kernel's pool and stall every GPU memory call for up to a frame, 45 times on a drive (section 15 of the record) | #20 |
 
 ## Dropped
 
