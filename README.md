@@ -205,6 +205,27 @@ changes apply at the next start, which the menu offers. `F3` hides the
 performance panel. Keyboard, mouse and Sony controllers:
 [docs/CONTROLS.md](docs/CONTROLS.md).
 
+### Frame generation
+
+> [!WARNING]
+> Frame generation needs three settings together, not one:
+>
+> ```
+> VICTORY_FIDELITYFX_FRAMEGEN=1
+> VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1
+> VICTORY_UI_PLANE=3840x2160
+> ```
+>
+> Without `VICTORY_UI_PLANE` the interface is generated along with the
+> picture and glitches badly. Without `VICTORY_FIDELITYFX_FRAMEGEN_DIRECT`
+> the game renders about a quarter fewer frames (22 fps where 29 were, on the
+> test machine). It also needs `VICTORY_FSR` and `./setup.sh fsr4`.
+>
+> Fast moving objects ghost even with all three. It is off by default.
+
+With direct generation the test machine showed about 58 frames a second from
+29 rendered (measured without the interface plane).
+
 ## When something goes wrong
 
 | What you see | What to do |
@@ -379,12 +400,12 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `VICTORY_LOG=info` | Log level: `info`, `warn`, `error`, `off` |
 | `VERBOSE=1` | Wine, vkd3d-proton and DXVK log lines back on (off by default) |
 | `VICTORY_PRESET=<name>` | `potato`, `low`, `medium`, `high` or `ultra`: the settings of `presets/<name>.conf` under those of `run.conf` and the command line |
-| `VICTORY_FIDELITYFX_FRAMEGEN=1` | AMD frame generation on the frames FSR 4 upscales (needs `VICTORY_FSR` and `./setup.sh fsr4` once more for its DLL). Off by default |
-| `VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1` | With it: frames are generated on our own queue, without AMD's proxy swap chain; the real frame is shown half a frame after the generated one |
+| `VICTORY_FIDELITYFX_FRAMEGEN=1` | AMD frame generation on the frames FSR 4 upscales (needs `VICTORY_FSR` and `./setup.sh fsr4` once more for its DLL). Off by default. **Set it together with `VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1` and `VICTORY_UI_PLANE=3840x2160`**: see [Frame generation](#frame-generation) |
+| `VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1` | With frame generation: frames are generated on our own queue, without AMD's proxy swap chain; the real frame is shown half a frame after the generated one. **Set it whenever frame generation is on**: the proxy costs about a quarter of the rendered frames here |
 | `VICTORY_FIDELITYFX_FRAMEGEN_DEBUG=<flags>` | Frame generation's debug flags; the log counts replaced and missing inputs |
 | `VICTORY_PRESENT_TIMING=1` | Logs each present: time in Present, generated frames, display timestamps |
 | `VICTORY_FSR_HOST=1` | Without `VICTORY_FSR`: PC FSR 4 serves the title's own upscaling at its own sizes, on any profile |
-| `VICTORY_UI_PLANE=3840x2160` | The interface on a 4K plane of its own over the scene, with FSR too. At `VICTORY_OUTPUT=1920x1080` without FSR a split plane is on by default (`VICTORY_UI_PLANE=0` for none) |
+| `VICTORY_UI_PLANE=3840x2160` | The interface on a 4K plane of its own over the scene, with FSR too. **Set it whenever frame generation is on**: without it the interface glitches. At `VICTORY_OUTPUT=1920x1080` without FSR a split plane is on by default (`VICTORY_UI_PLANE=0` for none) |
 | `VICTORY_PILLARBOX=1` | With `VICTORY_FULLSCREEN=1`: black bars on a screen that is not 16:9 |
 | `VICTORY_KBM_PC=1` | PC-style keyboard and mouse layout (`VICTORY_MOUSE_SENS`, `VICTORY_MOUSE_INVERT_Y=1`); see [docs/CONTROLS.md](docs/CONTROLS.md) |
 | `VICTORY_DUALSENSE=1` | DualSense on USB: light bar, adaptive triggers and haptics as the PS5 build sends them (`VICTORY_HAPTICS_GAIN_DB`, 8) |

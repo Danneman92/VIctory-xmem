@@ -91,14 +91,18 @@ KEEP_FREE=8192
 # choices: quality|balanced|performance
 VICTORY_FSR=
 
-# AMD frame generation on top of FSR 4.
+# AMD frame generation on top of FSR 4. Set it together with
+# VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1 and VICTORY_UI_PLANE=3840x2160:
+# without them the interface glitches and fewer frames are rendered.
 VICTORY_FIDELITYFX_FRAMEGEN=
 
 # With frame generation: without AMD's proxy swap chain, on VIctory's own
-# queue; the real frame is shown half a frame after the generated one.
+# queue; the real frame is shown half a frame after the generated one. Set it
+# whenever frame generation is on (the proxy renders a quarter fewer frames).
 VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=
 
-# Separate 4K HUD plane, including with host FSR.
+# Separate 4K HUD plane, including with host FSR. Set it whenever frame
+# generation is on: without it the interface glitches.
 # choices: 3840x2160
 VICTORY_UI_PLANE=
 
