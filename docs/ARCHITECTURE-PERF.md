@@ -1594,4 +1594,7 @@ otherwise `run.conf` as it is: no interface plane, no PC keyboard layout. Beside
   (two in the session).
 - The longest touch wait was 7.3 ms on average (26.7 at the most); no copy of a second and more; 1.7 GB of the
   card free at the end.
-- How it looks (ghosting, the interface, input lag) is the user's to say; the log does not show it.
+- Seen by the user: the interface glitches severely and fast moving objects ghost severely. The figures above
+  say nothing of that; direct generation is not usable here as run. This run had no interface plane, so the
+  interface was interpolated with the scene [inference: that is the glitching; the run with the proxy had the
+  plane and was not reported so]. Direct generation with `VICTORY_UI_PLANE=3840x2160` is not tried.
