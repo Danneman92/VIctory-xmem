@@ -386,6 +386,7 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `VICTORY_MESH_ONE_DIM=0` | Indirect mesh records with a zero second or third count run no group, as before (beaches shaded black). By default they run as their first count alone |
 | `VICTORY_THIN_URGENT=0` | Lists the title submitted wait behind lists still being recorded, as before. By default they are translated first |
 | `VICTORY_DSTORAGE_ORDER=fair`, `VICTORY_DSTORAGE_WAKE=all` | DirectStorage shares its workers between queues and wakes them all for a read, as before. By default the oldest batch goes first and one worker wakes for each read |
+| `VICTORY_DSTORAGE_LIBDEFLATE=1` | Off by default. DirectStorage zlib streams are inflated by libdeflate (C, MIT; Rust bindings libdeflater, Apache-2.0; pinned 1.26.1) in one call instead of by zlib-rs. Same bytes (11,332 of 11,332 real streams); one thread inflates 882 instead of 688 MB/s. 30-s flights (route v3, two series: 6 runs against 9, 5 against 5): frame 24.8 instead of 28.1-28.3 ms (-12 %), 1% low 11.1-11.4 instead of 9.9-10.1 fps, 0.1% low 8.5-8.6 instead of 7.7-8.0 fps. These figures are its author's (kroeeee-eeee/RDNA-proton-line 560437d), not measured on this machine |
 | `VICTORY_CARD_DIRTY_SCAN=1` | Every copy in the card's memory is walked at each submission, as before. By default only the copies touched since the last one |
 | `VICTORY_QUAD_GUARD=1` | Pixel quad reads give 0 from lanes that did not run the block, for glass that flashes colored blocks. Changes the shader cache key. Off by default |
 | `VICTORY_POOL_MOVE=1` | Drain occupied texture blocks under VRAM pressure |
@@ -466,3 +467,9 @@ zocram4cc and AscilCH.
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+Third-party code built in from source: [libdeflate](https://github.com/ebiggers/libdeflate)
+(MIT, Copyright 2016 Eric Biggers, 2024 Google LLC) through the crates `libdeflate-sys` and
+`libdeflater` (Apache-2.0), pinned to 1.26.1 in `Cargo.lock`, used by `VICTORY_DSTORAGE_LIBDEFLATE`.
+Cargo compiles its C files with `clang-cl` against the Windows SDK of `setup.sh sdk`, which the build
+uses already: no extra step.

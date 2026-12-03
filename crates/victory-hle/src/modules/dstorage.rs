@@ -1507,6 +1507,9 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
 /// that ends short of `out` passes: the title's chunks fill it exactly, and
 /// nothing says that is required.
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    if libdeflate_on() {
+        return inflate_whole(source, out);
+    }
     thread_local! {
         static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
             std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));
@@ -1547,6 +1550,40 @@ fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
                 Err(INVALID_DATA)
             }
         }
+    })
+}
+
+/// `VICTORY_DSTORAGE_LIBDEFLATE=1` (off by default): zlib streams are inflated
+/// by libdeflate in one call into the whole destination instead of by zlib-rs.
+/// Every request knows its destination size, which is what libdeflate needs;
+/// zlib was 48 % of the workers' time in flight (M-lows.md). Same results: a
+/// stream that ends short of `out` passes, one that does not fit fails.
+fn libdeflate_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = libdeflate_from(std::env::var("VICTORY_DSTORAGE_LIBDEFLATE").ok().as_deref());
+        if on {
+            tracing::info!("dstorage: zlib streams inflated by libdeflate (VICTORY_DSTORAGE_LIBDEFLATE)");
+        }
+        on
+    })
+}
+
+fn libdeflate_from(text: Option<&str>) -> bool {
+    text.is_some_and(|v| v.trim() == "1")
+}
+
+/// [`inflate`] by libdeflate (one decompressor per worker).
+fn inflate_whole(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    thread_local! {
+        static WHOLE: std::cell::RefCell<libdeflater::Decompressor> =
+            std::cell::RefCell::new(libdeflater::Decompressor::new());
+    }
+    WHOLE.with_borrow_mut(|d| {
+        d.zlib_decompress(source, out).map_err(|e| {
+            tracing::debug!(?e, "dstorage: zlib stream (libdeflate)");
+            INVALID_DATA
+        })
     })
 }
 
@@ -2650,5 +2687,69 @@ mod tests {
         assert_eq!(inflate(&bad_body, &mut out), Err(INVALID_DATA));
         assert_eq!(inflate(&packed, &mut out), Ok(plain.len()));
         assert_eq!(out, plain);
+    }
+
+    #[test]
+    fn libdeflate_inflates_as_zlib_rs_does() {
+        let plain = pattern(65_537);
+        let packed = compress_zlib(&plain);
+
+        // Exact fit.
+        let mut exact = vec![0u8; plain.len()];
+        assert_eq!(inflate_whole(&packed, &mut exact), Ok(plain.len()));
+        assert_eq!(exact, plain);
+
+        // Short stream into a larger buffer passes and returns bytes written;
+        // guard bytes outside the slice passed to `inflate` stay untouched.
+        let mut larger = vec![0xAA; plain.len() + 64];
+        assert_eq!(
+            inflate_whole(&packed, &mut larger[..plain.len() + 32]),
+            Ok(plain.len())
+        );
+        assert_eq!(&larger[..plain.len()], &plain[..]);
+        assert!(larger[plain.len() + 32..].iter().all(|&b| b == 0xAA));
+
+        // Empty valid stream passes for empty or non-empty destinations.
+        let empty = compress_zlib(&[]);
+        assert_eq!(inflate_whole(&empty, &mut []), Ok(0));
+        let mut scratch = [0x55u8; 4];
+        assert_eq!(inflate_whole(&empty, &mut scratch), Ok(0));
+
+        // Oversized stream (destination too small, including empty) fails.
+        let mut small = vec![0u8; plain.len() - 1];
+        assert_eq!(inflate_whole(&packed, &mut small), Err(INVALID_DATA));
+        assert_eq!(inflate_whole(&packed, &mut []), Err(INVALID_DATA));
+
+        // Truncated stream (missing trailer or payload bytes) fails.
+        let mut out = vec![0u8; plain.len()];
+        assert_eq!(
+            inflate_whole(&packed[..packed.len() - 1], &mut out),
+            Err(INVALID_DATA)
+        );
+        assert_eq!(
+            inflate_whole(&packed[..packed.len() / 2], &mut out),
+            Err(INVALID_DATA)
+        );
+        assert_eq!(inflate_whole(&[], &mut out), Err(INVALID_DATA));
+
+        // Corrupt Adler-32 trailer fails.
+        let mut bad_adler = packed.clone();
+        *bad_adler.last_mut().unwrap() ^= 1;
+        assert_eq!(inflate_whole(&bad_adler, &mut out), Err(INVALID_DATA));
+
+        // Corrupt header/payload fails, and subsequent valid inflate on the
+        // same thread still succeeds (verifies thread-local state reset).
+        let mut bad_body = packed.clone();
+        bad_body[2] ^= 0xFF;
+        assert_eq!(inflate_whole(&bad_body, &mut out), Err(INVALID_DATA));
+        assert_eq!(inflate_whole(&packed, &mut out), Ok(plain.len()));
+        assert_eq!(out, plain);
+    }
+
+    #[test]
+    fn the_libdeflate_switch_reads_as_documented() {
+        assert!(!libdeflate_from(None));
+        assert!(!libdeflate_from(Some("0")));
+        assert!(libdeflate_from(Some("1")));
     }
 }
