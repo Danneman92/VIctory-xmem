@@ -972,8 +972,8 @@ const NON_PLANE_VEH_ACTIONS: [u32; 6] = [
     joaat("INPUT_VEH_HELI_STRAFE"),
 ];
 
-fn is_plane_context(play: bool, plane_pitch_up: bool, non_plane_veh: bool) -> bool {
-    !play && plane_pitch_up && !non_plane_veh
+fn is_plane_context(veh: bool, plane_pitch_up: bool, non_plane_veh: bool) -> bool {
+    veh && plane_pitch_up && !non_plane_veh
 }
 
 fn in_plane_now(base: usize) -> bool {
@@ -985,21 +985,21 @@ fn in_plane_now(base: usize) -> bool {
     if count == 0 || array == 0 {
         return false;
     }
-    let (mut play, mut plane_pitch_up, mut non_plane_veh) = (false, false, false);
+    let (mut veh, mut plane_pitch_up, mut non_plane_veh) = (false, false, false);
     for a in (0..count).map(|i| array + i * 0x160) {
         if read32(a + 0x158) & 2 == 0 {
             continue;
         }
         let id = read32(a + 0x128);
-        if id == PLAY_ACTION {
-            play = true;
+        if id == VEH_ACCEL_ACTION {
+            veh = true;
         } else if id == PLANE_CHECK_ACTION {
             plane_pitch_up = true;
         } else if NON_PLANE_VEH_ACTIONS.contains(&id) {
             non_plane_veh = true;
         }
     }
-    is_plane_context(play, plane_pitch_up, non_plane_veh)
+    is_plane_context(veh, plane_pitch_up, non_plane_veh)
 }
 
 /// Finds the first active action in `actions` that has pad binding record(s) (`0x3000..=0x3013`).
@@ -1760,9 +1760,9 @@ mod tests {
 
     #[test]
     fn plane_context_excludes_foot_and_non_plane_vehicles() {
-        assert!(is_plane_context(false, true, false));
-        assert!(!is_plane_context(true, true, false));
-        assert!(!is_plane_context(false, true, true));
-        assert!(!is_plane_context(false, false, false));
+        assert!(is_plane_context(true, true, false));
+        assert!(!is_plane_context(false, true, false));
+        assert!(!is_plane_context(true, true, true));
+        assert!(!is_plane_context(true, false, false));
     }
 }
