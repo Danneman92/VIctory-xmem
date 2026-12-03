@@ -84,6 +84,28 @@ Most of this fork's own commits are measurement and record.
 - `docs/PLAN.md` lists what was tried and dropped, each with its figures, and
   `docs/tried/` keeps the patches.
 
+## Audio
+
+- The audio DSP's convolutions are computed (`crates/victory-hle/src/modules/dsp/convolve.rs`).
+  Upstream passes short ones through five times louder and hard-clipped, and
+  gives silence for the rest. So radio and police chatter and phone callers
+  came out as the clean voice, without their speaker filter, and reverbs were
+  dry.
+- The layout of the responses was read from the game's own (`VICTORY_DSP_DUMP=1`,
+  `tools/dsp-ir.py`, 49 responses from one session on 2026-12-03). Partition
+  `p` is the 2048-point FFT of the window `[s_(p-1), s_p]` of the response,
+  bins 0 to 1023 interleaved, then a block that starts with `0xfffface1`.
+  Each window's second half matched the next one's first half in all 49
+  (correlation 0.990 to 1.000).
+- What they are: one radio/phone speaker (a band-pass, about -36 dB below
+  300 Hz, +13 to +18 dB from 600 Hz to 4 kHz, under -40 dB above 6 kHz),
+  short rooms and car interiors of 0.04 to 0.5 s that upstream also passed
+  through, and reverbs of 0.6 to 2.2 s that upstream left silent.
+- Cost: 0.051 ms a block (of 21.3 ms) for the longest response, 103
+  partitions, under Wine on this machine. About 25 streams were open at once
+  early in the session: about 1.3 ms of every 21.3 ms on the game's audio
+  thread [inference: from the time per stream].
+
 ## Defaults that differ
 
 | Setting | Here | Upstream |

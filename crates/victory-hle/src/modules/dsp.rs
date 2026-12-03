@@ -9,14 +9,15 @@
 //! the title checks it one block later and treats a late command as an
 //! overrun. Commands complete when submitted here.
 //!
-//! The transforms themselves are not computed: the hardware takes impulse
-//! responses already in its own partitioned frequency-domain layout, which
-//! is not known. Short convolutions, like the phone speaker that carries
-//! callers' voices, pass their input through louder; every other output is
-//! silence, so reverb returns are dry.
-// shortcut: no convolution or block transform; short convolutions pass
-// through, the rest are zeros. Needs the coprocessor's impulse response and
-// spectrum layouts to do better.
+//! Mono convolutions are computed (`convolve`): the response comes in the
+//! coprocessor's partitioned frequency-domain layout, which is turned back
+//! into samples at activation, and every command convolves its block with
+//! it. That is the radio and phone speaker over voices, the short responses
+//! of rooms and cars, and the reverbs.
+// shortcut: stereo convolutions and the other block transforms are not
+// computed, nor a response in a layout `convolve` does not know: short
+// convolutions pass their input through louder, the rest give silence. The
+// command's gains are not applied (the title sends 1.0 and 1.0).
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -24,6 +25,8 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+
+mod convolve;
 
 use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
@@ -70,6 +73,8 @@ pub(crate) struct Stream {
     frames: u32,
     channels: u32,
     passes: bool,
+    /// The convolution, for a mono response in the coprocessor's layout.
+    convolver: Option<Box<convolve::Convolver>>,
     /// The impulse response as activation found it, kept to see whether the
     /// title fills it later: the description and the hash. Only with a dump.
     ir: Option<(StreamDesc, u64)>,
@@ -169,6 +174,7 @@ pub(crate) extern "system" fn XDspActivate(
     );
     let passes = kind == CONVOLUTION && ir_floats <= PASS_IR_FLOATS;
     let ir = dump_ir(desc, passes, "activate");
+    let convolver = convolver(desc);
     tracing::debug!(
         kind,
         options,
@@ -192,6 +198,7 @@ pub(crate) extern "system" fn XDspActivate(
         frames,
         channels,
         passes,
+        convolver,
         ir,
         commands: 0,
         status: Box::new(Status {
@@ -221,7 +228,41 @@ pub(crate) extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     S_OK
 }
 
-/// Completes the command at once: a short convolution passes its input
+/// The convolution of a mono stream whose response is in the coprocessor's
+/// layout.
+fn convolver(desc: &StreamDesc) -> Option<Box<convolve::Convolver>> {
+    let (kind, frames, channels, floats, ir) = (
+        desc.kind,
+        desc.frames,
+        desc.channels,
+        desc.ir_floats,
+        desc.ir,
+    );
+    if kind != CONVOLUTION || channels != 1 || ir.is_null() || floats == 0 {
+        return None;
+    }
+    let block = frames as usize;
+    let fft = convolve::Fft::new(2 * block);
+    let Some(response) = convolve::response(ir_floats(ir, floats), block, &fft) else {
+        tracing::warn!(
+            frames,
+            floats,
+            "audio DSP response in a layout not known: not convolved"
+        );
+        return None;
+    };
+    let convolver = convolve::Convolver::new(&response, block, fft);
+    tracing::debug!(
+        frames,
+        floats,
+        partitions = convolver.partitions(),
+        "audio DSP convolution"
+    );
+    Some(Box::new(convolver))
+}
+
+/// Completes the command at once: a convolution with a response it knows is
+/// computed; otherwise a short convolution passes its input
 /// through louder, any other output block is silence.
 pub(crate) extern "system" fn XDspSubmitCommand(
     stream: *mut Stream,
@@ -239,7 +280,18 @@ pub(crate) extern "system" fn XDspSubmitCommand(
     stream.commands = stream.commands.saturating_add(1);
     if !command.output.is_null() {
         let samples = (stream.frames * stream.channels) as usize;
-        if stream.passes && !command.input.is_null() {
+        if let Some(convolver) = stream.convolver.as_mut() {
+            // Copied first: the title may name one buffer for both.
+            let input = if command.input.is_null() {
+                vec![0f32; samples]
+            } else {
+                // SAFETY: the title's input buffer holds one block.
+                unsafe { std::slice::from_raw_parts(command.input, samples) }.to_vec()
+            };
+            // SAFETY: the title's output buffer holds one block.
+            let output = unsafe { std::slice::from_raw_parts_mut(command.output, samples) };
+            convolver.process(&input, output);
+        } else if stream.passes && !command.input.is_null() {
             unsafe {
                 std::ptr::copy(command.input, command.output, samples);
                 for sample in std::slice::from_raw_parts_mut(command.output, samples) {
@@ -338,7 +390,14 @@ fn dump_ir(desc: &StreamDesc, passes: bool, when: &str) -> Option<(StreamDesc, u
         desc.ir,
     );
     if ir.is_null() || floats == 0 {
-        tracing::info!(kind, options, frames, channels, floats, "audio DSP stream with no impulse response");
+        tracing::info!(
+            kind,
+            options,
+            frames,
+            channels,
+            floats,
+            "audio DSP stream with no impulse response"
+        );
         return None;
     }
     let data = ir_floats(ir, floats);
@@ -464,6 +523,69 @@ mod tests {
             XDspActivate(dsp, &transform, &mut status, &mut stream),
             S_OK
         );
+        assert_eq!(XDspDeactivate(stream), S_OK);
+        assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
+
+    #[test]
+    fn a_mono_convolution_gives_its_response_for_an_impulse() {
+        let mut base = vec![0u8; 0x10_0000];
+        let mut dsp = std::ptr::null_mut();
+        assert_eq!(
+            XDspConnectWithMaximumStreamLimit(
+                base.as_mut_ptr().cast(),
+                0x10_0000,
+                30,
+                0x80,
+                1,
+                &mut dsp
+            ),
+            S_OK
+        );
+        let block = 0x400;
+        // A band-limited response a little over one block long.
+        let h: Vec<f32> = (0..1500)
+            .map(|i| (i as f32 * 0.3).sin() * (-(i as f32) / 300.0).exp())
+            .collect();
+        let ir = convolve::stored(&h, block);
+        let desc = StreamDesc {
+            kind: CONVOLUTION,
+            options: 0,
+            frames: block as u32,
+            channels: 1,
+            ir_floats: ir.len() as u32,
+            ir: ir.as_ptr(),
+        };
+        let (mut status, mut stream) = (std::ptr::null(), std::ptr::null_mut());
+        assert_eq!(XDspActivate(dsp, &desc, &mut status, &mut stream), S_OK);
+        let mut got = Vec::new();
+        for n in 0..2 {
+            // An impulse, then silence; the second block in place.
+            let mut buffer = vec![0f32; block];
+            buffer[0] = if n == 0 { 1.0 } else { 0.0 };
+            let mut output = vec![0f32; block];
+            let out = if n == 0 {
+                output.as_mut_ptr()
+            } else {
+                buffer.as_mut_ptr()
+            };
+            let command = Command {
+                gains: [1.0, 1.0],
+                input: buffer.as_ptr(),
+                output: out,
+                reserved: 0,
+            };
+            let mut ticket = 0;
+            assert_eq!(XDspSubmitCommand(stream, &command, &mut ticket), S_OK);
+            got.extend(if n == 0 { output } else { buffer });
+        }
+        let err = got
+            .iter()
+            .zip(&h)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(err < 1e-2, "largest error {err}");
+        assert!(got[1500..].iter().all(|s| s.abs() < 1e-2));
         assert_eq!(XDspDeactivate(stream), S_OK);
         assert_eq!(XDspDisconnect(dsp), S_OK);
     }
