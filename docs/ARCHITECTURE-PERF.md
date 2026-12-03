@@ -2778,3 +2778,36 @@ From the game's log, a second on the drive, beside the runs with 1 GiB and 64 MB
 - The user, of this run: sound cut out a few times, and more flicker and texture faults than with 64 MB. So
   the card reads between 16 and 64 MB past a root view's address what no one else names [inference from what
   the user saw]. The default is 64 MB again.
+
+### Built: a page is shown at its mapping only where the card reads for good or was asked lately (`VICTORY_SHOW_ASKED`)
+
+Until now a page was shown to the card at once wherever anything had ever wanted the address. Now
+(`lazy.rs`, `shown_at_bind`):
+
+- At once where one who says it once and reads on wants the address (`STICKY`: a view record, the directory,
+  a typed view), as before.
+- At once where anything asked in this second or the one before (`RECENT`, two bitmaps taken in turns).
+- Elsewhere the page is mapped hidden and shown when something next asks for it (`ask`, `show_run`: the pages
+  of a run in one call of the driver; before, a page was shown by a call of its own, and only when its address
+  was wanted for the first time). A root view asks for its 64 MB each time it is set, not only the first.
+- `VICTORY_SHOW_ASKED=0` in `run.conf` is as it was.
+- What it rests on: every reader but those three says so at each use (the research, section 2), and the
+  card's node test, which says nothing, reads where the directory or a root view of its dispatch points
+  [inference]. A list recorded before the title maps a new page at an address it names, and sent after,
+  reads the page that was there before, where it read the new one.
+- Checked: `victory-gpu` fails its known 6, the two card tests pass. No test shows a hidden page to the card
+  by an ask: the run is the first time that path is taken in play at this rate.
+
+Expected of the run (no trace), beside `play-20261203-210227` (64 MB), on the drive:
+
+| Figure | The run before | Expected |
+|---|---|---|
+| Shown at once, a second | 2,570 | lower, by up to the 1,280 that nothing asked for |
+| Shown when asked for, a second | 35 | some hundreds |
+| Shown pages unmapped that nothing asked for | 1,280 (48 %) | near none |
+| Ranges the driver writes at a flush, in 10 s | 14,700 to 28,100 | lower by a third |
+| A flush: the longest hold | 32 to 48 ms | lower in some lines |
+| Preparing, ms a frame | 5.5 to 6.5 | not higher by more than 0.3 (the asks look at more) |
+| Frame at 9,500 draws, drive | 34.9 ms | the same |
+
+The user's eyes for geometry, textures and ray-traced shadows that are wrong.

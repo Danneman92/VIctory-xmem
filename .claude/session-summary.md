@@ -53,8 +53,10 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   the text of some signs (may be older; noted only). The stretch at 16 MB, traced (`play-20261203-211406`):
   nothing over 64 MB; `GEM_VA` calls a tenth fewer than with 1 GiB, the stalls at the kernel's pool as many (45
   on the drive). The staging blocks of 16 MB work: 3 stalls by a making where 13 were. Left: nearly half of
-  the shown pages (1,370 a second) are unmapped unasked; the way to them is a page shown when asked for or at
-  its first content, not when mapped (`docs/RESEARCH-SHOWN-AT-ONCE.md`, candidate 2). Issue 18 has no comment.
+  the shown pages (1,370 a second) are unmapped unasked. The default is 64 MB again (the user saw more faults
+  with 16). Built, run pending: a page is shown at its mapping only where a view record, the directory or a
+  typed view reads, or where something asked in the last second or two; elsewhere when next asked for
+  (`VICTORY_SHOW_ASKED`, `0` is as it was). Issue 18 has no comment.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the
