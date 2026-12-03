@@ -2811,3 +2811,28 @@ Expected of the run (no trace), beside `play-20261203-210227` (64 MB), on the dr
 | Frame at 9,500 draws, drive | 34.9 ms | the same |
 
 The user's eyes for geometry, textures and ray-traced shadows that are wrong.
+
+### The run with pages shown when asked for (`play-20261203-212938`, go 20:31:21 UTC)
+
+24 windows, 30.2 fps, 33.5 ms a frame; preparing 6.08 ms a frame (5.90 at the median). Beside the 64 MB run
+(`play-20261203-210227`), a second unless said:
+
+| Figure | Walk before | Walk | Drive before | Drive | Expected (drive) |
+|---|---|---|---|---|---|
+| Mappings | 2,390 | 2,234 | 4,201 | 4,845 | |
+| Shown at once; share of the mappings | 1,526; 64 % | 1,238; 55 % | 2,570; 61 % | 2,679; 55 % | lower by up to 1,280: not so |
+| Shown when asked for | 9 | 65 | 35 | 144 | some hundreds |
+| Shown pages unmapped that nothing asked for | 624 | 468 | 1,280 | 1,377 | near none: not so |
+| Ranges the driver writes, in 10 s | 5,000 to 8,700 | 2,900 to 5,600 | 14,700 to 28,100 | 12,200 to 24,700 | lower by a third: on the walk |
+| A flush: the longest hold | 3 to 37 ms | 3 to 39 ms | 32 to 48 ms | 4 to 48 ms | lower in some lines: in one |
+| A map: ms waited in 10 s | 4 to 57 | 1 to 30 | 66 to 288 | 22 to 263 | |
+| Ms a frame at 9,500 draws | 31.7 | 30.7 | 34.9 | 35.7 | the same |
+
+- On the walk a third fewer ranges are written; on the drive a tenth, with a seventh more mappings.
+- The expectation was wrong where it mattered: the pages "nothing asked for" are as many. That count takes a
+  root view's ask for its first 4 MB only; the rule built here takes it for the whole 64 MB, each time the
+  view is set. So those pages lie within 64 MB of a root view in use, and they are shown as before. They
+  cannot be told from pages the card reads through that view, and at 16 MB the user saw faults.
+- So what is still shown is, as far as this code can know, what the card may read. The count of pages shown
+  cannot be cut further from here without knowing how far a shader reads past a root view's address.
+- The slowest window 24.8 fps; no new warning in the log.
