@@ -15,8 +15,14 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   one suspect; in the trace of 2026-12-02, 126 of 128 slow mapping calls made no slow system call of their own:
   they wait for the driver's lock (`um->lock`), which is held across `GEM_VA` calls by unmaps, flushes, a
   move's swap [inference for who]. Built: the driver's lock by who takes it, a line every 10 s
-  (`patches/mesa.patch`, winsys only, pipeline key unchanged, Mesa rebuilt). Open: one normal run for that
-  line, then the change it names.
+  (`patches/mesa.patch`, winsys only, pipeline key unchanged, Mesa rebuilt). Its run (`play-20261203-175403`):
+  a map's own work is under 3 ms and it waits 19 to 41 ms for the lock on the drive; the longest holder is the
+  flush at a submit (36 to 54 ms, also 31 to 42 on the walk), the largest in sum the taking away of copies
+  (1.5 ms a call for a walk over every shown range, 1.4 s of every 10 s); the lock is held 23 % of the drive.
+  Open, the user's to choose: (1) a copy taken away without the walk (a per-pool index in the driver, and the
+  pages of one write in one call); (2) what makes a flush take a frame: a traced run with sudo
+  (`local/perf/wine-trace.sh`; its RADV probes name functions that were renamed since) [inference from the old
+  trace: `GEM_VA` waiting for the shared reservation while a recording thread creates a buffer].
 - 2026-12-03, evening: issues 14 and 3 are closed, their branches merged into `main` (8af3ff0) and deleted.
   Issue 6 of the fork (the guards' lock on the drive) is on the branch `guards-lock` (not pushed, not on
   `main`), section 14 of the record. The issue's suspect is out (the kernel's read and write take the lock 0.2

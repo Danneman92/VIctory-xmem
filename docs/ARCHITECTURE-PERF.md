@@ -2142,3 +2142,50 @@ What the run should show (one normal run; the figures were never taken), in the 
 | A map's own hold; `mmap` and the copies taken away at the longest | a few ms at most | if these are long instead, the call's time is its own work (the kernel's `mmap`, or `GEM_VA`) and the trace is next |
 | The place with the longest hold | an unmap or a flush at 20 ms and more [inference]; a move's swap 4 to 9 ms | which holder to take the `GEM_VA` calls out from under the lock of, or to make rarer |
 | Unmaps a frame and their hold | about 150 a frame, well under 0.1 ms each on average | whether the long hold is one call in thousands |
+
+### The run with the driver's lock line (`play-20261203-175403`, go 16:56:18 UTC)
+
+26 windows, 30.1 fps, 33.6 ms a frame; the slowest windows 24.6 to 25.5 fps, on the drive. The lock's line comes
+every 10 s: eight of the walk (to 16:57:34), five of the drive. In 10 s: takings, ms waited, ms held; then the
+longest wait and the longest hold in ms. Ranges over the lines of each half.
+
+| Who takes the driver's lock | Walk | Drive |
+|---|---|---|
+| A map | 12,300 to 16,100; 8 to 93; 14 to 24; 2 to 24, under 1 | 36,000 to 48,600; 412 to 776; 62 to 79; 19 to 41, 0.7 to 2.8 |
+| An unmap | 2,100 to 2,700; 3 to 114; 12 to 17; 3 to 21, under 2 | 8,500 to 12,000; 216 to 579; 47 to 66; 14 to 42, under 2 |
+| A flush (at a submit) | 310 to 511; 16 to 137; 136 to 267; 3 to 36, 3 to 38 | 646 to 698; 105 to 320; 433 to 637; 11 to 36, 36 to 54 |
+| Copies taken away | 29 to 288; 2 to 375; 71 to 376; 2 to 27, 3 to 8 | 308 to 968; 298 to 1,880; 641 to 1,504; 36 to 44, 7 to 26 |
+| A move's swap | 10 to 25; 0; 33 to 67; 0, 3 to 10 | 21 to 33; 0; 73 to 178; 0, 7 to 21 |
+
+Of the maps' holds, in 10 s: `mmap` 6 to 49 ms, 2.8 ms at the longest; taking copies away under 1 ms.
+
+Against what was expected:
+
+| Figure, on the drive | Expected | The run |
+|---|---|---|
+| A map's longest wait for the lock | 20 ms and more | 19 to 41 ms in every line: held |
+| A map's own hold; `mmap` at the longest | a few ms at most | 2.8 ms: held. The mapping call's time is the wait for this lock |
+| The place with the longest hold | an unmap or a flush at 20 ms and more | a flush, 36 to 54 ms in every line of the drive and 31 to 42 in four of eight of the walk: held for the flush; an unmap holds under 2 ms |
+| Unmaps and their hold | about 150 a frame, short | about 30 to 40 a frame, 6 microseconds each; they wait, 14 to 42 ms at the longest |
+
+- Not expected: the taking away of copies holds the lock longest in sum, 1.4 to 1.5 s of every 10 s on the
+  drive, 1.5 ms a call at 77 to 97 calls a second. Read in source: a copy taken away points the page's GPU
+  addresses back (`radv_amdgpu_um_reshow_pool`), and that walks every range shown to the card, of every pool,
+  to find those of the one page. The calls come one page at a time (`residency::collapse`), most of them for a
+  write of ours through the pool window (65 to 100 a second on the drive by the residency's line).
+- Not expected either: how many maps there are, 3,600 to 4,900 a second on the drive (120 to 160 a frame). Most
+  are the title's views mapped lazily (`um::map`), which only note the view; each takes the lock all the same
+  and holds `Um::state` while it waits for it.
+- The lock is held 2.2 to 2.4 s of every 10 s on the drive, and the threads that want it wait 2.3 to 3.4 s of
+  every 10 s together.
+- So a first touch that takes a frame is a mapping call that waits behind a flush of 36 to 54 ms; and the
+  waiting in sum is behind the copies taken away.
+- What makes a flush that long is not in this run. A flush writes the ranges mapped since the last submit into
+  the card's page tables, a `GEM_VA` call each, 0.6 to 0.9 ms a flush on average. [inference from the trace of
+  2026-12-02: single `GEM_VA` calls of the submitting thread took up to 30 ms there (217 over 1 ms), and three
+  quarters of the slow ones ran while a recording thread stood in `amdgpu_gem_create_ioctl` (302 creates over
+  1 ms, 8.7 ms at the median). RADV makes every buffer that is not shared between processes "always valid"
+  (`RADEON_FLAG_PREFER_LOCAL_BO`), which is created under the reservation that the unified memory pages and
+  every `GEM_VA` call share. So a buffer created in play, a texture block for one, would hold up the flush, the
+  mapping calls behind it, and CPU faults on driver pages. Not measured on this build.]
+- A flush runs on the thread that submits: 36 to 54 ms of it is a submission that late.
