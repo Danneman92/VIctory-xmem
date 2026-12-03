@@ -2540,3 +2540,33 @@ Expected of the run (no trace), beside `play-20261203-193128`, in the drive's 10
 
 Not known before the run: whether the kernel's pool stays below full when the calls are spread. If it does
 not, the wait moves from the submit's thread to this one, which still holds the reservation while it sleeps.
+
+### The run with the thread that writes ahead (`play-20261203-202114`, go 19:23:20 UTC)
+
+25 windows, 31.0 fps, 32.6 ms a frame at 8,728 draws: a lighter route than the run before (8,950 draws a frame
+on the drive where 10,400 were). Eight lines of the driver's lock on the walk, four on the drive; the drive's:
+
+| Figure, in 10 s | `play-20261203-193128` | This run | Expected |
+|---|---|---|---|
+| Ranges written ahead: takings; ms held; the longest hold | none | 16 to 71; 59 to 210; 29 to 39 ms | most of the ranges; a few ms |
+| A flush: takings; ms held | 681 to 719; 419 to 1,064 | 649 to 761; 346 to 546 | a third or less: not so |
+| A flush: the longest hold | 28 to 71 ms | 4 to 38 ms | under 15 in most lines: in one of four |
+| A map: the longest wait | 28 to 70 ms | 29 to 39 ms | lower in most lines: not so |
+| Copies taken away: ms held | 482 to 1,072 | 439 to 1,044 | |
+| Walk, ms a frame at 9,500 draws | 31.9 | 31.6 | |
+| Drive, ms a frame at 9,500 draws | 36.4 | 35.3 | the same |
+| The slowest window | 20.6 fps | 25.2 fps | above 22: held, on a lighter route |
+| Staging blocks | 2,368 to 2,496 MB | 2,304 to 2,496 MB | |
+
+- The thread took over little: it was woken 16 to 71 times in 10 s of the drive, where 650 to 760 flushes ran.
+  It is woken when 32 entries are noted, and an entry is a range of any length: the flushes at a submit, 70 a
+  second, mostly come first, and a burst of some hundred pages is one entry.
+- When it ran it met the same wait: its longest hold is 29 to 39 ms in each line of the drive.
+- So the expectation was wrong in its premise. Woken by pages and not by entries the thread would run for the
+  bursts, and they would fill the pool on it: a burst of 600 pages asks 1.2 MB of a pool of 1 MB [inference
+  for the sizes] and must be written before the next submit. Spreading helps only what is not a burst.
+- The frame's figures are the best of the day at the same draws, by 0.6 ms on the drive, on a route with a
+  seventh fewer draws; they are not laid to this change.
+- What is left to try for the bursts is their source: fewer pages shown to the card. Of the pages not shown at
+  once (1,650 a second on the drive) the card read 29 in the whole drive of the run before; whether those shown
+  at once because the card once read their address are read again before the title unmaps them is not counted.
