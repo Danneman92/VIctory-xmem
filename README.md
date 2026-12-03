@@ -1,4 +1,4 @@
-# VIctory xmem for RDNA 3
+# VIctory xmem for RDNA 2 & 3
 
 This runs [VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD
 graphics card. VIctory lets a PC run a game made for the Xbox Series consoles.
@@ -9,7 +9,7 @@ every frame.
 It is a fork of [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem). That
 project is developed on an RX 9070 XT (the RDNA 4 generation). This one is
 developed and measured on an RX 7900 XT (RDNA 3), so the two differ on
-purpose. Changes from there and from other forks are picked in batches, each
+purpose. It is also confirmed to work great on a 6900XT (RDNA 2). Changes from there and from other forks are picked in batches, each
 after a measured run on this card. See
 [what changed from upstream](docs/CHANGES-FROM-UPSTREAM.md).
 
@@ -98,10 +98,11 @@ If you want FSR 4 upscaling, which the example settings use, run this once:
 
 Or remove the `VICTORY_FSR` line from `run.conf` to play without it.
 
-### 4. Translate the game's shaders
+### 4. Translate the game's shaders and warm it up (should only be needed once)
 
 ```sh
 ./run.sh shaders
+./run.sh warm
 ```
 
 ### 5. Play
