@@ -348,7 +348,8 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::detail::apply_asked(image.base(), size) };
     }
-    // The title's pad effects on a DualSense (VICTORY_DUALSENSE) and their log
+    // The title's pad effects on a DualSense or DualShock 4
+    // (VICTORY_DUALSENSE, VICTORY_DUALSHOCK) and their log
     // (VICTORY_PAD_EFFECTS_LOG); off without them.
     #[cfg(windows)]
     if execute {

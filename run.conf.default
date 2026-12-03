@@ -27,6 +27,9 @@ VICTORY_KBM_PC=
 # (see Controls in the README).
 VICTORY_DUALSENSE=
 
+# A DualShock 4 on USB or Bluetooth: light bar colours only.
+VICTORY_DUALSHOCK=
+
 # DualSense haptics gain in dB.
 # choices: 0|4|8|12|14
 VICTORY_HAPTICS_GAIN_DB=8

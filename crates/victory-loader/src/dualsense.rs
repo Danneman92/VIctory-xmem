@@ -1,11 +1,14 @@
-//! DualSense output (`VICTORY_DUALSENSE=1`): the PS5 build's light bar colours
-//! and adaptive trigger effects, written straight to the controller.
+//! Sony pad output (`VICTORY_DUALSENSE=1` or `VICTORY_DUALSHOCK=1`): the PS5
+//! build's light bar colours and, on a DualSense, adaptive trigger effects,
+//! written straight to the controller.
 //!
 //! Wine opens Linux paths through its `Z:` drive, so the controller's
 //! `/dev/hidrawN` node is opened as a file and output reports are written to it
-//! (USB report 0x02, or Bluetooth report 0x31 with its CRC). Only the trigger
-//! and light bar fields are flagged as valid in our reports, so rumble keeps
-//! coming through the usual XInput path.
+//! (USB report 0x02 for a DualSense, 0x05 for a DualShock 4, or Bluetooth
+//! reports 0x31/0x11 with their CRC). Only the light bar and trigger fields are
+//! flagged as valid in our reports, so rumble keeps coming through the usual
+//! XInput path. A DualShock 4 has no adaptive triggers or actuator haptics;
+//! only its light bar is used.
 //!
 //! The trigger effect encodings are the controller's own (as documented by
 //! Nielk1's TriggerEffectGenerator); the effects themselves are the ones the
@@ -185,6 +188,36 @@ pub fn bluetooth_report(out: &Output, seq: u8) -> [u8; 78] {
     r
 }
 
+/// DualShock 4 USB output report 0x05 (32 bytes): the light bar only.
+pub fn dualshock4_usb_report(out: &Output) -> [u8; 32] {
+    let mut r = [0u8; 32];
+    r[0] = 0x05;
+    if let Some([red, green, blue]) = out.light_bar {
+        r[1] = 0x02; // valid_flag0: light bar
+        r[6] = red;
+        r[7] = green;
+        r[8] = blue;
+    }
+    r
+}
+
+/// DualShock 4 Bluetooth output report 0x11 (78 bytes): the light bar only,
+/// with the report's CRC.
+pub fn dualshock4_bluetooth_report(out: &Output) -> [u8; 78] {
+    let mut r = [0u8; 78];
+    r[0] = 0x11;
+    r[1] = 0xc0; // hw_control: HID data and CRC
+    if let Some([red, green, blue]) = out.light_bar {
+        r[3] = 0x02; // valid_flag0: light bar
+        r[8] = red;
+        r[9] = green;
+        r[10] = blue;
+    }
+    let crc = crc32(&[&[0xa2], &r[..74]]);
+    r[74..].copy_from_slice(&crc.to_le_bytes());
+    r
+}
+
 /// CRC-32 (IEEE, as zlib) over the concatenation of `parts`.
 fn crc32(parts: &[&[u8]]) -> u32 {
     let mut crc = !0u32;
@@ -203,42 +236,62 @@ fn crc32(parts: &[&[u8]]) -> u32 {
     !crc
 }
 
-/// A DualSense found under `/sys/class/hidraw` (through Wine's `Z:` drive).
+/// A Sony pad found under `/sys/class/hidraw` (through Wine's `Z:` drive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    DualSense,
+    DualShock4,
+}
+
 #[derive(Debug, Clone)]
 pub struct Device {
     /// The Windows path of its `/dev/hidrawN`.
     pub path: String,
+    pub kind: Kind,
     pub bluetooth: bool,
 }
 
-/// The `HID_ID` of a DualSense (or DualSense Edge) in a `uevent` file:
-/// whether it is one, and whether over Bluetooth.
-fn dualsense_id(uevent: &str) -> Option<bool> {
+/// The `HID_ID` of a Sony pad in a `uevent` file: which kind, and whether over
+/// Bluetooth.
+fn sony_id(uevent: &str) -> Option<(Kind, bool)> {
     let id = uevent.lines().find_map(|l| l.strip_prefix("HID_ID="))?;
     let mut parts = id.split(':');
     let bus = u32::from_str_radix(parts.next()?, 16).ok()?;
     let vendor = u32::from_str_radix(parts.next()?, 16).ok()?;
     let product = u32::from_str_radix(parts.next()?, 16).ok()?;
-    (vendor == 0x054c && matches!(product, 0x0ce6 | 0x0df2)).then_some(bus == 0x0005)
+    if vendor != 0x054c {
+        return None;
+    }
+    let kind = match product {
+        0x0ce6 | 0x0df2 => Kind::DualSense,
+        0x05c4 | 0x09cc => Kind::DualShock4,
+        _ => return None,
+    };
+    Some((kind, bus == 0x0005))
 }
 
-/// The first DualSense connected.
+/// The first DualSense or DualShock 4 connected.
 pub fn find() -> Option<Device> {
-    let mut found: Vec<(String, bool)> = std::fs::read_dir(r"Z:\sys\class\hidraw")
+    let mut found: Vec<(String, Kind, bool)> = std::fs::read_dir(r"Z:\sys\class\hidraw")
         .ok()?
         .filter_map(|e| {
             let name = e.ok()?.file_name().into_string().ok()?;
             let uevent =
                 std::fs::read_to_string(format!(r"Z:\sys\class\hidraw\{name}\device\uevent"))
                     .ok()?;
-            Some((name, dualsense_id(&uevent)?))
+            let (kind, bluetooth) = sony_id(&uevent)?;
+            Some((name, kind, bluetooth))
         })
         .collect();
-    found.sort();
-    found.into_iter().next().map(|(name, bluetooth)| Device {
-        path: format!(r"Z:\dev\{name}"),
-        bluetooth,
-    })
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+        .into_iter()
+        .next()
+        .map(|(name, kind, bluetooth)| Device {
+            path: format!(r"Z:\dev\{name}"),
+            kind,
+            bluetooth,
+        })
 }
 
 /// The latest output asked for, and whether it was written yet.
@@ -263,7 +316,7 @@ pub fn show(out: Output) {
 /// Starts the thread that writes the controller's output reports. It finds
 /// the controller again when it is plugged in later or a write fails.
 pub fn start() {
-    let spawned = std::thread::Builder::new().name("victory-dualsense".into()).spawn(|| {
+    let spawned = std::thread::Builder::new().name("victory-sony-pad".into()).spawn(|| {
         use std::io::Write;
         let mut device: Option<(Device, std::fs::File)> = None;
         let mut seq = 0u8;
@@ -280,23 +333,31 @@ pub fn start() {
             if device.is_none() {
                 device = find().and_then(|d| {
                     let file = std::fs::OpenOptions::new().read(true).write(true).open(&d.path).ok()?;
-                    tracing::info!(path = %d.path, bluetooth = d.bluetooth, "DualSense: writing light bar and trigger effects to it");
+                    tracing::info!(
+                        path = %d.path,
+                        kind = ?d.kind,
+                        bluetooth = d.bluetooth,
+                        "Sony pad: writing light bar and trigger effects to it"
+                    );
                     Some((d, file))
                 });
                 if device.is_none() && !announced {
-                    tracing::warn!("DualSense: none found under /sys/class/hidraw; light bar and trigger effects are not shown");
+                    tracing::warn!("Sony pad: none found under /sys/class/hidraw; light bar and trigger effects are not shown");
                     announced = true;
                 }
             }
             if let Some((d, file)) = device.as_mut() {
-                let written = if d.bluetooth {
-                    seq = (seq + 1) & 0x0f;
-                    file.write_all(&bluetooth_report(&out, seq))
-                } else {
-                    file.write_all(&usb_report(&out))
+                let written = match (d.kind, d.bluetooth) {
+                    (Kind::DualSense, true) => {
+                        seq = (seq + 1) & 0x0f;
+                        file.write_all(&bluetooth_report(&out, seq))
+                    }
+                    (Kind::DualSense, false) => file.write_all(&usb_report(&out)),
+                    (Kind::DualShock4, true) => file.write_all(&dualshock4_bluetooth_report(&out)),
+                    (Kind::DualShock4, false) => file.write_all(&dualshock4_usb_report(&out)),
                 };
                 if let Err(e) = written {
-                    tracing::warn!(error = %e, "DualSense: write failed; looking for it again");
+                    tracing::warn!(error = %e, "Sony pad: write failed; looking for it again");
                     device = None;
                     // Retry with this output once it is found again.
                     WANTED.lock().unwrap_or_else(|e| e.into_inner()).1 = false;
@@ -306,7 +367,7 @@ pub fn start() {
         }
     });
     if let Err(e) = spawned {
-        tracing::warn!(error = %e, "DualSense: the output thread did not start");
+        tracing::warn!(error = %e, "Sony pad: the output thread did not start");
     }
 }
 
@@ -390,10 +451,40 @@ mod tests {
     #[test]
     fn devices() {
         assert_eq!(
-            dualsense_id("DRIVER=playstation\nHID_ID=0003:0000054C:00000CE6\n"),
-            Some(false)
+            sony_id("DRIVER=playstation\nHID_ID=0003:0000054C:00000CE6\n"),
+            Some((Kind::DualSense, false))
         );
-        assert_eq!(dualsense_id("HID_ID=0005:0000054C:00000DF2"), Some(true));
-        assert_eq!(dualsense_id("HID_ID=0003:0000046D:0000C08B"), None);
+        assert_eq!(
+            sony_id("HID_ID=0005:0000054C:00000DF2"),
+            Some((Kind::DualSense, true))
+        );
+        assert_eq!(
+            sony_id("HID_ID=0003:0000054C:000005C4"),
+            Some((Kind::DualShock4, false))
+        );
+        assert_eq!(
+            sony_id("HID_ID=0005:0000054C:000009CC"),
+            Some((Kind::DualShock4, true))
+        );
+        assert_eq!(sony_id("HID_ID=0003:0000046D:0000C08B"), None);
+    }
+
+    #[test]
+    fn dualshock4_reports() {
+        let out = Output {
+            triggers: [Some(Trigger::Off), None],
+            light_bar: Some([10, 20, 30]),
+        };
+        let usb = dualshock4_usb_report(&out);
+        assert_eq!(usb.len(), 32);
+        assert_eq!((usb[0], usb[1]), (0x05, 0x02));
+        assert_eq!(usb[6..9], [10, 20, 30]);
+
+        let bt = dualshock4_bluetooth_report(&out);
+        assert_eq!(bt.len(), 78);
+        assert_eq!((bt[0], bt[1], bt[3]), (0x11, 0xc0, 0x02));
+        assert_eq!(bt[8..11], [10, 20, 30]);
+        let crc = u32::from_le_bytes(bt[74..].try_into().unwrap());
+        assert_eq!(crc, crc32(&[&[0xa2], &bt[..74]]));
     }
 }

@@ -2,8 +2,8 @@
 //! the Xbox pad acts on rumble only and skips the rest, which the PS5 build of
 //! the same title turns into light bar colours and adaptive trigger effects.
 //! With `VICTORY_DUALSENSE=1` those are shown on a DualSense
-//! ([`crate::dualsense`]); `VICTORY_PAD_EFFECTS_LOG=1` logs each kind of
-//! effect seen.
+//! ([`crate::dualsense`]); `VICTORY_DUALSHOCK=1` shows the light bar on a
+//! DualShock 4. `VICTORY_PAD_EFFECTS_LOG=1` logs each kind of effect seen.
 //!
 //! The pad's handler is slot 7 of its class's table of methods; the hook
 //! replaces that entry and calls the original (for rumble) after reading the
@@ -141,7 +141,10 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
     let on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
     LOG.store(on("VICTORY_PAD_EFFECTS_LOG"), Ordering::Relaxed);
-    SHOW.store(on("VICTORY_DUALSENSE"), Ordering::Relaxed);
+    SHOW.store(
+        on("VICTORY_DUALSENSE") || on("VICTORY_DUALSHOCK"),
+        Ordering::Relaxed,
+    );
     if !LOG.load(Ordering::Relaxed) && !SHOW.load(Ordering::Relaxed) {
         return;
     }
@@ -170,9 +173,9 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
         dualsense::start();
     }
     tracing::info!(
-        dualsense = SHOW.load(Ordering::Relaxed),
+        sony_pad = SHOW.load(Ordering::Relaxed),
         log = LOG.load(Ordering::Relaxed),
-        "pad effects: the pad's effect handler is hooked (VICTORY_DUALSENSE, VICTORY_PAD_EFFECTS_LOG)"
+        "pad effects: the pad's effect handler is hooked (VICTORY_DUALSENSE, VICTORY_DUALSHOCK, VICTORY_PAD_EFFECTS_LOG)"
     );
 }
 
