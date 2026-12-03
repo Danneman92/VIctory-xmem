@@ -2688,3 +2688,34 @@ past such an address.
   stretch that the card reads and no one names shows as geometry or a texture that is missing or wrong:
   the user's eyes are the check.
 - If it looks right: narrower still, then a traced run for the stalls.
+
+### The run with the 64 MB stretch (`play-20261203-210227`, go 20:04:20 UTC)
+
+26 windows, 30.3 fps, 33.2 ms a frame. Beside the two runs before it, which had the same driver and the same
+staging blocks; the drive, lock figures in the 10 s lines:
+
+| Figure, drive | `play-20261203-203925` | `play-20261203-205207` | This run | Expected |
+|---|---|---|---|---|
+| Mappings; shown at once, a second | | 4,725; 3,084 | 4,201; 2,570 | fewer by up to 1,578: fewer by 514 |
+| Shown at once, first wanted by a root buffer onward | | 91 % | 83 % | |
+| Shown when first read, a second | | 2 | 35 | more: held |
+| Shown pages unmapped that nothing asked for, a second | | 1,578 (51 %) | 1,280 (48 %) | |
+| Copies taken away: ms the lock is held; for one | 501 to 1,107; 0.8 to 1.4 ms | 366 to 1,069; 0.8 to 1.1 ms | 16 to 66; 0.04 to 0.06 ms | not said |
+| Copies taken away: ms waited | 714 to 2,142 | | 44 to 642 | not said |
+| A move's swap: ms held | 106 to 157 | 83 to 127 | 54 to 81 | not said |
+| `GEM_VA` calls for a page moved or a copy taken away | 2.7 to 3.2 | 2.7 to 3.2 | 1.6 to 2.1 | not said |
+| A map: ms waited | 332 to 547 | | 66 to 288 | not said |
+| A flush: ms held; the longest hold | 508 to 779; 30 to 44 ms | 454 to 692; 36 to 44 ms | 344 to 630; 32 to 48 ms | |
+| Drive, ms a frame at 9,500 draws | 36.5 | 35.6 | 34.9 | the same |
+| The slowest window | 24.9 fps | 23.2 fps | 25.6 fps | the same |
+
+- Pages shown at once fell by a sixth, not by a half: with 64 MB the root buffers' stretches still come first
+  for 83 % of them. There are many root views, and their stretches lie one on another.
+- Not expected: a copy taken away holds the driver's lock a twentieth as long, 16 to 66 ms in 10 s where 366
+  to 1,107 were, and the threads behind it wait a third as long. The pages that lose a copy are ones we write
+  through a pool window; fewer of them are shown at a title address now, so taking the copy away has no page
+  table to point back [inference from the `GEM_VA` calls a page, 1.6 to 2.1 where 2.7 to 3.2 were].
+- A flush's longest hold did not move: the bursts are still there.
+- The frame on the drive is the lowest of the day at the same draws (34.9 ms; 35.0 to 36.5 before) and the
+  slowest window the highest (25.6 fps); one run.
+- What the card read past 64 MB and no one named is not in any figure: the user's eyes.
