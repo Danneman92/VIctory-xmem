@@ -7416,6 +7416,7 @@ struct Presenter {
     composer: Option<crate::compose::Composer>,
     panel: panel::Panel,
     framegen: Option<crate::framegen::Presentation>,
+    present_timing: crate::framegen::PresentTiming,
 }
 
 /// The frame rate, shown in the window's caption every second and logged every
@@ -7984,6 +7985,12 @@ impl Host {
         };
         let (width, height) = (desc.Width as u32, desc.Height);
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::framegen::proxy_failed()
+            && presenter.as_ref().is_some_and(|p| p.framegen.is_some())
+        {
+            settle_now(WHY_SYNC);
+            *presenter = None;
+        }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -8008,6 +8015,9 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             if let Some(fg) = &mut p.framegen {
                 fg.disable(&p.swap_chain);
+                if crate::framegen::proxy_failed() {
+                    return None;
+                }
             }
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
@@ -8286,9 +8296,25 @@ impl Host {
             }
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
+            if p.framegen.is_some() && crate::framegen::proxy_failed() {
+                return None;
+            }
             let mut showing = crate::timeline::span("the host's Present");
+            let timing = crate::framegen::PresentTiming::enabled();
+            let started = timing.then(std::time::Instant::now);
             // The proxy paces generated frames against the display.
             let status = p.swap_chain.Present(u32::from(generated), DXGI_PRESENT(0));
+            if let Some(started) = started {
+                let generated_count = p.framegen.as_ref().map_or(0, |fg| fg.generated_count());
+                p.present_timing.record(
+                    &p.swap_chain,
+                    frame,
+                    started,
+                    status,
+                    generated_count,
+                    generated,
+                );
+            }
             if generated && let Some(fg) = &mut p.framegen {
                 if status.is_ok() {
                     fg.presented(&p.swap_chain, frame);
@@ -8298,7 +8324,7 @@ impl Host {
                         frame,
                         "FidelityFX frame generation: present failed; off"
                     );
-                    fg.disable(&p.swap_chain);
+                    fg.present_failed(&p.swap_chain, status.0 as u32);
                 }
             }
             showing.next("the frame meter");
@@ -8370,6 +8396,7 @@ impl Host {
                 composer: None,
                 panel: panel::Panel::new(),
                 framegen,
+                present_timing: Default::default(),
             })
         }
     }
