@@ -9,15 +9,16 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
-- 2026-12-03, later still: issue 3 of the fork, on the branch `ram-pools-card-reads` (off `floor-l2-mode2`),
-  section 13 of the record. Read: every mark of "read by the card" is the card reading by address, not our
-  texture passes; the wave limit of 128 does not bind. Built: the `page reads:` line (`VICTORY_PAGE_READS=1`).
-  Its run (`play-20261203-164235`, go 15:44:49 UTC): pool 15 is one buffer use in 9,000 and 6 % of the views, so
-  the two unbuilt changes of `docs/DESIGN-UM-COPIES.md` are not worth building for frame time. Pool 7 holds 44 %
-  of the uses a frame of title buffers in place, in RAM, written by the CPU each frame. Open, in order: size on
-  the floor what a draw or dispatch pays for a freshly written buffer in RAM against one on the card (between
-  nothing and about 2 ms a frame [inference]); read whether the 42,296 table marks a frame are false with the
-  records copy on, and take them out if so (they make the residency watch pages the card does not read).
+- 2026-12-03, later still: issue 3 of the fork, on the branch `ram-pools-card-reads` (off `floor-l2-mode2`, not
+  pushed, not on `main`), section 13 of the record. Built: the `page reads:` line (`VICTORY_PAGE_READS=1`). Its
+  run (`play-20261203-164235`): pool 15 is one buffer use in 9,000, so the two unbuilt changes of
+  `docs/DESIGN-UM-COPIES.md` are not worth building for frame time; pool 7 holds 44 % of the uses a frame of
+  title buffers in place, in RAM, written by the CPU each frame. Sized on the floor (`floor_buffer_reads`, the
+  `L` rows of `floor_mesh`): a read from shared memory costs nothing back to back and 0.5 to 3.7 microseconds
+  more behind a barrier, 0.3 to 1.4 ms a frame for pool 7 [inference]; nothing proposed. The tables' marks of
+  pages the card reads in its copy of the view heap are out (`records::in_copy`); run `play-20261203-170336`:
+  marks 42,296 to 0 a frame, a fifth fewer pages watched, pool 7 and the frame unchanged. Open: the user's word
+  on whether anything looked wrong in that run and whether the change stays; then close issue 3.
 - 2026-12-03, later: issue 14 of the fork, on the branch `floor-l2-mode2` (not on `main` until the user says). The
   floor ran four times, `RADV_LAZY_L2_WRITEBACK` unset and 2, without and with `nosam` (section 6 of the record,
   "The floor with `RADV_LAZY_L2_WRITEBACK=2`"; `local/perf/floor-l2-20261203-151718/`). Lines read again from

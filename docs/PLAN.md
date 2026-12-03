@@ -50,7 +50,7 @@ Each needs reading or one count before anyone builds; the issue has what is know
 | What | Why it might pay | Issue |
 |---|---|---|
 | The rule that lets texture copies go from 80 % of the card's budget on | the bursts of late textures on the drive are its waves | #2 |
-| Title memory the card reads that sits in RAM (pools 7 and 15) | section 13 of the record, run `play-20261203-164235`: pool 15 is not where the card is sent (one buffer use in 9,000, 6 % of the views), so its pages are not worth moving. Pool 7 is: 44 % of the uses a frame of title buffers in place are in its pages in RAM, data the CPU writes each frame. What such a use costs is not measured: size it on the floor first. The tables' marks of pool 7 look false with the records copy on [inference] | #3 |
+| Title memory the card reads that sits in RAM (pools 7 and 15) | looked at, section 13 of the record: pool 15 is not where the card is sent (one buffer use in 9,000). Pool 7 is, for data the CPU writes each frame: 0.3 to 1.4 ms a frame by the floor [inference], and nothing designed would take it away for less than it costs. The tables' false marks of pool 7 are out (`play-20261203-170336`: no figure of the frame moved). Nothing more proposed | #3 |
 | The 65 slots a frame on the drive uploaded before a write | the drive's 1.3 ms a frame of preparing | #4 |
 | A pass upload copies every level; the skip for unchanged levels is lost at `unstage` | 9.5 MB of texture bytes a frame on the drive | #5 |
 | Who holds the guards' lock on the drive | 6.3 ms a frame of all threads waiting for it | #6 |

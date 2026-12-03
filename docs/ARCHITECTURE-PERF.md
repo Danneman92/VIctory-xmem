@@ -1877,3 +1877,39 @@ What the run should show, with `VICTORY_PAGE_READS=1` as in the run before (`pla
 | Preparing a frame | 5.75 ms | not above; lower if the title's faults on watched heap pages cost it [inference] |
 | Frame time, draws | 33.8 ms at 9,187 | the same at the same draws: the card is the limit |
 | Seen | | nothing new: no missing or wrong textures or geometry |
+
+### The run without the tables' marks (`play-20261203-170336`, go 16:05:29 UTC)
+
+25 windows of play (the last line of the log is the menu and is left out): 30.2 fps, 33.3 ms a frame at 9,014
+draws. Counts are the difference of the lines at 16:05:27 and 16:07:29 (122 s, 566 ticks) against 112 s and 519
+ticks of the run before, so they are given a second. No copy waited a second.
+
+| Figure | The run before (`play-20261203-164235`) | This run | Expected |
+|---|---|---|---|
+| Table asks a frame | 42,296 | 0 | near none: held |
+| Pages taken from the CPU to watch, a second | 83 | 66 | fewer: 20 % fewer |
+| Pages struck, a second | 86 | 71 | fewer: 18 % fewer |
+| Pool 7, read in the last two ticks: on the card / standing back, MB | 41 / 54 | 41 / 54 | both lower: wrong, neither moved |
+| First touches of watched pages, pool 7, a second: reads / writes | 8.9 / 21.3 | 9.1 / 24.7 | fewer: wrong |
+| Buffer uses a frame in pool 7 in RAM; share of all in RAM | 4,103; 44 % | 3,866; 44 % | |
+| Pages up / copies taken away at a window write, a second | 39 / 30 | 43 / 35 | |
+| Preparing a frame; waiting for the card (means with the menu's line in) | 5.75; 14.15 ms | 5.71; 13.57 ms | not above: held |
+| Frame time, walk | 31.5 ms at 9,386 draws | 30.8 ms at 8,672 | the same: 0.2 above at the same draws |
+| Frame time, drive | 36.3 ms at 8,970 draws | 35.7 ms at 9,330 | the same: 1.1 below at the same draws, within what the route moves [inference] |
+
+- The marks are gone and nothing in pool 7 moved with them: the pages of the view heap that the tables marked
+  are marked by the other readers too, or are few [inference: the buffers and views of pool 7 lie in the same
+  pages; not counted by page]. The expectation that pool 7's hot pages would fall was wrong.
+- A fifth fewer pages are taken to watch and struck a second. One run; the route's share in that is not known.
+- Frame time did not move, as expected.
+- Whether anything looked stale or wrong is the user's to say. The log's warnings, whole session, against the
+  run before: "a buffer view read by number could not be made yet" 8 (2), "is made on a copy apart from title
+  memory" 6 (2), "the card is shown zeros there" 5 (3), and one each of two kinds the run before did not have
+  ("a placed texture lies where a texture the host writes does", "a queue still stood at a wait at a present").
+  Whether the change has a part in them was not looked into; none names the tables.
+- Kept or taken out is the user's decision. For keeping: the mark was false by source, the change is small,
+  and it saves 42,000 marks a frame on the recording threads. Against: no figure of the frame moved.
+
+Where issue 3 stands: pool 15 is not where the card is sent; pool 7 is, for data the CPU writes each frame, at
+0.3 to 1.4 ms a frame by the floor [inference], with no change designed that the figures would carry. Nothing
+more is proposed for it.
