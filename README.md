@@ -1,4 +1,4 @@
-# VIctory xmem for RDNA 3
+# VIctory xmem for RDNA 2 & 3
 
 This runs [VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD
 graphics card. VIctory lets a PC run a game made for the Xbox Series consoles.
