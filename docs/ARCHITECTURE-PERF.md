@@ -1536,3 +1536,34 @@ frame time: 30.0 fps, 21 of 25 windows at the cap, the card 91 % busy. Four wind
 (26.9 to 28.9 fps, 10 to 12 ms of waiting for the card each). `written_to_shown` from the go mark 19.5 ms
 (intervals over 50 ms: 55, 57); no touch wait in any window; 4,581 pages up, 860 down at a CPU touch; no copy of
 a second and more, no clock gap. A line taken in the menu cannot be told apart under the cap.
+
+### Frame generation, the interface plane and the PC keyboard layout (`play-20261203-154918`, go 14:50:42 UTC)
+
+Started with `VICTORY_FIDELITYFX_FRAMEGEN=1 VICTORY_KBM_PC=1 VICTORY_UI_PLANE=3840x2160`, otherwise `run.conf`
+as it is. Three switches at once: what the frame lost cannot be split between frame generation and the plane.
+
+- All of it started: the generation DLL loaded, AMD's proxy swap chain came up (provider 3.1.7), the plane's four
+  sites were patched through `resolution::apply_output` (pool 112 MiB), and from frame 2655 frames were generated
+  from the 1706x960 upscale with the 3840x2160 plane composed over every frame.
+- The frames the game renders, beside `play-20261203-154135` (the last window, in the menu, left out):
+
+| Figure | `-154135` | This run |
+|---|---|---|
+| rendered fps, frame time | 29.1 fps, 34.6 ms at 10,197 draws | 22.1 fps, 45.2 ms at 10,375 draws |
+| the first half / the second half of the run | 32.8 / 36.5 ms | 41.2 / 48.9 ms |
+| wait for the card a frame (`gpu_wait_ms`) | 14.7 ms | 0.4 ms |
+| the title's present a frame (`title_present_ms`) | 0.4 ms | 8.5 ms |
+| the sender busy a frame (`busy_ms`) | 24.7 ms | 43.2 ms |
+| card busy (sysfs) | 95 % | 83 % |
+| longest touch wait, mean of the windows | 15.2 ms | 0.1 ms |
+
+- A rendered frame takes about 10 ms longer. The time is not in the wait for the card as it is counted, which is
+  gone, but in the present and the sender [inference: the proxy paces presents against the display and the
+  sender waits there; not read in source]. The card is less busy than without generation.
+- What reached the screen is not in the log: the generated frames are counted once (3 of the first 4 presents)
+  and `VICTORY_PRESENT_TIMING` was not set. If every rendered frame got one generated, that is about 44 shown a
+  second where 29 were rendered without it [inference].
+- Two presents before the go mark found no upscale's inputs (frames 2850, 3250); none after it.
+- No copy of a second and more; 2.3 GB of the card free at the end.
+- `VICTORY_KBM_PC`: nothing in the log speaks of it beyond the input context changes. How it played is the
+  user's to say.
