@@ -918,6 +918,20 @@ struct HeapCopy {
 
 static HEAP_COPY: Mutex<Option<HeapCopy>> = Mutex::new(None);
 
+/// The title's view heap the copy holds, for [`in_copy`]: its start and its
+/// bytes (0: none).
+static COPY_OF: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Whether the card reads the records of `[at, at + len)` in the copy on the
+/// card and not in title memory: as the shaders decide it, record by record
+/// (`records_copied` in `victory_shader::emit::lower`).
+pub(crate) fn in_copy(at: u64, len: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (start, bytes) = (COPY_OF[0].load(Relaxed), COPY_OF[1].load(Relaxed));
+    at >= start && at + len <= start + bytes
+}
+
 /// Where the copy of the heap at `start` of `count` records is: made, filled
 /// whole and told to the shaders ([`victory_shader::emit::RECORDS_COPY_ROW`])
 /// the first time. `None` if no copy is kept.
@@ -977,6 +991,9 @@ fn heap_copy(start: u64, count: u32) -> Option<usize> {
         start,
         bytes,
     });
+    COPY_OF[1].store(0, std::sync::atomic::Ordering::Relaxed);
+    COPY_OF[0].store(start, std::sync::atomic::Ordering::Relaxed);
+    COPY_OF[1].store(bytes as u64, std::sync::atomic::Ordering::Relaxed);
     Some(at)
 }
 
@@ -991,6 +1008,7 @@ pub(crate) fn heap_gone(start: u64) {
         // SAFETY: the table's row past its entries and shapes.
         unsafe { ((row.data + ROWS * ROW) as *mut [u32; 4]).write_volatile([0; 4]) };
         c.start = 0;
+        COPY_OF[1].store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
