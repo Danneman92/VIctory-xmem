@@ -9,15 +9,22 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
 
 ## Latest session
 
-- 2026-12-03: upstream's features for the player are on the branch `upstream-qol` (65 picks and one port; section
-  12 of the record): frame generation, keyboard and mouse, DualSense and DualShock, the `F1` menu with presets,
-  the interface plane, black bars, LOD and glass switches. FSR stays `VICTORY_FSR`; `run.conf.default` is new (the
-  menu's rows). Checked offline; `victory-gpu` fails 6 now, not 11 (`AGENTS.md`). The measured run with `run.conf`
-  as it is (`play-20261203-154135`) moved no figure: 31.3 / 35.1 ms at 9,000 draws where 31.6 / 34.7 were. The
-  features themselves (frame generation, `VICTORY_KBM_PC`, the Sony controllers) are not tried yet; not on `main`
-  until the user says. Not taken and the
-  user's to decide: 1ddfa86 (no `unshare` under Proton; the first thing to look at if a DualSense's light bar and
-  triggers do nothing), the translator changes 47f5223, 36df108, ca165e7 (new shader keys: a round of their own).
+- 2026-12-03: upstream's features for the player are on `main` and pushed (65 picks and one port; section 12 of
+  the record): frame generation, keyboard and mouse, DualSense and DualShock, the `F1` menu with presets, the
+  interface plane, black bars, LOD and glass switches. FSR stays `VICTORY_FSR`; `run.conf.default` is new (the
+  menu's rows). `victory-gpu` fails 6 now, not 11 (`AGENTS.md`). With `run.conf` as it is no figure moved
+  (`play-20261203-154135`: 31.3 / 35.1 ms at 9,000 draws where 31.6 / 34.7 were).
+- Frame generation: with AMD's proxy the game rendered 22 fps where 29 were; direct
+  (`VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1`) rendered 28.6 and showed 58 a second, but without
+  `VICTORY_UI_PLANE=3840x2160` the interface glitches. The user tried the three together: the interface is whole,
+  fast moving objects still ghost. The README warns to set the three together.
+- `run.sh` stops on a binary older than the checkout (`victory.source`, written by `build.sh`; `RUN_STALE=1`) and
+  on frame generation without its DLL, with a desktop notification (tried on GNOME only). After a commit that
+  touches source, build before a run.
+- Open from this: the Sony controllers and `VICTORY_KBM_PC` are not reported on; KDE, Hyprland and a start from
+  Steam are not tried for the notification. Not taken and the user's to decide: 1ddfa86 (no `unshare` under
+  Proton; the first thing to look at if a DualSense's light bar and triggers do nothing), the translator changes
+  47f5223, 36df108, ca165e7 (new shader keys: a round of their own).
 - 2026-12-02, later: research, counters, the texture passes on a thread of their own and the guard change. All of it
   is on `main` and pushed (the branch `pin-and-counters` is gone). `main`: 29.6 fps, 34.1 ms a frame at 9,742 draws,
   title textures 71 ms late on average where they were 1.6 s (`play-20261202-194149`); against the `main` before it
