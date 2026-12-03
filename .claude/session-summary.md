@@ -39,9 +39,11 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   (`radv_amdgpu_um_ahead_thread`). It took over little (woken 16 to 71 times in 10 s; its trigger counts
   entries, a burst is one entry) and met the same wait (29 to 39 ms); a burst of 600 pages cannot be spread
   below the pool's size before the next submit. Taken out (`docs/tried/radv-write-ahead-thread.patch`). Built
-  after it: staging blocks of 16 MB where 64 were (`STAGING_BLOCK`), for the burst of makings at a new peak;
-  only a trace shows its effect. Being read by a subagent: fewer pages shown to the card at once
-  (`local://shown-at-once-research.md`). Issue 18 has no comment yet.
+  after it: staging blocks of 16 MB where 64 were (`STAGING_BLOCK`); its run (`play-20261203-203925`) moved
+  nothing, as expected of a run without a trace. Read by a subagent (`docs/RESEARCH-SHOWN-AT-ONCE.md`): a
+  mapping is shown to the card at once when its address was ever wanted (`WANT`, never cleared), a set far
+  wider than what the card reads; clearing it at an unmap is not safe. Next, the user's to say: its counters
+  for one session, then a page shown when it first gets content. Issue 18 has no comment yet.
 - 2026-12-03, late: issue 6 is closed and merged (`main` at 955b1a8). Issue 18 of the fork (a first touch of
   title memory takes up to a frame) is on the branch `first-touch-mapping`, section 15 of the record. Read: a
   wait for `Um::state` is a wait behind someone else's call of the driver, so the driver's mapping call is the

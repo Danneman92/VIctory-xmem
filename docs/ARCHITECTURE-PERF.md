@@ -2590,3 +2590,39 @@ one over 32 MB did). Up to 160 emptied blocks stay for the 120 s, the 2.6 GB of 
   staging line steps by 16 MB and holds its level. Only a trace shows a making: under 10 ms each where 20 to 33
   were, as many MB in sum. Not known: how many pieces lie between 16 and 32 MB and now get a buffer of their
   own.
+
+### The run with staging blocks of 16 MB (`play-20261203-203925`, go 19:41:26 UTC)
+
+24 windows, 29.9 fps, 33.8 ms a frame at 9,327 draws. Without the thread that wrote ahead.
+
+| Figure | `play-20261203-193128` | `play-20261203-202114` (with the thread) | This run | Expected |
+|---|---|---|---|---|
+| Walk, ms a frame at 9,500 draws | 31.9 | 31.6 | 31.5 | the same |
+| Drive, ms a frame at 9,500 draws | 36.4 | 35.3 | 36.5 | the same |
+| The slowest window | 20.6 fps | 25.2 fps | 24.9 fps | |
+| Draws a frame on the drive | 10,400 | 8,950 | 9,570 | the route |
+| Staging blocks | 2,368 to 2,496 MB | 2,304 to 2,496 MB | 2,176 MB, 2,240 from 19:42:44 | holds its level: held |
+| A flush: the longest hold, the drive's lines | 28 to 71 ms | 4 to 38 ms | 30 to 44 ms | the same |
+| A map: the longest wait, the drive's lines | 28 to 70 ms | 29 to 39 ms | 29 to 43 ms | the same |
+
+As expected nothing of an untraced run moved; four blocks (64 MB) were made in play. No warning the runs before
+do not have. A making's length was not measured (no trace).
+
+### Read: why two thirds of the title's mappings are shown to the card at once (`docs/RESEARCH-SHOWN-AT-ONCE.md`)
+
+Read by a subagent in source and in the last two logs, its citations not checked line by line. In short:
+
+- A mapping is shown at once when its title address has its bit in `WANT` (`lazy.rs`). The bit is set by
+  anything of ours that says the card reads there by address, is not cleared by an unmap, and goes only with
+  the reservation. In play the set is full: 0 and 29 pages were revealed in the last two runs while 3,000 a
+  second were shown at once.
+- The set is wider than what the card reads: a root view wants up to 1 GiB onward, a lookup of one byte of an
+  in-place buffer wants to the buffer's end, a descriptor wants its range once and for good.
+- No counter says how many shown pages the card reads before the title unmaps them. Bounds: the title's CPU
+  touches at most 12 % of them; the card was asked to read at most 13 to 19 % lately [inference from the
+  residency's line, which counts too few readers].
+- Clearing the bit at an unmap is not safe: bindless view records, typed host views and the directory say it
+  once and read on, and the card's own ray-tracing node test says nothing.
+- Its order: counters for one session (shown pages by who wanted them, and by whether they were asked for or
+  touched before their unmap); then a page at a wanted address shown when it first gets content, not when it
+  is mapped (1,000 to 2,500 pages a second fewer [inference]); then the widest sources of `WANT` narrowed.
