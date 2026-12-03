@@ -2379,3 +2379,7 @@ Looked into after the user's report, no run:
   from is open: it may have been there before today, or come with something merged earlier (the page made
   before the guards' lock, 70575d5; the tables' marks, 9561dae; upstream's picks) [inference: not looked into].
   The staging change is back in.
+- The index is back in (the user's word, after those two starts): the reason of the faults is gone, and what
+  the run measured for it stands, 0.9 to 1.2 ms of the lock for a copy taken away where 1.2 to 1.8 were, 482 to
+  1,072 ms in 10 s where 677 to 1,689. The waits and the frame did not move with it. `patches/mesa.patch` is as
+  at 3f59695; Mesa rebuilt, the two card tests pass.
