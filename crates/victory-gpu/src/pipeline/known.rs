@@ -643,6 +643,12 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         file.read_exact(&mut bytes).ok()?;
         Some(bytes)
     };
+    if entries.is_empty() {
+        return;
+    }
+    // The card is opened before the first pipeline is named: opening it is
+    // not that pipeline's time (`victory warm` limits each one's).
+    let _ = crate::host::host();
     for n in which {
         let Some(entry) = entries.get(n) else {
             continue;
