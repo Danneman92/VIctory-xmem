@@ -13,7 +13,9 @@ Format: date, what was worked on, outcome, open follow-ups in the order to take 
   12 of the record): frame generation, keyboard and mouse, DualSense and DualShock, the `F1` menu with presets,
   the interface plane, black bars, LOD and glass switches. FSR stays `VICTORY_FSR`; `run.conf.default` is new (the
   menu's rows). Checked offline; `victory-gpu` fails 6 now, not 11 (`AGENTS.md`). The measured run with `run.conf`
-  as it is and the user's tries of the features are open; not on `main` until the user says. Not taken and the
+  as it is (`play-20261203-154135`) moved no figure: 31.3 / 35.1 ms at 9,000 draws where 31.6 / 34.7 were. The
+  features themselves (frame generation, `VICTORY_KBM_PC`, the Sony controllers) are not tried yet; not on `main`
+  until the user says. Not taken and the
   user's to decide: 1ddfa86 (no `unshare` under Proton; the first thing to look at if a DualSense's light bar and
   triggers do nothing), the translator changes 47f5223, 36df108, ca165e7 (new shader keys: a round of their own).
 - 2026-12-02, later: research, counters, the texture passes on a thread of their own and the guard change. All of it

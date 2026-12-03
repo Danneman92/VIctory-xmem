@@ -1501,3 +1501,38 @@ What the run should show, with `run.conf` as it is (FSR quality, 2560x1440, no n
 
 Frame generation, the keyboard and mouse layout and the Sony controllers are the user's to try in sessions of
 their own: they change fps or input by design and are not this comparison.
+
+### The run of `upstream-qol` (`play-20261203-154135`, go 14:43:21 UTC)
+
+29.1 fps, 34.6 ms a frame at 10,197 draws, `run.conf` as it is. Beside `play-20261202-223930`, walk / drive (the
+first twelve 5 s windows taken as the walk, the last twelve as the drive [inference: no mark was given for where
+the drive began]):
+
+| Figure | `-223930` | This run | Expected |
+|---|---|---|---|
+| frame time at 9,000 draws | 31.6 / 34.7 ms | 31.3 / 35.1 ms | the same: held (the drive's 0.4 ms is within what its runs differ by, 34.7 to 36.8) |
+| preparing a frame | 5.2 / 7.2 ms | 5.2 / 6.5 ms | the same: held |
+| `written_to_shown` from the go mark; intervals over 50 ms | 35.3 ms; 179, 56, 295 | 28.9 ms; 169, 52, 231 | in the range of the runs before: held |
+| host copies let go, go mark to end | 8,903 MB, 97,784 copies | 8,066 MB, 86,914 | the same: held |
+| `texture_mb` a frame | 4.4 / 11.6 | 5.0 / 12.4 | |
+| wait for the card a frame; card busy | | 14.7 ms; 98.3 % | |
+| longest touch wait, mean of the windows | 3.4 to 14.0 ms over the runs of the day before | 15.2 ms (37.9 at the most) | |
+| pages, go mark to end | | 4,834 up, 1,191 down at a CPU touch; 2.0 GB of the card free at the end | |
+| the log | Wine and vkd3d-proton lines | none | none: held |
+
+- Nothing of the frame moved, as expected: the picks cost nothing a frame with their switches unset.
+- Four windows of the drive are far under the rest (23.6, 25.4, 25.8 and 22.8 fps), each with 16 MB and more of
+  texture bytes a frame; the last also with 13.9 ms of preparing. They are the waves of issue 2, as in the runs
+  before.
+- No copy of a second and more, no gap over 1.4 s between `stats: clock` lines.
+- The last `written_to_shown` line (231 ms) is at 30 fps and counted as play; whether the game was already
+  closing is not known.
+- Not tried in this run: frame generation, `VICTORY_KBM_PC`, the Sony controllers, the menu's rows.
+
+### The run before it with a cap (`play-20261203-153456`, go 14:37:47 UTC)
+
+Started with `VICTORY_FSR=performance VICTORY_FRAME_INTERVAL_MS=33` on the command line, so not a comparison for
+frame time: 30.0 fps, 21 of 25 windows at the cap, the card 91 % busy. Four windows of the drive fell under it
+(26.9 to 28.9 fps, 10 to 12 ms of waiting for the card each). `written_to_shown` from the go mark 19.5 ms
+(intervals over 50 ms: 55, 57); no touch wait in any window; 4,581 pages up, 860 down at a CPU touch; no copy of
+a second and more, no clock gap. A line taken in the menu cannot be told apart under the cap.
