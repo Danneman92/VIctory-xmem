@@ -3154,3 +3154,35 @@ With `run.conf` as it is, beside `play-20261203-210227` (`main`, the stretch at 
 | the guards' lock, waits a frame; the longest | 0.21 ms; none over 6 ms (`play-20261203-173829`) | not above; the `Came` site's longest hold not above its own before [inference: the route showed no long hold there] |
 | a flush: the longest hold in a 10 s line | 32 to 48 ms on the drive | the same: `VICTORY_KEEP_HOST_BUFFERS` is not set |
 | seen | | the `F1` menu in sections with names; nothing else |
+
+### The run of `upstream-1204` (`play-20261204-002052`, go 23:22:26 UTC)
+
+30.4 fps, 33.1 ms a frame at 9,345 draws, the card 98.6 % busy, `run.conf` as it is. Beside
+`play-20261203-210227`, walk / drive (the first twelve 5 s windows taken as the walk, the last twelve as
+the drive [inference: no mark was given for where the drive began]; frame time brought to 9,500 draws at
+1.2 ms for 1,000):
+
+| Figure | `-210227` | This run | Expected |
+|---|---|---|---|
+| frame time at 9,500 draws | 31.7 / 34.9 ms | 31.2 / 35.2 ms | the same: held |
+| the slowest window of the drive | 25.6 fps | 24.9 fps | the same: held, within what the drive's runs differ by |
+| the guards' lock, waits a frame; the longest wait | 0.21 ms; none over 6 ms (`-173829`) | 0.11 ms; 7.5 ms (memory unmapped or mapped again) | not above: the mean held, the longest is 1.5 ms over |
+| a remapping done: the longest hold | | 0.0 ms at 9 takings a frame | not above: held; no long remap came on this route, so the parts were not put to the test |
+| a flush: the longest hold in a 10 s line, drive | 32 to 48 ms | 22 to 51 ms, and one of 153 ms (the line of 23:23:53; a map waited 143.9 ms in it) | the same: not so for the one line |
+| preparing a frame | | 5.7 ms (4.9 at the median) | |
+| `written_to_shown` from the go mark; intervals over 50 ms | | 49.9 ms; 161, 152, 428 | |
+| longest touch wait, mean of the frame lines | | 13.2 ms (31.8 at the most) | |
+| pages, go mark to end | | 5,590 up, 1,487 down at a CPU touch; 1.8 GB of the card free at the end | |
+
+- Nothing of the frame moved, as expected.
+- The flush of 153 ms is the longest in the record (54 ms was). No pick touches the driver or what a flush
+  writes, so it is not from this change [inference]; it is one line of twelve, and the window it lies in
+  (27.8 fps) is not the run's slowest. Not looked into further.
+- New from 0e8e798's line, with the switch off: host command allocators are made again for age 42 times a
+  second on average over the run and up to 884 in one second; all but 2 a second of the allocators made
+  are these. That is the making and closing of buffers that section 15 found under the reservation, and
+  what `VICTORY_KEEP_HOST_BUFFERS=1` leaves out: its run is worth having.
+- The last `written_to_shown` interval (428 ms) is at 30.9 fps and counted as play; whether the game was
+  already closing is not known.
+- No copy of a second and more, no gap over 1.4 s between `stats: clock` lines (1.08 s at the most).
+- Seen by the user: not reported yet.
