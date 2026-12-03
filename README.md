@@ -22,10 +22,6 @@ open world runs at about 30 fps at 2560x1440. Textures arrive on time, and
 there are still short hitches while driving. Details are under
 [How it runs here](#how-it-runs-here-2026-12-02).
 
-[![VIctory XMEM on RDNA3 (Linux), a video on YouTube](https://img.youtube.com/vi/pxt5i1oYLzw/maxresdefault.jpg)](https://www.youtube.com/watch?v=pxt5i1oYLzw)
-
-Click the picture to watch it on YouTube: "VIctory XMEM on RDNA3 (Linux)".
-
 It has only been tested on that one machine. If you have a different AMD
 card, a report from you is worth a lot, whether it works or not. See
 [Helping out](#helping-out).
