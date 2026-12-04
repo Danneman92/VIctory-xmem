@@ -273,7 +273,7 @@ pub(crate) fn idle_pool() -> (u64, u64) {
 /// A host list open for recording: one that has run, as a title's list is
 /// after its reset, or a new one.
 #[cfg(windows)]
-fn fresh_list() -> Option<crate::host::HostList> {
+fn fresh_list(kind: u32) -> Option<crate::host::HostList> {
     let idle = {
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
         let taken = idle.0.pop();
@@ -282,10 +282,12 @@ fn fresh_list() -> Option<crate::host::HostList> {
         }
         taken
     };
-    match idle {
+    let list = match idle {
         Some(Idle(list, _, _)) => Some(list),
         None => crate::host::host().and_then(|h| h.new_list().ok()),
-    }
+    }?;
+    list.for_title(kind);
+    Some(list)
 }
 
 #[cfg(windows)]
@@ -295,7 +297,7 @@ fn detach_host(list: &mut List) -> Option<crate::host::HostList> {
     {
         return Some(recorded);
     }
-    let empty = fresh_list()?;
+    let empty = fresh_list(list.kind)?;
     empty.close();
     if list.borrow_recording {
         Some(empty)
@@ -389,7 +391,7 @@ fn cut(this: This, wait: ValueWait) {
         list.gate.push(wait);
         return;
     }
-    let Some(fresh) = fresh_list() else {
+    let Some(fresh) = fresh_list(list.kind) else {
         // shortcut: without a new host list the wait stands before the part
         // it was recorded in.
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -667,7 +669,10 @@ fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
         host: crate::host::host()
             .filter(|_| !thin)
             .and_then(|h| match h.new_list() {
-                Ok(list) => Some(list),
+                Ok(list) => {
+                    list.for_title(kind);
+                    Some(list)
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "no host command list");
                     None
@@ -747,7 +752,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         list.earlier.clear();
         list.gate.clear();
         if list.borrow_recording && list.host.is_none() {
-            list.host = fresh_list();
+            list.host = fresh_list(list.kind);
             if list.host.is_none() {
                 crate::host::fail(format_args!("no command list for the next recording"));
             }
@@ -901,6 +906,12 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
         let mut host = collapsed(barriers.iter().filter_map(|b| host_barrier(list, b)));
         // Buffers have host copies, not resources the barrier can name:
         // a barrier on one waits for every shader write before it.
+        let had_uav = barriers.iter().any(|b| {
+            b.kind == 2
+                || (b.kind != 1
+                    && !b.first.is_null()
+                    && crate::resource::buffer_bytes(b.first).is_some())
+        });
         if barriers.iter().any(|b| {
             b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
         }) {
@@ -934,6 +945,9 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             };
             // SAFETY: an open list and live resources.
             unsafe { list.list.barriers(host) };
+            if had_uav {
+                list.waited_mem(crate::waits::SHADERS);
+            }
         }
     }
     0
@@ -1083,6 +1097,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
             // SAFETY: an open list and live textures.
             unsafe { list.list.CopyResource(to, from) };
+            list.ran(crate::waits::COPIES);
             // As for a region copy: every level.
             twin_copies(list, dst, None);
             #[cfg(feature = "diagnostics")]
@@ -1311,6 +1326,7 @@ extern "system" fn copy_texture_region(
                 host_box,
             )
         };
+        list.ran(crate::waits::COPIES);
         // The views placed over the destination have textures of their own:
         // they take the level too (`VICTORY_PLACED_COPIED`; else nothing).
         twin_copies(list, dst.resource, Some(dst.footprint.offset as u32));
@@ -1417,6 +1433,7 @@ fn read_back(
             host_box,
         )
     };
+    list.ran(crate::waits::COPIES);
     list.defer_read_back(buffer, data, [row as usize, rows as usize, pitch as usize]);
     Ok(())
 }
@@ -1502,6 +1519,7 @@ extern "system" fn resolve(
                 );
             }
         }
+        list.ran(crate::waits::COPIES | crate::waits::DRAWS_PIXEL);
     }
     #[cfg(not(windows))]
     let _ = (this, dst, dst_sub, src, src_sub, format);
@@ -1558,6 +1576,7 @@ extern "system" fn clear_rtv(
             }
             list.list.ClearRenderTargetView(rtv, color, rects);
         }
+        list.ran(crate::waits::DRAWS_PIXEL);
         // A clear writes the target too: the phone camera's photo may only be
         // cleared before a copy or a draw, and its pixels must reach title
         // memory all the same.
@@ -1616,6 +1635,7 @@ extern "system" fn clear_dsv(
                 rects,
             )
         };
+        list.ran(crate::waits::DRAWS_PIXEL);
     }
     #[cfg(not(windows))]
     let _ = (this, handle, flags, depth, stencil, count, rects);
@@ -1772,6 +1792,7 @@ extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size
                 unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
             // SAFETY: an open list.
             unsafe { list.list.barriers(&[barrier]) };
+            list.waited_mem(crate::waits::SHADERS);
         }
     }
     let _ = (this, flags, control, address, size);
@@ -2407,13 +2428,39 @@ pub(crate) fn groups_asked(this: This, count: u32, asked: crate::waits::Asked) {
                 with_state(this, |_, state| {
                     state.group_synced(asked.stages(), asked.finals())
                 });
-                unsafe { crate::waits::record(precise, &crate::waits::after(asked.stages())) };
+                let (ran, dirty) = list.since_wait();
+                let ask_exec = asked.stages();
+                let ask_writes = asked.writes();
+                let need_mem = ask_writes & dirty;
+                let need_exec = ask_exec & ran;
+                if need_mem == 0 && need_exec == 0 {
+                    // Nothing in the requested stages ran or left dirty caches.
+                    crate::waits::count_opt(crate::waits::OPT_SKIPPED);
+                } else if need_mem == 0 {
+                    // Pure WAR (or caches already flushed): execution-only
+                    // barrier without L0/L1/L2 flush or invalidation. Keep
+                    // `dirty` intact for any subsequent RAW barrier.
+                    crate::waits::count_opt(crate::waits::OPT_WAR);
+                    unsafe { crate::waits::record(precise, &crate::waits::after_war(need_exec)) };
+                    list.waited_exec(need_exec);
+                } else {
+                    let stages = need_mem | need_exec;
+                    crate::waits::count_opt(if stages != ask_exec {
+                        crate::waits::OPT_NARROWED
+                    } else {
+                        crate::waits::OPT_RAW
+                    });
+                    unsafe { crate::waits::record(precise, &crate::waits::after(stages)) };
+                    list.waited_mem(stages);
+                }
             }
             None => {
                 with_state(this, |_, state| state.synced(crate::waits::SHADERS));
+                crate::waits::count_opt(crate::waits::OPT_UNNAMED);
                 let barrier =
                     unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
                 unsafe { list.list.barriers(&[barrier]) };
+                list.waited_mem(crate::waits::SHADERS);
             }
         }
     }

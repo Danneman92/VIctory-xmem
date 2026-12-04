@@ -3223,3 +3223,61 @@ Beside that run (`play-20261204-002052`), walk / drive (the 10 s lines of the dr
 - No copy of a second and more, no gap over 1.4 s between `stats: clock` lines (1.10 s at the most).
 - Stays as upstream has it: in the tree, off by default. Not shown to gain here in one run; what would
   show it is the count of holds over 60 ms across several sessions, which is not worth sessions of its own.
+
+## 19. GPU fill v2: autopsy of `gpu-fill` (`9cfc1c1`) and Stage 1 (barriers and background sweep)
+
+### Why `gpu-fill` (`9cfc1c1`) degraded performance
+
+Forensic review of `gpu-fill` (`9cfc1c1`, walk 33.2 ms / drive 36.9 ms vs `main` `-002052` 31.2 / 35.2 ms at 9,500 draws) plus offline RX 7900 XT silicon tests (`indirect::floor`) and RADV/ACO ISA inspection (`isa_probe` across 19 real game shaders from `known-shaders.bin`):
+
+- **Lever C1 (`VICTORY_SLOT_HINT=1`, `393723b` + `4113863`) hurt both GPU and CPU:**
+  - On the GPU, `record_slot` emitted a `CondBr` (`Module::shortcut`) inside `BB0` for every fixed texture descriptor. Splitting `BB0` serialized previously parallel `s_buffer_load`s behind `s_waitcnt lgkmcnt(0)` + `s_cbranch`, exploded SGPR spills (+64–80 %), cut occupancy on heavy compute (`a53a7977fe762268`: 144 → 192 VGPRs, 10 → 8 waves/SIMD), and more than doubled ACO latency (`2fe078146e7045ff`: 43,896 → 97,910, +123 %; `a53a7977fe762268`: 41,926 → 90,311, +115 %).
+  - On the CPU, `records::round()` interleaved per-record 32-byte WC VRAM BAR stores (`put_slot`) with mutexes/hash lookups and a global `STATS[HINTED].fetch_add(1)` (`lock xadd`) on every hinted record, breaking PCIe write-combining and inflating `port_journal` wait from 1.25 ms (`main`) to 6.1–7.2 ms/frame.
+  - Meanwhile, branchless `VICTORY_RECORD_PLACES=1` + `VICTORY_RECORD_RANGES=1` (from `perf-processing`) was left off; measured across the same 19 shaders, it reduced ACO latency by 5–25 % (-9.7 % total) with zero branches and zero CPU cost.
+- **Levers B1/B2/B3 (`VICTORY_PRECISE_COPIES`, `VICTORY_JOINTS_BY_KIND`, `VICTORY_NAMED_BARRIERS`) emitted the same full EOP CB/DB flush as `wait_for_all`:**
+  - Setting `D3D12_BARRIER_ACCESS_COPY_DEST` or `RESOLVE_DEST` on a global barrier (`image == NULL`) maps via vkd3d-proton (`command.c:22576-22587`) to `VK_ACCESS_2_TRANSFER_WRITE_BIT` (+ `COLOR_ATTACHMENT_WRITE_BIT`), which RADV (`radv_cmd_buffer.c:8077-8086`) lowers to `AC_BARRIER_SYNC_AND_INV_CB | SYNC_AND_INV_DB | INV_L2 | SYNC_AND_INV_CB_META`.
+  - Measured on RX 7900 XT (`floor_mesh` `D` rows, `nosam`, 2.81 GHz): `waits::after(COMPUTE | COPIES | CLEARS)` = 0.675 µs == `full wait` 0.675 µs (and slower than legacy UAV barrier 0.644 µs), against 0.419 µs for `waits::after(COMPUTE)`.
+- **Lever A (`VICTORY_COMPUTE_QUEUE=1`, `d32a433`) had zero hardware overlap and added idle bubbles:**
+  - Hardware registers (`gpu-status-20261204-143205.txt` vs `-143838.txt`, pure gameplay before menu): with queue on, `CPG_BUSY` (77.9 %) + `CPC_BUSY` (9.0 %) = 86.9 % ≈ `GUI_ACTIVE` (86.8 %) — mutually exclusive execution, while `idle` rose from 9.6 % to 13.2 % (+3.6 %, ~1.2 ms/frame) across ~18 cross-queue kernel syncobj waits/frame, direct-queue preludes on 9.0 of 9.5 compute flights, and `in_air` mutex contention slowing list translation (+13–15 %).
+  - Note: `send_compute` did not increment `EXECUTES[0]`, so the reported drop from 18.7 to 8.8 `ExecuteCommandLists` calls/frame was a counting omission.
+- **Dead levers (0.0/frame in play under unified memory with RT off):** `VICTORY_CPU_CLAMP` (all title indirect buffers are `in_place`), `VICTORY_CARD_COPIES_JOINED` (`card_dirty` empty under UM), `VICTORY_ALIAS_BARRIERS` (texture-to-texture copies, `through.buffer == None`), `VICTORY_ARENA_BARRIERS` (RT off). `VICTORY_SKIP_SAME_CONSTANTS` skipped only 11–24 of ~9,500 draws/frame.
+
+### Offline sizing on RX 7900 XT (`floor_sizing` and `isa_probe`)
+
+Before implementing `gpu-fill-v2`, three candidate bottlenecks were measured offline on RX 7900 XT (no `nosam`, 2.81 GHz):
+
+1. **Title barriers — WAR execution-only and stage narrowing (`floor_sizing`, `D2` and `W` rows):**
+   - With a mesh draw + 1-group dispatch + wait per round (`D2`): no wait **0.092 µs**; **WAR compute (`NO_ACCESS → NO_ACCESS`) 0.173 µs**; **WAR all shading (`NO_ACCESS → NO_ACCESS`) 0.387 µs**; RAW compute (`waits::after(COMPUTE)`) **0.439 µs**; RAW non-pixel (`VS|CS`) **0.468 µs**; `COPY_DEST` alone **0.591 µs**; RAW all shaders (`waits::after(SHADERS)`) **0.628 µs**; legacy UAV **0.664 µs**; full wait **0.687 µs**.
+   - Reading the same shared write-back RAM line behind a barrier (`W`, modeling UM title buffers): no wait **0.007 µs**; **WAR compute 0.177 µs**; **WAR all shading 0.301 µs**; **RAW compute (`UAV → UAV`) 1.024 µs** (**5.8× slower** due to L0/L1/L2 invalidation + refill).
+   - Diagnostics (`play-20261202-195019.log`) show ~907 title barrier groups/frame (726 asking for `ALL_SHADING` `0x1000`, even inside compute-only stretches and compute lists) and ~720 individual pure-WAR barriers/frame (`SRV/INDIRECT_ARG → UAV`).
+2. **Mesh 128-primitive output culling (`floor_sizing`, `M128` rows, 9,420 groups of 128 threads, 5 `float4`/vert):**
+   - At `active = 0, 16, 64, 128`: `(0,0,0)` degenerate indices = 0.041–0.042 ms vs `SV_CullPrimitive` = 0.038–0.042 ms vs dynamic `SetMeshOutputCounts(active, active)` = 0.038–0.042 ms (**0.003 ms** difference across 9,420 groups). Settled offline: RDNA 3 PA/NGG culls degenerate triangles at full rate; `game: mesh` (13.0–14.3 ms/frame) is dominated by translated shader execution, not degenerate index exports.
+3. **Translated shaders (`isa_probe`, 19 real compute/mesh/pixel/vertex shaders — planned for Stage 2):**
+   - Combining `VICTORY_RECORD_PLACES=1`, `VICTORY_RECORD_RANGES=1`, 16-byte record / 8-byte directory alignment (cutting scalar `s_buffer_load_dword` by 37.5 %), and dominator-LCA descriptor placement hoisted out of natural loops (replacing unconditional `BB0` hoisting) improved **19 of 19 shaders** vs `main`: total ACO latency **-37.6 %** (`577,698 → 360,495`, up to `-74.4 %` on heavy compute and `-32.0 %` on `mesh_p95`), total spilled SGPRs **-37.5 %** (`17,313 → 10,813`).
+
+### Stage 1 (`gpu-fill-v2`, branched cleanly off `main` `ac988f8`, no shader cache change)
+
+What changed (all on by default, zero shader/pipeline cache invalidation):
+
+- Clean non-shader cherry-picks from `perf-processing`: `analyze.py` per-frame metrics (`5d159ee`), `stats: clock` frame counts (`e68f3af`), by-address copy refresh only for new copies (`1194133`), residency tick optimization (`5a7d978`), FSR 3.1 fallback + allocator fix (`af3a0a0`, `f93a114`).
+- **Background idle sweep without GPU settle** (`host.rs`, `texture.rs`): `texture::let_go_idle` now retires evicted staging buffers via `host::retire` after releasing `STAGING`; `Host::submit` no longer calls `self.settle(WHY_SYNC)` every 1.5 s or walks the texture table synchronously — a background `victory-sweep` thread runs `sweep()` every 1 s (`RESEARCH-CORE-PROCESSING.md` section 3.1).
+- **WAR execution-only title barriers & two-mask `(ran, dirty)` stage narrowing** (`waits.rs`, `list.rs`, `host.rs`, `draw.rs`, `texture.rs`, `host/place.rs`):
+  - `waits::Asked` separates execution stages (`COMPUTE`, `DRAWS_NON_PIXEL`, `DRAWS_PIXEL`) from prior-write stages (`!reads(access_before)`), so pure-WAR barrier groups emit `after_war` (`AccessBefore = NO_ACCESS, AccessAfter = NO_ACCESS`, zero L0/L1/L2 flush) and clear only `ran`, preserving `dirty` for any subsequent RAW barrier.
+  - `HostList` tracks `ran` and `dirty` across every draw, dispatch, copy, resolve, and clear (initialized to `ALL_WORK` at list start for cross-list safety). Title barrier groups intersect with `ran`/`dirty`, narrowing `ALL_SHADING` (`0x1000`) to `COMPUTE` in compute-only stretches and skipping redundant barriers where nothing ran or is dirty. `NON_PIXEL_SHADING` (`0x2000`) no longer flushes `PIXEL_SHADING`.
+  - Pure compute-only `joint()` barriers (only when every list in the preceding part is a title compute list with `had_copies == false`) emit `waits::after(COMPUTE)` (0.439 µs, no `COPY_DEST`/`RESOLVE_DEST` EOP CB/DB flush).
+- **Clean clamp & ambient wins**: `VICTORY_BATCH_FINAL` on by default (`VICTORY_BATCH_FINAL=0` disables), `VICTORY_RENEW_IN_PASS` folds the list's first budget renewal into its single-group clamp pass (`VICTORY_RENEW_IN_PASS=0` disables), and `ambient` `mean()` uses a 256-thread tree reduction with precise compute barriers.
+
+Checked offline: release `victory.exe` builds with zero warnings; `victory-gpu` fails only its known 6 (350 passed, including new `waits` WAR/mixed/non-pixel unit tests and `indirect::batch` GPU tests); `victory-hle` fails only its known 5 (166 passed); `um::tests::pages_move_between_ram_and_card_with_their_bytes` passes.
+
+What the Stage 1 run should show, beside `main` (`play-20261204-002052`, walk / drive, `run.conf` unchanged, reusing `main`'s warmed pipeline cache):
+
+| Figure | `main` (`-002052`) | Expected (Stage 1) |
+|---|---|---|
+| frame time at 9,500 draws (walk / drive) | 31.2 / 35.2 ms | lower by ~1.0–2.5 ms [inference: WAR execution-only barriers + narrowed compute stretches + background sweep removing ~1 ms idle + clamp batch/renewal savings] |
+| periodic 50–75 ms spikes every 1.5 s / `idle_behind_us_ms` | ~38/64 walk s with `WHY_SYNC` settle (`RESEARCH-CORE-PROCESSING.md` 3.1) | gone: 0 sweep settles on `victory-submit`; tighter frame-time spread and fewer frames ≥ 50 ms |
+| `heaps' records` (`port_journal`) wait | 1.25–1.28 ms | ~1.25 ms (unchanged; `VICTORY_SLOT_HINT` is removed) |
+| title barrier groups per frame (new line) | ~907 (all RAW `SHADERS`/legacy) | hundreds narrowed to `COMPUTE` or pure `WAR exec-only`, plus skipped redundant groups and compute-only joints > 0 |
+| clamp batches opened per frame | ~170 | ~135 (`VICTORY_BATCH_FINAL` on by default) |
+| GPU hardware registers (`gpu-status.py`, if sampled) | `ME_WAITING_ON_PARTIAL_FLUSH` ~38 %, `idle` ~9.6 % (`q=0` reference) | lower `idle` (no 1.5 s settles) and lower `ME_WAITING_ON_PARTIAL_FLUSH` [inference] |
+| visual correctness | clean | identical image (no missing syncs or stale reads from WAR/narrowed barriers) |
+

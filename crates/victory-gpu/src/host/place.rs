@@ -258,6 +258,7 @@ impl HostList {
         // SAFETY (both): an open list; live buffers (the list holds the
         // copies and its scratch memory), ranges inside them.
         unsafe { wait_for_all(host, &self.list) };
+        self.waited_all();
         match (&own, &scratch) {
             (Some(from), _) => {
                 if !from.in_place() {
@@ -294,7 +295,9 @@ impl HostList {
             },
             (None, None) => return false,
         }
+        self.ran(crate::waits::COPIES);
         unsafe { wait_for_all(host, &self.list) };
+        self.waited_all();
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(len as u64, Ordering::Relaxed);
         to.gpu_writes(self, dst as u64, len as u64);
@@ -342,6 +345,8 @@ impl HostList {
             )]);
             wait_for_all(host, &self.list);
         }
+        self.ran(crate::waits::COPIES);
+        self.waited_all();
         Some(between)
     }
 

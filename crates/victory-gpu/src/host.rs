@@ -355,9 +355,13 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
     }
 }
 
-/// Once a second, before a submission starts: lets go of what nothing
-/// names any more (copies of windows of title memory, staging buffers,
-/// host copies of textures the title fills).
+/// Once a second on a background thread ([`start_sweep`]): lets go of what
+/// nothing names any more (copies of windows of title memory, staging
+/// buffers, host copies of textures the title fills). Every victim is
+/// verified idle and held by its table alone (`Arc::strong_count == 1`, COM
+/// `references == 1`) and retired via [`retire`] (`BURY_LAG` submissions
+/// after those in flight), so the sweep needs neither a GPU settle nor the
+/// submission lock.
 fn sweep() {
     // The in-place probe and census, if asked for.
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -377,6 +381,21 @@ fn sweep() {
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
     crate::resource::let_go_idle();
+}
+
+/// Starts the background idle-sweep thread once.
+fn start_sweep() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("victory-sweep".into())
+            .spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                if host().is_some() {
+                    sweep();
+                }
+            });
+    });
 }
 
 /// The number of the newest submission begun, and of the newest of which all
@@ -1048,7 +1067,7 @@ pub(crate) fn run_joined(host: &Host, lists: Vec<Option<ID3D12CommandList>>, cut
     let mut pooled = Vec::new();
     let joints: Vec<Option<ID3D12CommandList>> = cuts
         .iter()
-        .map(|_| joint(host, &mut pooled).map(Some))
+        .map(|_| joint(host, &mut pooled, false).map(Some))
         .collect::<Option<Vec<_>>>()
         .expect("joints are recorded");
     // SAFETY: a queue and fence of our own; closed lists.
@@ -1389,6 +1408,17 @@ pub(crate) struct HostList {
     /// ([`crate::indirect::merge`]); what is held back of them is the
     /// recorder's ([`rec::Rec::hold`]).
     indirect_run: Mutex<Option<crate::indirect::merge::Run>>,
+    /// Stages that executed in this list since the last wait covering them
+    /// (initialized to `ALL_WORK` at list start for cross-list safety).
+    ran: std::sync::atomic::AtomicU8,
+    /// Stages that may have written since the last memory barrier covering
+    /// them (not cleared by execution-only WAR barriers).
+    dirty: std::sync::atomic::AtomicU8,
+    /// Whether this list recorded any copy/resolve/clear since reset (so
+    /// `joint()` knows whether a compute part is strictly compute-only).
+    had_copies: std::sync::atomic::AtomicBool,
+    /// The title command list type (0 direct, 2 compute).
+    title_kind: std::sync::atomic::AtomicU8,
     /// Counts the list in [`ALIVE`] while it lives.
     _alive: Counted,
     /// The texts of the markers `note_op` set, in order (for device-removed
@@ -1709,7 +1739,11 @@ pub(crate) static HOST_BARRIERS: [std::sync::atomic::AtomicU64; 3] =
 /// used in a later part is then moved before the earlier parts run, which is
 /// safe because no host memory is given to another resource while a frame
 /// may still use it (`crate::pool`).
-fn joint(host: &Host, pooled: &mut Vec<Pooled>) -> Option<ID3D12CommandList> {
+/// Since the last frame line: joints emitted as pure compute-only barriers
+/// (`waits::after(COMPUTE)`, no `COPY_DEST`/`RESOLVE_DEST` EOP CB/DB flush).
+static JOINTS_COMPUTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn joint(host: &Host, pooled: &mut Vec<Pooled>, pure_compute_before: bool) -> Option<ID3D12CommandList> {
     let taken = take_prelude(host)?;
     // SAFETY: a pooled list whose last submission has finished
     // (`take_prelude`), reset on its own allocator.
@@ -1718,7 +1752,21 @@ fn joint(host: &Host, pooled: &mut Vec<Pooled>) -> Option<ID3D12CommandList> {
             {
                 #[cfg(feature = "diagnostics")]
                 let _port = rtstamps::port(|| &taken.list, "port: joint");
-                place::wait_for_all(host, &taken.list);
+                // Only when the preceding part ran compute lists with zero
+                // copies/resolves/clears: emit pure `waits::after(COMPUTE)`
+                // (0.439 us, no TRANSFER_WRITE_BIT CB/DB EOP flush), letting
+                // earlier draws keep running.
+                let precise = pure_compute_before
+                    .then(|| taken.list.cast::<ID3D12GraphicsCommandList7>().ok())
+                    .flatten()
+                    .filter(|_| crate::waits::precise());
+                match precise {
+                    Some(precise) => {
+                        JOINTS_COMPUTE.fetch_add(1, Ordering::Relaxed);
+                        crate::waits::record(&precise, &crate::waits::after(crate::waits::COMPUTE));
+                    }
+                    None => place::wait_for_all(host, &taken.list),
+                }
             }
             #[cfg(feature = "diagnostics")]
             rtstamps::close(&taken.list);
@@ -2277,6 +2325,32 @@ static BUDGET_NOTES: [std::sync::atomic::AtomicU64; 2] =
 /// for each execution that reads it.
 static CLAMP_NOTES: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Reads the clamp notes a list's last run wrote into its mapped budget
+/// words at `at`, accumulates them into the frame counters, and zeroes the
+/// words for the next run.
+fn take_notes(at: usize) -> Box<dyn Fn() + Send> {
+    // SAFETY: the list's own mapped words, read at submission before the list
+    // runs again.
+    Box::new(move || unsafe {
+        let words = at as *mut u32;
+        let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
+        MESH_GROUPS[0].fetch_max(u64::from(largest), Ordering::Relaxed);
+        MESH_GROUPS[1].fetch_add(u64::from(all), Ordering::Relaxed);
+        let (refused, biggest) = (words.add(3).read_volatile(), words.add(4).read_volatile());
+        BUDGET_NOTES[0].fetch_add(u64::from(refused), Ordering::Relaxed);
+        BUDGET_NOTES[1].fetch_max(u64::from(biggest), Ordering::Relaxed);
+        for (k, note) in CLAMP_NOTES.iter().enumerate() {
+            note.fetch_add(
+                u64::from(words.add(5 + k).read_volatile()),
+                Ordering::Relaxed,
+            );
+        }
+        for k in 0..7 {
+            words.add(k).write_volatile(0);
+        }
+    })
+}
 
 /// Names a host object for the device-removed report, which names the
 /// allocations a page fault hit (only with device-removed data on), or for
@@ -3049,13 +3123,6 @@ fn join_ranges(ranges: &mut Vec<(usize, usize)>, more: impl IntoIterator<Item = 
     *ranges = out;
 }
 
-/// Whether anything is in the air.
-fn flying() -> bool {
-    let line = line();
-    // (With the relay: also while flights are being landed.)
-    line.settling || line.line.iter().any(|l| matches!(l, Late::Run(_)))
-}
-
 /// With flights in the air ([`Flight`]): why `runs` cannot be prepared
 /// before they are settled, if so. Preparing reads title memory on the
 /// CPU (the title's buffer copies, fills of upload memory, textures) and
@@ -3638,6 +3705,8 @@ fn late_line(frames: f64) {
          prelude transitions {prelude:.1}",
         if one_execute() { "on" } else { "off" },
     );
+    let compute_joints = JOINTS_COMPUTE.swap(0, Ordering::Relaxed) as f64 / frames;
+    crate::waits::opt_line(frames, compute_joints);
     {
         let r: Vec<f64> = RELAY_STATS
             .iter()
@@ -4038,6 +4107,10 @@ impl Host {
                 epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
                 title_calls: std::sync::atomic::AtomicU64::new(0),
                 indirect_run: Mutex::default(),
+                ran: std::sync::atomic::AtomicU8::new(crate::waits::ALL_WORK),
+                dirty: std::sync::atomic::AtomicU8::new(crate::waits::ALL_WORK),
+                had_copies: std::sync::atomic::AtomicBool::new(false),
+                title_kind: std::sync::atomic::AtomicU8::new(0),
                 _alive: Counted::new(),
                 #[cfg(feature = "diagnostics")]
                 notes,
@@ -4526,22 +4599,10 @@ impl Host {
             mark => crate::descriptor::begin_sync_heaps_after(mark),
         };
         stage.next("submit: the sweep");
-        let behind = late && flying();
-        // Before this submission counts as started: what the sweep lets go
-        // of is named by no list, and nothing runs now (behind flights the
-        // sweep waits for a submission that finds none in the air: there is
-        // one at every present).
-        static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        if !behind {
-            sweep();
-            SWEPT.store(now_ms(), Ordering::Relaxed);
-        } else if now_ms() > SWEPT.load(Ordering::Relaxed) + 1500 {
-            // With the present sent ahead nothing else brings a moment
-            // with nothing in the air: one is made for the sweep.
-            self.settle(WHY_SYNC);
-            sweep();
-            SWEPT.store(now_ms(), Ordering::Relaxed);
-        }
+        // Idle sweep runs on its own background thread (`victory-sweep`) so
+        // submitting never stalls behind a full GPU settle or texture table
+        // walk; every swept resource is deferred through `retire()`.
+        start_sweep();
         stage.next("submit: gathering what to ask about");
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
         let started = crate::clock::Instant::now();
@@ -4664,8 +4725,18 @@ impl Host {
                 && cuts.last().is_some_and(|&c| c < lists.len());
             let joints = (one_execute() && ordered)
                 .then(|| {
-                    cuts.iter()
-                        .map(|_| joint(self, &mut pooled).map(Some))
+                    let mut prev = 0usize;
+                    parts
+                        .iter()
+                        .filter_map(|&n| firsts.get(n).map(|_| n))
+                        .map(|part| {
+                            let pure_compute = prev < part
+                                && runs[prev..part]
+                                    .iter()
+                                    .all(|l| l.title_compute() && !l.had_copies());
+                            prev = part;
+                            joint(self, &mut pooled, pure_compute).map(Some)
+                        })
                         .collect::<Option<Vec<_>>>()
                 })
                 .flatten();
@@ -5154,6 +5225,9 @@ impl HostList {
     /// for).
     pub(crate) fn reset(&self) {
         self.arena_uses.store(false, Ordering::Release);
+        self.ran.store(crate::waits::ALL_WORK, Ordering::Relaxed);
+        self.dirty.store(crate::waits::ALL_WORK, Ordering::Relaxed);
+        self.had_copies.store(false, Ordering::Relaxed);
         // What a list that was not closed still holds back goes with it.
         self.list.forget();
         *self.indirect_run() = None;
@@ -5220,6 +5294,58 @@ impl HostList {
             crate::copystat::C::ResetNs,
             started.elapsed().as_nanos() as u64,
         );
+    }
+
+    /// Stages that ran in this list since its last wait (and may have written
+    /// dirty caches).
+    pub(crate) fn ran(&self, stages: u8) {
+        self.ran.fetch_or(stages, Ordering::Relaxed);
+        self.dirty.fetch_or(stages, Ordering::Relaxed);
+        if stages & (crate::waits::COPIES | crate::waits::CLEARS) != 0 {
+            self.had_copies.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// An execution-only WAR barrier drained `stages`: clears in-flight
+    /// execution without clearing `dirty` (caches were not flushed).
+    pub(crate) fn waited_exec(&self, stages: u8) {
+        self.ran.fetch_and(!stages, Ordering::Relaxed);
+    }
+
+    /// A memory+execution barrier drained and flushed `stages`.
+    pub(crate) fn waited_mem(&self, stages: u8) {
+        self.ran.fetch_and(!stages, Ordering::Relaxed);
+        self.dirty.fetch_and(!stages, Ordering::Relaxed);
+    }
+
+    /// A full wait (`wait_for_all`) drained and flushed all work.
+    pub(crate) fn waited_all(&self) {
+        self.ran.store(0, Ordering::Relaxed);
+        self.dirty.store(0, Ordering::Relaxed);
+    }
+
+    /// `(ran, dirty)` stage masks since the last wait.
+    pub(crate) fn since_wait(&self) -> (u8, u8) {
+        (
+            self.ran.load(Ordering::Relaxed),
+            self.dirty.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Notes the title list type this host list records for (0 direct, 2 compute).
+    pub(crate) fn for_title(&self, kind: u32) {
+        self.title_kind
+            .store(kind.min(255) as u8, Ordering::Relaxed);
+    }
+
+    /// Whether this host list records for a title compute list.
+    pub(crate) fn title_compute(&self) -> bool {
+        self.title_kind.load(Ordering::Relaxed) == 2
+    }
+
+    /// Whether this list recorded any copy, resolve, or clear since reset.
+    pub(crate) fn had_copies(&self) -> bool {
+        self.had_copies.load(Ordering::Relaxed)
     }
 
     /// Something changed in this list that bringing a draw's textures and
@@ -5472,6 +5598,7 @@ impl HostList {
         self.settle(depth, DEPTH_WRITE);
         self.settle(plane, PIXEL_SHADER_RESOURCE);
         record_plane_pass(&self.list, &depth.texture, &plane.texture);
+        self.ran(crate::waits::DRAWS);
         self.settle(plane, UNORDERED_ACCESS);
     }
 
@@ -5495,6 +5622,7 @@ impl HostList {
         self.settle(from, COPY_SOURCE);
         self.settle(to, COPY_DEST);
         record_twin_copy(&self.list, &depth.texture, twin, colour);
+        self.ran(crate::waits::COPIES);
         self.settle(&twin.colour, UNORDERED_ACCESS);
     }
 
@@ -6096,33 +6224,7 @@ impl HostList {
         let mut deferred = self.deferred();
         if !deferred.budget_zeroed {
             deferred.budget_zeroed = true;
-            let at = *data;
-            // SAFETY: the list's own mapped words, written before it runs.
-            // The words after the budget hold what the clamp noted about the
-            // list's last run (mesh dispatches: the largest group count
-            // asked for, the groups asked in all; the records refused, the
-            // largest cost; mesh records with y or z at 0, dispatch records
-            // of no group; with the card's copy, as the list's end copied
-            // them here): taken, then zeroed.
-            let notes = Box::new(move || unsafe {
-                let words = at as *mut u32;
-                let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
-                MESH_GROUPS[0].fetch_max(u64::from(largest), Ordering::Relaxed);
-                MESH_GROUPS[1].fetch_add(u64::from(all), Ordering::Relaxed);
-                let (refused, biggest) =
-                    (words.add(3).read_volatile(), words.add(4).read_volatile());
-                BUDGET_NOTES[0].fetch_add(u64::from(refused), Ordering::Relaxed);
-                BUDGET_NOTES[1].fetch_max(u64::from(biggest), Ordering::Relaxed);
-                for (k, note) in CLAMP_NOTES.iter().enumerate() {
-                    note.fetch_add(
-                        u64::from(words.add(5 + k).read_volatile()),
-                        Ordering::Relaxed,
-                    );
-                }
-                for k in 0..7 {
-                    words.add(k).write_volatile(0);
-                }
-            });
+            let notes = take_notes(*data);
             deferred.copies.push(Step::Host(notes, (0, 0)));
             drop(deferred);
             if let Some(card) = card
@@ -6133,6 +6235,45 @@ impl HostList {
         }
         // SAFETY: a live buffer.
         Some(unsafe { card.unwrap_or(buffer).GetGPUVirtualAddress() })
+    }
+
+    /// As [`HostList::budget`], for a clamp pass of one group (`scan`):
+    /// at the list's first clamp the pass renews the budget itself
+    /// (`crate::indirect::renew_in_pass`), and the second address is where
+    /// it puts the notes. Else the budget, renewed as before.
+    pub(crate) fn budget_for_pass(&self, scan: bool) -> Option<(u64, Option<u64>)> {
+        let in_pass = scan
+            && crate::indirect::renew_in_pass()
+            && crate::indirect::renews()
+            && !self.deferred().budget_zeroed;
+        if !in_pass {
+            return self.budget().map(|b| (b, None));
+        }
+        let (buffer, data) = self
+            .budget
+            .get_or_init(|| {
+                let (b, d) = host()?.shared_buffer(256)?;
+                Some((b, d as usize))
+            })
+            .as_ref()?;
+        let Some(card) = self
+            .card_budget
+            .get_or_init(|| self.make_card_budget())
+            .as_ref()
+        else {
+            return self.budget().map(|b| (b, None));
+        };
+        let mut deferred = self.deferred();
+        deferred.budget_zeroed = true;
+        deferred.copies.push(Step::Host(take_notes(*data), (0, 0)));
+        drop(deferred);
+        // SAFETY: live buffers.
+        unsafe {
+            Some((
+                card.GetGPUVirtualAddress(),
+                Some(buffer.GetGPUVirtualAddress()),
+            ))
+        }
     }
 
     /// The budget's words in the card's own memory ([`card_budget`]), if

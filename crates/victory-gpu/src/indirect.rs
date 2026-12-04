@@ -698,6 +698,14 @@ pub(crate) fn renews() -> bool {
     renew().is_some()
 }
 
+/// Whether a list's first single-group clamp pass renews its budget itself
+/// instead of running a separate renewal dispatch + wait (`VICTORY_RENEW_IN_PASS=0`
+/// disables it).
+pub(crate) fn renew_in_pass() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RENEW_IN_PASS").is_none_or(|v| v != "0"))
+}
+
 pub(crate) fn renew_budget(list: &HostList, card: &ID3D12Resource, notes: &ID3D12Resource) -> bool {
     let (Some(c), Some(precise)) = (renew(), list.list.precise()) else {
         return false;
@@ -711,6 +719,8 @@ pub(crate) fn renew_budget(list: &HostList, card: &ID3D12Resource, notes: &ID3D1
         l.Dispatch(1, 1, 1);
         crate::waits::record(precise, &crate::waits::after(crate::waits::COMPUTE));
     }
+    list.ran(crate::waits::COMPUTE);
+    list.waited_mem(crate::waits::COMPUTE);
     true
 }
 
@@ -764,7 +774,7 @@ pub(crate) fn open_batch(
 ) -> Option<(batch::Table, ID3D12Resource)> {
     let (c, shape) = BATCH_CLAMP.as_ref()?;
     let shape = *shape;
-    let budget = list.budget()?;
+    let (budget, renew) = list.budget_for_pass(shape.scan)?;
     let (upload, offset, at) = list.scratch_at(batch::table_bytes(shape.jobs))?;
     let jobs = unsafe { upload.GetGPUVirtualAddress() } + offset;
     let signature = (!shape.scan)
@@ -805,7 +815,9 @@ pub(crate) fn open_batch(
         &sources[..shape.sources],
         jobs,
         signature.as_ref().map(|s| (s, &upload, offset)),
+        renew,
     );
+    list.ran(crate::waits::COMPUTE);
     // SAFETY: the list's own upload memory of that many bytes, 256-byte
     // aligned, until it is reset.
     let table = unsafe { batch::Table::new(at, base, &ids[..shape.sources], shape) };

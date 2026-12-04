@@ -2,11 +2,27 @@
 use windows::Win32::Graphics::Direct3D12::*;
 
 pub(crate) const COMPUTE: u8 = 1;
-pub(crate) const DRAWS: u8 = 2;
+pub(crate) const DRAWS_NON_PIXEL: u8 = 2;
+pub(crate) const DRAWS_PIXEL: u8 = 4;
+pub(crate) const DRAWS: u8 = DRAWS_NON_PIXEL | DRAWS_PIXEL;
 pub(crate) const SHADERS: u8 = COMPUTE | DRAWS;
-const UNNAMED: u8 = 4;
+pub(crate) const COPIES: u8 = 8;
+pub(crate) const CLEARS: u8 = 16;
+/// Every kind of GPU work tracked on a [`crate::host::HostList`].
+pub(crate) const ALL_WORK: u8 = SHADERS | COPIES | CLEARS;
+
+/// Bit layout inside [`Asked`]:
+/// - bits 0..3: shader stages waited for execution (WAR or RAW)
+/// - bits 3..6: shader stages with a prior write needing cache visibility (RAW/WAW)
+/// - bit 6: `UNNAMED` (sync outside shaders: copy, resolve, clear, all)
+/// - bit 7: `FINAL` (names indirect arguments final)
+const EXEC_MASK: u16 = SHADERS as u16;
+const WRITE_SHIFT: u32 = 3;
+const WRITE_MASK: u16 = (SHADERS as u16) << WRITE_SHIFT;
+const UNNAMED: u16 = 1 << 6;
 /// A barrier of the group names indirect arguments final ([`finals`]).
-const FINAL: u8 = 8;
+const FINAL: u16 = 1 << 7;
+const ASKED_MASK: u16 = EXEC_MASK | WRITE_MASK | UNNAMED | FINAL;
 
 const GLOBAL: u32 = 0;
 const TEXTURE: u32 = 1;
@@ -30,16 +46,16 @@ struct Scope {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Asked(u8);
+pub(crate) struct Asked(u16);
 
 impl Asked {
-    pub(crate) const ALL: Asked = Asked(SHADERS | UNNAMED);
+    pub(crate) const ALL: Asked = Asked(EXEC_MASK | WRITE_MASK | UNNAMED);
 
     pub(crate) unsafe fn of(count: u32, groups: *const u8) -> Asked {
         if groups.is_null() || count > MOST {
             return Asked::ALL;
         }
-        let mut asked = 0;
+        let mut asked = 0u16;
         for g in 0..count as usize {
             let group = unsafe { groups.cast::<Group>().add(g).read_unaligned() };
             let stride = match group.kind {
@@ -75,7 +91,7 @@ impl Asked {
     }
 
     pub(crate) fn from_word(word: u64) -> Asked {
-        Asked(word as u8 & (SHADERS | UNNAMED | FINAL))
+        Asked(word as u16 & ASKED_MASK)
     }
 
     /// Whether the group names indirect arguments final: a barrier of a
@@ -86,8 +102,16 @@ impl Asked {
         self.0 & (FINAL | UNNAMED) != 0
     }
 
+    /// All shader stages the group waits for (WAR or RAW/WAW).
     pub(crate) fn stages(self) -> u8 {
-        self.0 & SHADERS
+        (self.0 & EXEC_MASK) as u8
+    }
+
+    /// Shader stages in this group with a prior write needing memory
+    /// visibility (RAW/WAW). Zero when every waiting barrier in the group is
+    /// a pure write-after-read (WAR) hazard.
+    pub(crate) fn writes(self) -> u8 {
+        ((self.0 & WRITE_MASK) >> WRITE_SHIFT) as u8
     }
 
     pub(crate) fn named(self) -> bool {
@@ -109,20 +133,28 @@ fn finals(scope: Scope) -> bool {
         || (scope.sync_after & ALL != 0 && scope.access_after == 0)
 }
 
-fn waited(kind: u32, scope: Scope) -> u8 {
+fn waited(kind: u32, scope: Scope) -> u16 {
     const NONE: u32 = 0;
     const NO_ACCESS: u32 = 0x8000_0000;
     const UNORDERED: u32 = 0x10;
-    const DRAWING: u32 = 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40;
+    // D3D12_BARRIER_SYNC: DRAW=0x2, INPUT_ASSEMBLER=0x4, VERTEX_SHADING=0x8,
+    // PIXEL_SHADING=0x10, DEPTH_STENCIL=0x20, RENDER_TARGET=0x40,
+    // COMPUTE_SHADING=0x80, EXECUTE_INDIRECT=0x800, ALL_SHADING=0x1000,
+    // NON_PIXEL_SHADING=0x2000.
+    const NON_PIXEL_DRAW: u32 = 0x2 | 0x4 | 0x8;
+    const PIXEL_DRAW: u32 = 0x2 | 0x10 | 0x20 | 0x40;
+    const DRAWING: u32 = NON_PIXEL_DRAW | PIXEL_DRAW;
     const COMPUTING: u32 = 0x80 | 0x800;
-    const SHADING: u32 = 0x1000 | 0x2000;
+    const ALL_SHADING: u32 = 0x1000;
+    const NON_PIXEL_SHADING: u32 = 0x2000;
+    const SHADING: u32 = ALL_SHADING | NON_PIXEL_SHADING;
     const READS: u32 = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x200 | 0x800 | 0x2000 | 0x4000 | 0x1_0000;
     if scope.sync_before == NONE || scope.access_before == NO_ACCESS {
         return 0;
     }
     let reads = |access: u32| access != 0 && access & !READS == 0;
-    if reads(scope.access_before) && (reads(scope.access_after) || scope.access_after == NO_ACCESS)
-    {
+    let before_read_only = reads(scope.access_before);
+    if before_read_only && (reads(scope.access_after) || scope.access_after == NO_ACCESS) {
         return 0;
     }
     if kind == TEXTURE {
@@ -133,16 +165,24 @@ fn waited(kind: u32, scope: Scope) -> u8 {
         }
     }
     if scope.sync_before & !(DRAWING | COMPUTING | SHADING) != 0 {
-        return SHADERS | UNNAMED;
+        return EXEC_MASK | WRITE_MASK | UNNAMED;
     }
-    let mut stages = 0;
+    let mut stages = 0u16;
     if scope.sync_before & (COMPUTING | SHADING) != 0 {
-        stages |= COMPUTE;
+        stages |= u16::from(COMPUTE);
     }
-    if scope.sync_before & (DRAWING | SHADING) != 0 {
-        stages |= DRAWS;
+    if scope.sync_before & (NON_PIXEL_DRAW | SHADING) != 0 {
+        stages |= u16::from(DRAWS_NON_PIXEL);
     }
-    stages
+    if scope.sync_before & (PIXEL_DRAW | ALL_SHADING) != 0 {
+        stages |= u16::from(DRAWS_PIXEL);
+    }
+    if before_read_only {
+        // Pure WAR hazard: execution dependency only (no dirty writes).
+        stages
+    } else {
+        stages | (stages << WRITE_SHIFT)
+    }
 }
 
 #[cfg(windows)]
@@ -165,19 +205,41 @@ pub(crate) fn precise() -> bool {
 }
 
 #[cfg(windows)]
-pub(crate) fn after(stages: u8) -> D3D12_GLOBAL_BARRIER {
+fn sync_before_mask(stages: u8) -> D3D12_BARRIER_SYNC {
     let mut before = 0;
     if stages & COMPUTE != 0 {
         before |= D3D12_BARRIER_SYNC_COMPUTE_SHADING.0;
     }
-    if stages & DRAWS != 0 {
-        before |= D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0;
+    if stages & DRAWS_NON_PIXEL != 0 {
+        before |= D3D12_BARRIER_SYNC_VERTEX_SHADING.0;
     }
+    if stages & DRAWS_PIXEL != 0 {
+        before |= D3D12_BARRIER_SYNC_PIXEL_SHADING.0;
+    }
+    D3D12_BARRIER_SYNC(before)
+}
+
+#[cfg(windows)]
+pub(crate) fn after(stages: u8) -> D3D12_GLOBAL_BARRIER {
     D3D12_GLOBAL_BARRIER {
-        SyncBefore: D3D12_BARRIER_SYNC(before),
+        SyncBefore: sync_before_mask(stages),
         SyncAfter: D3D12_BARRIER_SYNC_ALL_SHADING,
         AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
         AccessAfter: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+    }
+}
+
+/// Execution-only WAR barrier for `stages`: waits for prior reads in `stages`
+/// to finish without flushing or invalidating L0/L1/L2 caches. On RX 7900 XT
+/// (`indirect::floor::floor_sizing`) this runs in 0.173 us for compute (vs
+/// 0.439 us RAW compute and 1.024 us with shared-WB RAM refill).
+#[cfg(windows)]
+pub(crate) fn after_war(stages: u8) -> D3D12_GLOBAL_BARRIER {
+    D3D12_GLOBAL_BARRIER {
+        SyncBefore: sync_before_mask(stages),
+        SyncAfter: D3D12_BARRIER_SYNC_ALL_SHADING,
+        AccessBefore: D3D12_BARRIER_ACCESS_NO_ACCESS,
+        AccessAfter: D3D12_BARRIER_ACCESS_NO_ACCESS,
     }
 }
 
@@ -188,6 +250,62 @@ pub(crate) const CLAMPED: D3D12_GLOBAL_BARRIER = D3D12_GLOBAL_BARRIER {
     AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
     AccessAfter: D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
 };
+
+/// [`CLAMPED`] after a clamp pass that renewed the list's budget: later
+/// passes, which charge it, wait for the renewal too.
+#[cfg(windows)]
+pub(crate) const CLAMPED_RENEWED: D3D12_GLOBAL_BARRIER = D3D12_GLOBAL_BARRIER {
+    SyncBefore: D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+    SyncAfter: D3D12_BARRIER_SYNC(
+        D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0 | D3D12_BARRIER_SYNC_COMPUTE_SHADING.0,
+    ),
+    AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+    AccessAfter: D3D12_BARRIER_ACCESS(
+        D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0 | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0,
+    ),
+};
+
+/// Release-build counters for title barrier group outcomes:
+/// `[0]` WAR execution-only, `[1]` RAW narrowed by `since_wait`, `[2]` skipped
+/// (nothing ran or dirty), `[3]` full RAW, `[4]` unnamed (legacy UAV).
+#[cfg(windows)]
+static OPT_COUNTS: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+#[cfg(windows)]
+pub(crate) const OPT_WAR: usize = 0;
+#[cfg(windows)]
+pub(crate) const OPT_NARROWED: usize = 1;
+#[cfg(windows)]
+pub(crate) const OPT_SKIPPED: usize = 2;
+#[cfg(windows)]
+pub(crate) const OPT_RAW: usize = 3;
+#[cfg(windows)]
+pub(crate) const OPT_UNNAMED: usize = 4;
+
+#[cfg(windows)]
+pub(crate) fn count_opt(kind: usize) {
+    OPT_COUNTS[kind].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+pub(crate) fn opt_line(frames: f64, compute_joints: f64) {
+    let c = OPT_COUNTS
+        .each_ref()
+        .map(|v| v.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+    let total: f64 = c.iter().sum();
+    if total > 0.0 || compute_joints > 0.0 {
+        tracing::info!(
+            "title barrier groups per frame: {total:.0} (WAR exec-only {:.0}, RAW narrowed {:.0}, skipped {:.0}, full RAW {:.0}, unnamed {:.0}); compute-only joints {:.1}",
+            c[OPT_WAR],
+            c[OPT_NARROWED],
+            c[OPT_SKIPPED],
+            c[OPT_RAW],
+            c[OPT_UNNAMED],
+            compute_joints
+        );
+    }
+}
 
 #[cfg(windows)]
 pub(crate) unsafe fn record(list: &ID3D12GraphicsCommandList7, barrier: &D3D12_GLOBAL_BARRIER) {
@@ -352,5 +470,21 @@ mod tests {
         assert!(asked(&[[0x1000, 0x1000, 0x10, 0x10], [0x80, 0x800, 0x10, 0x200]]).finals());
         // A group that cannot be read ends batches as before.
         assert!(Asked::ALL.finals() && Asked::from_word(Asked::ALL.word()).finals());
+        // Pure WAR (SRV -> UAV) sets exec stages without write stages.
+        let war = asked(&[[0x1000, 0x1000, 0x80, 0x10]]);
+        assert!(war.named());
+        assert_eq!(war.stages(), SHADERS);
+        assert_eq!(war.writes(), 0);
+        assert_eq!(Asked::from_word(war.word()), war);
+        // Mixed WAR + RAW preserves write stages of the RAW barrier.
+        let mixed = asked(&[[0x1000, 0x1000, 0x80, 0x10], [0x80, 0x80, 0x10, 0x80]]);
+        assert_eq!(mixed.stages(), SHADERS);
+        assert_eq!(mixed.writes(), COMPUTE);
+        assert_eq!(Asked::from_word(mixed.word()), mixed);
+        // NON_PIXEL_SHADING (0x2000) does not wait for pixel shading.
+        let np = asked(&[[0x2000, 0x1000, 0x10, 0x80]]);
+        assert_eq!(np.stages(), COMPUTE | DRAWS_NON_PIXEL);
+        assert_eq!(np.writes(), COMPUTE | DRAWS_NON_PIXEL);
+        assert_eq!(Asked::from_word(np.word()), np);
     }
 }

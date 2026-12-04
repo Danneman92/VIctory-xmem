@@ -423,6 +423,7 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `VICTORY_GLASS_DITHER_OFF=1`, `VICTORY_GLASS_DIRT_OPACITY=0.4`, `VICTORY_KILL_CONTINUE=1` | House window glass: no stripes that blink every other frame, no grey drips, no frosted-glass lines. Each changes the shader cache key. Off by default |
 | `VICTORY_WARM_JOBS=<n>`, `VICTORY_WARM_SYNC=1` | Processes that prepare pipelines (half the processors, at most 16; lower it if preparing stalls); sync each prepared file to the disk as before |
 | `VICTORY_KEEP_HOST_BUFFERS=1` | Off by default, experimental. Command memory of the host's lists is kept instead of made again after 60 s, while the card's memory is within its budget: fewer buffers made and closed in the driver while playing. Not measured on the test machine |
+| `VICTORY_BATCH_FINAL=0`, `VICTORY_RENEW_IN_PASS=0` | Both on by default: keep indirect clamp batches across title barriers that do not finalize indirect arguments, and fold the list's first budget renewal into its single-group clamp pass |
 | `VICTORY_BENCH=rt`, `VICTORY_BENCH=nort` | A benchmark run with fixed settings (4K, FSR quality, ray tracing on or off) that closes itself after `VICTORY_BENCH_MINUTES` (5); results in `local/benchmark/`. The `F1` menu's benchmark rows start the same run |
 | `VICTORY_KEYS_FILE=<file>` | Diagnostics build: holds the keys the file names, to drive a running game from a shell |
 | `VICTORY_DSP_DUMP=1` | Saves each distinct impulse response the game hands the audio DSP (phone and radio voices, reverbs) to `local/dsp/`, for `tools/dsp-ir.py` to work out their layout |

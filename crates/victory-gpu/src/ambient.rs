@@ -503,11 +503,20 @@ void keep(uint3 at : SV_DispatchThreadID) {
     }
     cells[at.y * CX + at.x] = float4(sum / 25.0, 1.0);
 }
+groupshared float3 part[256];
 [RootSignature(RS)]
-[numthreads(1, 1, 1)]
-void mean() {
+[numthreads(256, 1, 1)]
+void mean(uint gi : SV_GroupIndex) {
     float3 sum = 0;
-    for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
+    for (uint i = gi; i < CELLS; i += 256) sum += cells[i].rgb;
+    part[gi] = sum;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint d = 128; d > 0; d >>= 1) {
+        if (gi < d) part[gi] += part[gi + d];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gi != 0) return;
+    sum = part[0];
     float4 was = cells[CELLS];
     float3 now = sum / CELLS;
     // (`jump` > 0: a change of more than that factor either way is
@@ -902,13 +911,25 @@ pub(crate) fn probe_buffers() -> Option<(ID3D12Resource, ID3D12Resource)> {
     pass().map(|p| (p.stats.clone(), p.cells.clone()))
 }
 
-fn uav_barrier(list: &ID3D12GraphicsCommandList) {
-    let barrier = D3D12_RESOURCE_BARRIER {
-        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-        ..Default::default()
-    };
-    // SAFETY: an open list; the barrier names no resource.
-    unsafe { list.ResourceBarrier(&[barrier]) };
+fn uav_barrier(list: &HostList) {
+    match list.list.precise() {
+        Some(p) => {
+            let (ran, dirty) = list.since_wait();
+            let stages = ((ran | dirty) & crate::waits::SHADERS) | crate::waits::COMPUTE;
+            // SAFETY: an open list.
+            unsafe { crate::waits::record(p, &crate::waits::after(stages)) };
+            list.waited_mem(stages);
+        }
+        None => {
+            let barrier = D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                ..Default::default()
+            };
+            // SAFETY: an open list; the barrier names no resource.
+            unsafe { list.list.ResourceBarrier(&[barrier]) };
+            list.waited_mem(crate::waits::SHADERS);
+        }
+    }
 }
 
 /// Whether the light of a frame has been kept: the estimate has something
@@ -1016,7 +1037,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     // program has just used both views, so their textures are in the states
     // these views need; buffers the list keeps.
     unsafe {
-        uav_barrier(l);
+        uav_barrier(list);
         l.SetComputeRootSignature(&pass.root);
         l.SetComputeRoot32BitConstants(0, 17, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(1, views.depth);
@@ -1027,7 +1048,8 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         let run = |pso: &ID3D12PipelineState, x, y, z| {
             l.SetPipelineState(pso);
             l.Dispatch(x, y, z);
-            uav_barrier(l);
+            list.ran(crate::waits::COMPUTE);
+            uav_barrier(list);
         };
         match role {
             Role::Radiance => {

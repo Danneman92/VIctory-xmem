@@ -4365,6 +4365,7 @@ impl State {
     }
 
     fn after_dispatch(&mut self, list: &HostList, p: &HostPipeline) {
+        list.ran(crate::waits::COMPUTE);
         #[cfg(feature = "diagnostics")]
         crate::memory::ray_probe::after_dispatch(list, p);
         #[cfg(feature = "diagnostics")]
@@ -5405,6 +5406,7 @@ impl State {
     /// A draw with the pipeline `p` was recorded (as [`State::buffers_written`]
     /// if its shaders can store to buffers).
     fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
+        list.ran(crate::waits::DRAWS);
         #[cfg(feature = "diagnostics")]
         self.follow(list, false, "after");
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
@@ -5896,6 +5898,10 @@ impl State {
             self.follow(list, true, "after");
             self.after_dispatch(list, p);
         } else {
+            if counter.is_some() {
+                // Count-buffer ExecuteIndirect may launch driver compute work.
+                list.ran(crate::waits::COMPUTE);
+            }
             self.drew(list, Some(p));
         }
         // The scratch buffer stays readable as arguments: the next draw of

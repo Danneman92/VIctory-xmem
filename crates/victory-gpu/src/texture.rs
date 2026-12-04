@@ -315,6 +315,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                     .CopyTextureRegion(&part(to, index), 0, 0, 0, &part(from, index), None);
             }
         }
+        list.ran(crate::waits::COPIES);
         restore(list, source, before);
         return true;
     };
@@ -349,6 +350,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
         list.list
             .ResourceBarrier(&[crate::host::transition(buffer, read, common)]);
     }
+    list.ran(crate::waits::COPIES);
     list.keep(buffer);
     crate::host::HOST_BARRIERS[1].fetch_add(3, std::sync::atomic::Ordering::Relaxed);
     restore(list, source, before);
@@ -493,6 +495,7 @@ pub(crate) fn twin_copy(
         list.list
             .ResourceBarrier(&[crate::host::transition(&twin.buffer, read, common)]);
     }
+    list.ran(crate::waits::COPIES);
     list.keep(&twin.buffer);
     host_written_view(placed);
     // The slots that show the view are made again once the copy has run:
@@ -815,8 +818,8 @@ pub(crate) fn let_go() -> [u64; 2] {
 pub(crate) fn let_go_idle() {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
-    let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = map.as_mut() else {
+    let mut guard = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(map) = guard.as_mut() else {
         return;
     };
     if map.is_empty() {
@@ -825,19 +828,26 @@ pub(crate) fn let_go_idle() {
     let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
     // A list that recorded an upload or a check holds the staging until it
     // is reset: one only the table holds is named by no list, recorded or
-    // running.
-    let (mut went, mut bytes) = (0u64, 0u64);
+    // running. Retire each dropped staging buffer after releasing the lock
+    // so the sweep never needs a GPU settle.
+    let mut gone = Vec::new();
     map.retain(|_, s| {
         let keep = Arc::strong_count(s) > 1
             || !crate::host::long_ago(s.used.load(Relaxed), idle_ms, IDLE_FRAMES);
         if !keep {
-            LET_GO[0].fetch_add(1, Relaxed);
-            LET_GO[1].fetch_add(s.bytes, Relaxed);
-            went += 1;
-            bytes += s.bytes;
+            gone.push(Arc::clone(s));
         }
         keep
     });
+    drop(guard);
+    let (mut went, mut bytes) = (0u64, 0u64);
+    for s in gone {
+        LET_GO[0].fetch_add(1, Relaxed);
+        LET_GO[1].fetch_add(s.bytes, Relaxed);
+        went += 1;
+        bytes += s.bytes;
+        crate::host::retire(s);
+    }
     if went > 0 {
         crate::host::trail(|| {
             format!(
@@ -1521,6 +1531,7 @@ pub(crate) fn zeros(list: &HostList, host: &crate::host::Host, texture: &ID3D12R
         // SAFETY: an open list; both locations name live resources.
         unsafe { list.list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
+    list.ran(crate::waits::COPIES);
 }
 
 impl Staging {
