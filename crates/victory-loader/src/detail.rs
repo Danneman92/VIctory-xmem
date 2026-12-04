@@ -616,7 +616,7 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     if let Some(scale) = std::env::var("VICTORY_WORLD_DIST_SCALE")
         .ok()
         .and_then(|s| s.trim().parse::<f32>().ok())
-        .filter(|s| s.is_finite() && (0.05..1.0).contains(s))
+        .filter(|s| s.is_finite() && (0.05..=1.0).contains(s))
     {
         let table_disp =
             (WORLD_LOD_TABLE_RVA as i64 - (WORLD_LOD_DIST_SCALE.at + 26) as i64) as i32;
