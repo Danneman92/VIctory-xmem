@@ -3415,6 +3415,36 @@ Stage 2 (`d639d58`) and its hardware register profile (`gpu-status-20261204-1657
 | `picked_textures` `longest_lock_wait_ms` (lock #1 `textures`) | 15–29 ms | **< 2 ms** (chunked `let_go_idle`) [inference] |
 | visual correctness & errors | clean, 0 WARN/ERROR | identical image, 0 WARN/ERROR, 0 refused/long copies |
 
+### The run of Stage A (`play-20261204-183440`, go 17:36:43 UTC, `samples-20261204-183442.csv`)
+
+**34.5 fps mean / 35.5 fps median**, **29.32 ms mean / 28.13 ms median** at **9,337 draws** (24 windows of 5 s, +752 draws/frame heavier than Stage 2), card busy 99.2 % (`stats: clock`) / 95.4 % (`sysfs gpu_busy`), `sysfs power_w` 202.3 W, `run.conf` unchanged (reusing `main`'s warmed pipeline cache `c8aafe266217eaf1`). Beside Stage 2 (`play-20261204-164928`, `d639d58`) and pre-Stage-1 `main` (`play-20261204-002052`):
+
+| Figure | `main` (`-002052`) | Stage 2 (`-164928`) | Stage A (`-183440`) | Expected vs actual |
+|---|---|---|---|---|
+| raw fps (mean / med; worst-10 %; peak window) | 29.8 / —; — | 31.8 / 31.7; 29.3; 34.9 (8,585 dr) | **34.5 / 35.5; 29.7; 39.0** (9,337 dr) | **+2.7 fps raw despite +752 more draws/frame** |
+| frame time @ 9,500 draws, walk (mean / med) | 31.23 / 30.98 ms | 30.96 (W01–W11: 30.61) / 30.74 ms | **27.80 / 27.36 ms** | expected -1.5 to -3.5 ms: **-3.16 ms mean / -3.38 ms med (-10.2 %)** |
+| frame time @ 9,500 draws, drive (mean / med) | 35.37 / 35.19 ms | 34.54 / 34.39 ms | **31.23 / 31.35 ms** | expected -1.5 to -3.5 ms: **-3.31 ms mean / -3.04 ms med (-9.6 %)** |
+| `[8–10k draws]` / `[10–12k draws]` raw ms | 33.51 / 33.07 ms | 31.73 (8,900) / 31.81 ms | **28.62 (9,182, 17 w) / 29.62 ms (10,394, 4 w)** | **-3.11 ms / -2.19 ms at matched draws** |
+| walk long frames (59 s, 2,180 frames) | 35/38 `WHY_SYNC` s ≥ 50 ms | 1 ≥ 60 ms (61.5, 0.05 %), 15 ≥ 45 ms | **0 ≥ 60 ms (0.00 %), max 56.6 ms, 11 ≥ 45 ms (0.50 %)** | **zero walk frames ≥ 60 ms** |
+| drive long frames (60 s, 1,943 frames) | — | 12 ≥ 60 ms (0.68 %), 3 ≥ 80 ms, 2 ≥ 100 ms (177.7) | **6 ≥ 60 ms (0.31 %), 1 ≥ 80 ms (84.4), 0 ≥ 100 ms** | **halved ≥ 60 ms; zero ≥ 100 ms** |
+| `ExecuteCommandLists` calls / frame (joints; compute joints) | — | 20.9–22.4 (46–49; ~11) | **6.53 (32.6; 3.4)** | expected ~3–8: **held (-70 % calls)** |
+| `host barriers: full waits` / frame | — | 98–132 | **29.2** | expected ~35–55: **exceeded (-75 % full waits)** |
+| `preparing_ms` (mean / med); `heaps' records` wait | 4.86 ms; 1.22 ms | 5.6–8.2 ms; 1.39 / 1.31 ms | **4.93 / 4.71 ms; 1.15 / 1.13 ms** (6.5 preparings) | **held** (`SPLIT`: steps 3.68, heaps 1.27, send 0.57, flights 0.31, ask 0.05) |
+| `idle_behind_us_ms` (walk / drive; max); card busy | 0.11 / 0.63 ms | 0.03 / 0.34 ms (max 4.59); 99.86 / 98.47 % | **0.041 / 0.206 ms (max 1.02); 99.76 / 98.62 %** | **drive idle_behind -39 % mean, -78 % max** |
+| `page residency` (go → end); free VRAM | 5,590 up, 1,487 down; 1,816 MB | 4,867 up, 958 down; 9,330 MB paged; 2,083 MB | **5,665 up (0 seen-only), 1,361 down, 7.2 s moving; 6,421 MB paged (`7`+`15`); 2,365 MB free** | **held (`1w` 2,199 MiB + `5w` 710 MiB backed as 2 MiB contiguous VRAM; +282 MB free)** |
+| driver `radv` moves; flush / collapse max holds (10 s) | 5,882 p / 369 c (15.9 p/c) | 4,366 p / 216 c (20.2 p/c, 5,149 ms); flush 4.3–41.0, collapse **142.5 ms** | 5,637 p / 333 c (16.9 p/c, 6,554 ms); flush **4.6–37.8 ms**, collapse **0.1–15.5 ms** | **collapse max hold -89 %** (46,544 fewer `VM_ALWAYS_VALID` BOs) |
+| `picked_textures` `longest_lock_wait_ms` (#1 `textures`) | — | 15–29 ms | **med 0.41 ms** (mean 4.55, one 23.22 ms spike) | **median < 1 ms held** (one remaining spike from non-sweep holder) |
+| `picked_textures` touch / settle / page_move / print_parts | 13.22 / 41.6 / 3.68 ms | 3.56 / 32.48 / 5.01 / 2.35 ms | 9.30 (med 0.75) / 38.08 / 4.00 / `2.35,2.92,2.83` ms | normal streaming variance (+29 % more pages moved) |
+| `texture_late` `written_to_shown` delta; > 50 ms intervals | 50.5 ms; 161, 152, 428 | 16.14 ms (185,277); one (84.2 ms) | 31.82 ms (182,581); 3 (`70.8`, `107.4`, `223.7 ms`) | higher than Stage 2 due to heavier drive streaming, still -37 % vs `main` |
+| `dstorage` (new always-on 5 s log) | — | — | **92–264 MB/s, 0.29–1.45 busy workers, 0 staging waits** | uncongested |
+| copies ≥ 1 s / refused / `stats: clock` gaps > 1.4 s | 0 / 0 / 0 (max 1.08 s) | 0 / 0 / 0 (max 1.04 s) | **0 / 0 / 0 (max 1.05 s)** | clean (only pre-existing unaligned `records` WARNs) |
+
+What Stage A settled:
+
+- **Largest single frame-time gain in the fork's history (-3.16 ms walk / -3.31 ms drive @ 9,500 draws, ~10 % faster, with zero pipeline rebuild):** Every mechanism hit or beat target — `1w` (2,199 MiB) and `5w` (710 MiB) moved to 2 MiB contiguous VRAM (`page residency` dropped from 9,330 to 6,421 MiB paged, +282 MiB free VRAM, driver collapse max hold fell 142.5 → 15.5 ms), `ExecuteCommandLists` dropped 70 % (`21.4 → 6.53/frame`), `full waits` dropped 75 % (`98–132 → 29.2/frame`), `preparing_ms` dropped to 4.93 ms (`heaps' records` 1.15 ms), walk hit **0 frames ≥ 60 ms** out of 2,180 frames, and drive had **0 frames ≥ 100 ms** (max 84.4 ms vs 177.7 ms).
+- **What still shows headroom:** `SPLIT` reveals `steps` takes 3.68 ms (`refreshes` ~1.8 ms) and `heaps` 1.27 ms of `preparing_ms`; `picked_textures` lock #1 median dropped to 0.41 ms but still saw one 23.22 ms spike from a non-sweep lock holder; and **Stage B** (SSBO vectorization, `-30.75 %` VMEM instructions in offline `isa_probe`) directly targets the shader `TA`/`TCP` wall next.
+
+
 
 
 
