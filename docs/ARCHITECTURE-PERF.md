@@ -3444,6 +3444,24 @@ What Stage A settled:
 - **Largest single frame-time gain in the fork's history (-3.16 ms walk / -3.31 ms drive @ 9,500 draws, ~10 % faster, with zero pipeline rebuild):** Every mechanism hit or beat target — `1w` (2,199 MiB) and `5w` (710 MiB) moved to 2 MiB contiguous VRAM (`page residency` dropped from 9,330 to 6,421 MiB paged, +282 MiB free VRAM, driver collapse max hold fell 142.5 → 15.5 ms), `ExecuteCommandLists` dropped 70 % (`21.4 → 6.53/frame`), `full waits` dropped 75 % (`98–132 → 29.2/frame`), `preparing_ms` dropped to 4.93 ms (`heaps' records` 1.15 ms), walk hit **0 frames ≥ 60 ms** out of 2,180 frames, and drive had **0 frames ≥ 100 ms** (max 84.4 ms vs 177.7 ms).
 - **What still shows headroom:** `SPLIT` reveals `steps` takes 3.68 ms (`refreshes` ~1.8 ms) and `heaps` 1.27 ms of `preparing_ms`; `picked_textures` lock #1 median dropped to 0.41 ms but still saw one 23.22 ms spike from a non-sweep lock holder; and **Stage B** (SSBO vectorization, `-30.75 %` VMEM instructions in offline `isa_probe`) directly targets the shader `TA`/`TCP` wall next.
 
+### Stage A hardware register capture (`play-20261204-184351`, go 17:46:11 UTC, `gpu-status-20261204-184756.txt`)
+
+Second Stage A run on the same build (`5b2585a`) with `local/perf/gpu-status.py 100` (45,273 samples, 0 failed reads) to measure silicon counters beside Stage 2's capture (`gpu-status-20261204-165729.txt`, 45,595 samples). Note: the last ~20 s of driving (`17:47:34–17:47:54`, 5 windows, avg 10,383 draws) involved a car chase that raised drive load and streaming.
+
+- **Frame time confirmation:** Walk @ 9,500 draws **27.89 ms mean / 27.77 ms median** (10 windows, avg 9,516 draws, 36.0 fps mean, peak 5 s window **39.5 fps**) — matches Run 1 (`27.80 / 27.36 ms`) to 0.09 ms. Overall 21 windows: 33.2 fps mean / 32.9 med (30.51 / 30.42 ms @ 9,368 draws, worst-10 % 28.4 fps, `sysfs gpu_busy` 95.2 %, 201.3 W, 2,736 MHz). Drive @ 9,500 draws: 33.20 ms all (32.40 ms pre-chase 6 windows @ 8,276 draws; 34.17 ms during the 5 chase windows @ 10,383 draws). Long frames (102 s, 3,429 frames): first half 3 ≥ 60 ms (0.16 %, max 69.7 ms, 0 ≥ 80 ms); second half 9 ≥ 60 ms (0.57 %, 2 ≥ 100 ms, max 134.6 ms during chase).
+- **Mechanisms held:** `ExecuteCommandLists` **6.57/frame** (32.9 joints), `full waits` **29.4/frame**, `heaps' records` wait 1.34 / 1.20 ms, `idle_behind_us_ms` walk 0.019 ms (max 0.24) / drive 0.259 ms (max 1.46). `page residency` (go → end): **5,157 up (0 seen-only), 1,154 down**, 6.5 s moving, 6,421 MiB paged (`7`+`15`), 1,950 MB free. Driver `radv`: 4,619 pages in 231 copies (20.0 p/c). `picked_textures`: touch 2.40 ms (med 0.00), settle 37.68 ms, page_move 4.71 ms, lock #1 med 4.28 ms (max 8.92). `texture_late` `written_to_shown` delta: 35.99 ms (177,771; two > 50 ms intervals: `289.0 ms` at `17:46:23`, `166.8 ms` at `17:47:54` chase). 0 copies ≥ 1 s, 0 refused, 0 `stats: clock` gaps > 1.4 s (max 1.05 s).
+
+| Hardware register (`gpu-status.py 100`) | Stage 2 (`-165729`) | Stage A (`-184756`) | Delta / Expected vs actual |
+|---|---|---|---|
+| `UTCL2_BUSY` (address translation / TLB) | 16.0 % | **11.6 %** | **-4.4 % abs (-27.5 % rel)** — expected 8–12 % from 2 MiB huge pages on `1w`+`5w`: **held** |
+| `ME_WAITING_ON_PARTIAL_FLUSH` (barrier drains) | 38.9 % | **36.5 %** | **-2.4 % abs** — lowest barrier-drain share in the record (narrow buffer-only copy barriers + joined submits) |
+| `active, no shading` (CP/barrier bubble) | 4.0 % | **3.7 %** | **-0.3 % abs** |
+| `active, shading` / `SPI_BUSY` | 86.1 % / 85.5 % | **85.9 % / 85.3 %** | flat (-0.2 %) |
+| `idle, no shading` / `GUI_ACTIVE` | 9.9 % / 90.1 % | **10.4 % / 89.6 %** | expected < 7 %: **wrong (+0.5 %)** — cross-queue joining cut submits 70 %, yet `idle` stayed ~10 % while `SDMA_BUSY` rose 6.1 → 7.9 % (`QU_STALLED_ON_EOP` flat 14.7 → 14.6 %) [inference: GFX waits on SDMA GPUVM page-table updates (`vm->last_update`) from pool 15 `AMDGPU_VA_OP_REPLACE` rather than CPU-side submission gaps] |
+| `TA_BUSY` / `TCP_BUSY` (texture addressing / L1 cache) | 62.2 % / 62.4 % | **62.0 % / 62.7 %** | flat — **confirmed as the #1/#2 remaining silicon bottleneck**, directly targeted by Stage B |
+| `GE_BUSY` / `PA_BUSY` / `SC_BUSY` / `DB_BUSY` / `CB_BUSY` | 38.3 / 30.8 / 33.5 / 34.8 / 13.3 % | 38.7 / 33.1 / 34.1 / 34.6 / 13.0 % | slightly higher geometry/raster share (+783 more draws/frame) |
+
+
 
 
 
