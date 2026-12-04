@@ -21,10 +21,10 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 mod convolve;
 
@@ -228,9 +228,39 @@ pub(crate) extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     S_OK
 }
 
+type IrCacheKey = (usize, usize, u64, u64);
+
+/// Upper bound on cached IR spectra so synthetic per-call responses cannot grow
+/// memory without bound (the title uses ~50 distinct responses in a session).
+const IR_CACHE_LIMIT: usize = 256;
+
+static IR_CACHE: Mutex<Option<HashMap<IrCacheKey, convolve::Parts>>> = Mutex::new(None);
+
+fn parse_convolve_switch(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim(), "0" | "false" | "off"))
+}
+
+/// `VICTORY_DSP_CONVOLVE=0`: disable mono DSP convolutions and fall back to
+/// the short pass-through / silence path, to isolate DSP CPU load.
+fn convolve_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let raw = std::env::var("VICTORY_DSP_CONVOLVE").ok();
+        let on = parse_convolve_switch(raw.as_deref());
+        if !on {
+            tracing::info!("audio DSP convolutions disabled (VICTORY_DSP_CONVOLVE=0)");
+        }
+        on
+    })
+}
+
 /// The convolution of a mono stream whose response is in the coprocessor's
-/// layout.
+/// layout, reusing cached frequency-domain partitions when the same response
+/// is activated again.
 fn convolver(desc: &StreamDesc) -> Option<Box<convolve::Convolver>> {
+    if !convolve_enabled() {
+        return None;
+    }
     let (kind, frames, channels, floats, ir) = (
         desc.kind,
         desc.frames,
@@ -242,8 +272,8 @@ fn convolver(desc: &StreamDesc) -> Option<Box<convolve::Convolver>> {
         return None;
     }
     let block = frames as usize;
-    let fft = convolve::Fft::new(2 * block);
-    let Some(response) = convolve::response(ir_floats(ir, floats), block, &fft) else {
+    let data = ir_floats(ir, floats);
+    let Some(key) = convolve::layout_key(data, block) else {
         tracing::warn!(
             frames,
             floats,
@@ -251,11 +281,32 @@ fn convolver(desc: &StreamDesc) -> Option<Box<convolve::Convolver>> {
         );
         return None;
     };
-    let convolver = convolve::Convolver::new(&response, block, fft);
+    let fft = convolve::Fft::shared(2 * block);
+    let cached = {
+        let cache = IR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.as_ref().and_then(|map| map.get(&key).cloned())
+    };
+    let (parts, hit) = match cached {
+        Some(parts) => (parts, true),
+        None => {
+            // Rebuild outside the cache lock so concurrent activations never
+            // wait on FFT work.
+            let response = convolve::response(data, block, &fft)?;
+            let parts = convolve::prepare_parts(&response, block, &fft);
+            let mut cache = IR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            let map = cache.get_or_insert_with(HashMap::new);
+            if map.len() < IR_CACHE_LIMIT {
+                map.entry(key).or_insert_with(|| Arc::clone(&parts));
+            }
+            (parts, false)
+        }
+    };
+    let convolver = convolve::Convolver::from_parts(parts, block, fft);
     tracing::debug!(
         frames,
         floats,
         partitions = convolver.partitions(),
+        cached = hit,
         "audio DSP convolution"
     );
     Some(Box::new(convolver))
@@ -281,16 +332,19 @@ pub(crate) extern "system" fn XDspSubmitCommand(
     if !command.output.is_null() {
         let samples = (stream.frames * stream.channels) as usize;
         if let Some(convolver) = stream.convolver.as_mut() {
-            // Copied first: the title may name one buffer for both.
-            let input = if command.input.is_null() {
-                vec![0f32; samples]
+            // Staged into the convolver's pre-allocated buffer first: the title
+            // may name one buffer for both input and output.
+            let input_buf = convolver.input_buf();
+            if command.input.is_null() {
+                input_buf.fill(0.0);
             } else {
-                // SAFETY: the title's input buffer holds one block.
-                unsafe { std::slice::from_raw_parts(command.input, samples) }.to_vec()
-            };
-            // SAFETY: the title's output buffer holds one block.
+                // SAFETY: the title's input buffer holds one block (`samples == block`).
+                let input = unsafe { std::slice::from_raw_parts(command.input, samples) };
+                input_buf.copy_from_slice(input);
+            }
+            // SAFETY: the title's output buffer holds one block; the input borrow ended above.
             let output = unsafe { std::slice::from_raw_parts_mut(command.output, samples) };
-            convolver.process(&input, output);
+            convolver.process_buffered(output);
         } else if stream.passes && !command.input.is_null() {
             unsafe {
                 std::ptr::copy(command.input, command.output, samples);
@@ -615,5 +669,102 @@ mod tests {
             .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
             .collect();
         assert_eq!(back, ir);
+    }
+
+    #[test]
+    fn cached_ir_reuses_partitions_and_matches_across_streams() {
+        let mut base = vec![0u8; 0x10_0000];
+        let mut dsp = std::ptr::null_mut();
+        assert_eq!(
+            XDspConnectWithMaximumStreamLimit(
+                base.as_mut_ptr().cast(),
+                0x10_0000,
+                30,
+                0x80,
+                1,
+                &mut dsp
+            ),
+            S_OK
+        );
+        let block = 0x200;
+        let h: Vec<f32> = (0..900)
+            .map(|i| (i as f32 * 0.21).cos() * (-(i as f32) / 220.0).exp())
+            .collect();
+        let ir = convolve::stored(&h, block);
+        let desc = StreamDesc {
+            kind: CONVOLUTION,
+            options: 0,
+            frames: block as u32,
+            channels: 1,
+            ir_floats: ir.len() as u32,
+            ir: ir.as_ptr(),
+        };
+        let (mut s1, mut st1) = (std::ptr::null(), std::ptr::null_mut());
+        let (mut s2, mut st2) = (std::ptr::null(), std::ptr::null_mut());
+        assert_eq!(XDspActivate(dsp, &desc, &mut s1, &mut st1), S_OK);
+        assert_eq!(XDspActivate(dsp, &desc, &mut s2, &mut st2), S_OK);
+        // SAFETY: both streams were just activated above.
+        let (p1, p2) = unsafe {
+            (
+                (*st1).convolver.as_ref().unwrap().parts_ptr(),
+                (*st2).convolver.as_ref().unwrap().parts_ptr(),
+            )
+        };
+        assert_eq!(p1, p2, "second activation should share cached IR spectra");
+
+        // Run impulse, in-place block, and null-input tail on both streams.
+        let run = |stream: *mut Stream| -> Vec<f32> {
+            let mut all = Vec::new();
+            let mut b0_in = vec![0f32; block];
+            b0_in[0] = 1.0;
+            let mut b0_out = vec![0f32; block];
+            let c0 = Command {
+                gains: [1.0, 1.0],
+                input: b0_in.as_ptr(),
+                output: b0_out.as_mut_ptr(),
+                reserved: 0,
+            };
+            assert_eq!(XDspSubmitCommand(stream, &c0, std::ptr::null_mut()), S_OK);
+            all.extend_from_slice(&b0_out);
+
+            let mut b1_inout = vec![0f32; block];
+            b1_inout[13] = 0.5;
+            let c1 = Command {
+                gains: [1.0, 1.0],
+                input: b1_inout.as_ptr(),
+                output: b1_inout.as_mut_ptr(),
+                reserved: 0,
+            };
+            assert_eq!(XDspSubmitCommand(stream, &c1, std::ptr::null_mut()), S_OK);
+            all.extend_from_slice(&b1_inout);
+
+            let mut b2_out = vec![1f32; block];
+            let c2 = Command {
+                gains: [1.0, 1.0],
+                input: std::ptr::null(),
+                output: b2_out.as_mut_ptr(),
+                reserved: 0,
+            };
+            assert_eq!(XDspSubmitCommand(stream, &c2, std::ptr::null_mut()), S_OK);
+            all.extend_from_slice(&b2_out);
+            all
+        };
+        let out1 = run(st1);
+        let out2 = run(st2);
+        assert_eq!(out1, out2);
+
+        assert_eq!(XDspDeactivate(st1), S_OK);
+        assert_eq!(XDspDeactivate(st2), S_OK);
+        assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
+
+    #[test]
+    fn convolve_switch_parsing() {
+        assert!(parse_convolve_switch(None));
+        assert!(parse_convolve_switch(Some("1")));
+        assert!(parse_convolve_switch(Some("true")));
+        assert!(!parse_convolve_switch(Some("0")));
+        assert!(!parse_convolve_switch(Some("false")));
+        assert!(!parse_convolve_switch(Some(" off ")));
     }
 }
