@@ -210,6 +210,12 @@ VICTORY_FRAME_INTERVAL_MS=
 # label: Streaming memory size
 VICTORY_TILE_HEAP_MB=
 
+# Emptied texture staging blocks kept in RAM for 2 min, in MiB (0 to 2560).
+# Unset: 0 on hosts with 18 GiB RAM or less, 2560 above that.
+# choices: 0|256|512|1024|2560
+# label: Staging memory linger (MiB)
+VICTORY_STAGING_LINGER_MB=
+
 # MiB of RAM left to the rest of the system; the game stutters under 12 GiB.
 # choices: 2048|4096|8192|12288
 # label: RAM left for the system

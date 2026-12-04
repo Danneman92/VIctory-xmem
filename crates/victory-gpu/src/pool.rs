@@ -48,6 +48,12 @@ const STAGING_KEPT: usize = 2;
 /// began, 20 blocks in 9 s: run `play-20261203-181929`.)
 const STAGING_LINGER: u64 = 120_000;
 const STAGING_LINGERING: usize = 160;
+/// Hosts at or below this total physical RAM disable the 2-minute staging
+/// linger by default (releasing emptied staging blocks past [`STAGING_KEPT`]
+/// after [`REST`]) so 16 GB systems do not hold ~1-1.6 GiB of empty pinned
+/// staging memory across world load and play. `VICTORY_STAGING_LINGER_MB`
+/// overrides this on any host.
+const STAGING_LOW_RAM_BYTES: u64 = 18 << 30;
 /// Bytes of a block of staging buffers; a piece may be a whole one. A block
 /// is made with the reservation of the title's address space on the card
 /// held, for as long as its bytes take: 13 blocks of 64 MB, made in 2.4 s as
@@ -529,13 +535,61 @@ struct Upload(ID3D12Resource, *mut u8);
 // SAFETY: the mapping is written by the owners of its pieces, each its own.
 unsafe impl Send for Upload {}
 
+/// Resolves `(linger_ms, lingering_blocks, source)` for the texture staging
+/// pool from `VICTORY_STAGING_LINGER_MB` (MiB, `0..=2560`) and total host RAM.
+///
+/// Unset (or empty): full 2-minute lingering (`STAGING_LINGERING` = 160 blocks
+/// = 2,560 MiB) on >18 GiB RAM hosts; `0` on <=18 GiB RAM hosts so emptied
+/// blocks past `STAGING_KEPT` are reclaimed once their pieces finish `REST`.
+fn staging_linger_config(env: Option<&str>, total_ram: Option<u64>) -> (u64, usize, &'static str) {
+    let block_mb = STAGING_BLOCK >> 20;
+    let max_mb = STAGING_LINGERING as u64 * block_mb;
+    if let Some(raw) = env.map(str::trim).filter(|s| !s.is_empty()) {
+        match raw.parse::<u64>() {
+            Ok(0) => return (0, 0, "VICTORY_STAGING_LINGER_MB"),
+            Ok(mb) => {
+                let blocks = mb.min(max_mb).div_ceil(block_mb) as usize;
+                return (STAGING_LINGER, blocks, "VICTORY_STAGING_LINGER_MB");
+            }
+            Err(_) => {
+                tracing::warn!(
+                    value = raw,
+                    max_mb,
+                    "staging pool: ignoring invalid VICTORY_STAGING_LINGER_MB (expected MiB from 0 to {max_mb})"
+                );
+            }
+        }
+    }
+    if total_ram.is_some_and(|bytes| bytes <= STAGING_LOW_RAM_BYTES) {
+        (0, 0, "auto (<=18 GiB RAM)")
+    } else {
+        (STAGING_LINGER, STAGING_LINGERING, "default")
+    }
+}
+
+fn staging_pool() -> Mutex<Pool<Upload>> {
+    let env = std::env::var("VICTORY_STAGING_LINGER_MB").ok();
+    let total_ram = crate::host::total_physical_ram();
+    let (linger, lingering, source) = staging_linger_config(env.as_deref(), total_ram);
+    tracing::info!(
+        linger_mb = lingering as u64 * (STAGING_BLOCK >> 20),
+        blocks = lingering,
+        linger_ms = linger,
+        total_ram_mb = total_ram.map(|b| b >> 20),
+        source,
+        "staging pool: emptied blocks linger policy"
+    );
+    Mutex::new(Pool::lingering(
+        STAGING_KEPT,
+        linger,
+        lingering,
+        STAGING_BLOCK,
+    ))
+}
+
 static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(64));
-static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::lingering(
-    STAGING_KEPT,
-    STAGING_LINGER,
-    STAGING_LINGERING,
-    STAGING_BLOCK,
-));
+static STAGING: std::sync::LazyLock<Mutex<Pool<Upload>>> =
+    std::sync::LazyLock::new(staging_pool);
 
 fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1236,6 +1290,86 @@ mod tests {
         assert!(pool.reclaim(2 * REST + 1998, usize::MAX, true).is_empty());
         assert_eq!(pool.reclaim(2 * REST + 1999, usize::MAX, true), vec![1]);
         assert_eq!(pool.blocks(), 0);
+    }
+
+    #[test]
+    fn staging_linger_config_scales_for_low_ram_and_honours_override() {
+        let gib = 1u64 << 30;
+        // Default: >18 GiB keeps full 2,560 MiB linger; <=18 GiB disables it.
+        assert_eq!(
+            staging_linger_config(None, Some(32 * gib)),
+            (STAGING_LINGER, STAGING_LINGERING, "default")
+        );
+        assert_eq!(
+            staging_linger_config(None, Some(24 * gib)),
+            (STAGING_LINGER, STAGING_LINGERING, "default")
+        );
+        assert_eq!(
+            staging_linger_config(None, Some(16 * gib)),
+            (0, 0, "auto (<=18 GiB RAM)")
+        );
+        assert_eq!(
+            staging_linger_config(None, Some(15 * gib)),
+            (0, 0, "auto (<=18 GiB RAM)")
+        );
+        assert_eq!(
+            staging_linger_config(None, None),
+            (STAGING_LINGER, STAGING_LINGERING, "default")
+        );
+        // Empty string behaves like unset.
+        assert_eq!(
+            staging_linger_config(Some("  "), Some(16 * gib)),
+            (0, 0, "auto (<=18 GiB RAM)")
+        );
+        // Explicit overrides work on any host RAM and clamp to STAGING_LINGERING.
+        assert_eq!(
+            staging_linger_config(Some("0"), Some(32 * gib)),
+            (0, 0, "VICTORY_STAGING_LINGER_MB")
+        );
+        assert_eq!(
+            staging_linger_config(Some("1"), Some(16 * gib)),
+            (STAGING_LINGER, 1, "VICTORY_STAGING_LINGER_MB")
+        );
+        assert_eq!(
+            staging_linger_config(Some("256"), Some(16 * gib)),
+            (STAGING_LINGER, 16, "VICTORY_STAGING_LINGER_MB")
+        );
+        assert_eq!(
+            staging_linger_config(Some("999999"), Some(16 * gib)),
+            (STAGING_LINGER, STAGING_LINGERING, "VICTORY_STAGING_LINGER_MB")
+        );
+        // Invalid value falls back to automatic.
+        assert_eq!(
+            staging_linger_config(Some("bogus"), Some(16 * gib)),
+            (0, 0, "auto (<=18 GiB RAM)")
+        );
+    }
+
+    #[test]
+    fn disabled_staging_linger_reclaims_past_kept_after_rest() {
+        let mut pool: Pool<u32> = Pool::lingering(STAGING_KEPT, 0, 0, STAGING_BLOCK);
+        let mut next = 0u32;
+        let mut pieces = Vec::new();
+        for _ in 0..5 {
+            let (p, _, _) = pool
+                .take(STAGING_BLOCK, 512, 0, || {
+                    next += 1;
+                    Some(next)
+                })
+                .unwrap();
+            pieces.push(p);
+        }
+        assert_eq!(pool.blocks(), 5);
+        for p in pieces {
+            pool.give(p, 0);
+        }
+        // Before REST expires, nothing is reclaimed.
+        assert!(pool.reclaim(REST - 1, SPARE_WITH_ROOM, true).is_empty());
+        assert_eq!(pool.blocks(), 5);
+        // At REST, everything past STAGING_KEPT (2) is reclaimed immediately.
+        let dropped = pool.reclaim(REST, SPARE_WITH_ROOM, true);
+        assert_eq!(dropped.len(), 5 - STAGING_KEPT);
+        assert_eq!(pool.blocks(), STAGING_KEPT);
     }
 
     /// A pool of smaller blocks cuts a piece of a whole block from one of
