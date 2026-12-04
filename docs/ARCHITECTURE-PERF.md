@@ -3521,6 +3521,39 @@ What Stage B settled (and where the expectation was wrong):
 - **Silicon bottleneck map after Stage A + B (`perf-v3`):** Combined over Stage 2 (`d639d58`), walk @ 9,500 draws dropped **30.96 → 27.42 ms (-3.54 ms, +12.9 % faster)** and drive dropped **34.54 → 31.23–32.31 ms (~-2.5 to -3.3 ms)**. Remaining GPU wall is `TA_BUSY` 61.4 % / `TCP_BUSY` 62.2 % (texture sampling & cache bandwidth), `ME_WAITING_ON_PARTIAL_FLUSH` 36.9 % (in-frame render-pass/UAV barrier drains), and `idle, no shading` 10.9 % (coinciding with `SDMA_BUSY` 8.2 % / `QU_STALLED_ON_EOP` 14.6 %).
 - **Visual / audio notes (user observation on Stage B):** Minor visual glitch on clothing (to track as a GitHub issue; `VICTORY_SSBO_VECTORIZE=0` can bisect whether a near-end-of-buffer or misaligned SSBO vector read is responsible `[inference]`), and brief audio cutouts during startup that normalized before the measured window began.
 
+## Upstream fifth round (`upstream-1204-r2`, `origin/main` `1152b9c..b2449c4`)
+
+33 non-merge commits landed on `origin/main` between `1152b9c` and `b2449c4` (27 clean, 6 conflicting via `git merge-tree` against `main`). 23 clean commits were cherry-picked with `-x` onto `upstream-1204-r2` (zero touches to `crates/victory-shader/`, `deps/mesa`, or `deps/vkd3d`, preserving our warmed 99,326-pipeline cache `6cee4edfd12ca2c9`).
+
+Taken (23 commits):
+
+- **VRAM, upload memory & crash fixes (4):**
+  - `51704b2` + `12b71f7`: place small textures in texture blocks using `D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT` when the host exposes `D3D12_FEATURE_D3D12_TIGHT_ALIGNMENT` Tier ≥ 1 (verified in `deps/vkd3d/libs/vkd3d/device.c:9704`), reducing 64 KiB rounding to 4 KiB / 256 B multiples (upstream measured 1,161 → 108 MB rounding and 6,495 → 3,359 MB host texture evictions).
+  - `d7ee411`: reuse finished submission send/upload buffers in power-of-two buckets (≥ 64 KiB) and retire buffers idle for 10 s or past 768 MB spare (upstream measured ~570 → 0.9 MB alive).
+  - `a8df01c`: serialize the title's 16-bit range allocator resize (`+0xbc0380`) under its recursive lock and reject `0xffff` in `is_free_node` (`+0xad52e2`), fixing long-session hangs and `-1` link crashes.
+- **Bug, HDR, loader & tool fixes (13):** `500e68d` (unset `VICTORY_FRAME_INTERVAL_MS` leaves title rate alone), `8f96ba9` (consistent HDR peak luminance rule), `62bb91e` (accept `1.0` for `VICTORY_WORLD_DIST_SCALE`), `8b9df40` (quote `GAME` in `run.conf`), `f374dbf` (count views cleared on aliased open), `68aed68` (label `Job::Map` in timelines), `935d1f2` (`VICTORY_WALLS_TRACE` level grammar), `2e73e8b` (`tools/patch.sh` missing-stamp error), `5cd456c` (keep shader dumps out of repo), `a3f22b4` (1-based replay frame PNG numbering), `8fbfc43` (guard missing capture shader in replay dump), `0c361f6` (`session-fps.sh` default log path), `4b4576f` (`.githooks/pre-commit` `+x`).
+- **Clean chores & test hygiene (6):** `933f7ad`, `d15ccea`, `1baf6a9`, `9f41d4f`, `d669669`, `f60a70d`.
+
+Skipped (10 commits) and why:
+
+- `e5e1ba4`, `5b4bfc6` (`crates/victory-shader/src/`): touching any `.rs` file in `victory-shader/src` changes `VICTORY_SHADER_SOURCE_HASH` and invalidates all 99,326 warmed pipelines for zero gameplay benefit; defer to the next shader-translator round.
+- `2c5a5db`, `345f3ae` (`um.rs`, `um/residency.rs`, conflict): residency-census logging line conflicting with Stage A static VRAM pools; skip until needed.
+- `baa6777`, `9aa8bb8` (`xuser.rs`, conflict on `docs/SETTINGS.md`): optional `VICTORY_GAMERTAG` feature; not requested in this round.
+- `dc9b7b5`, `cd797a6`: commit and its immediate revert (no-op).
+- `9b214b7` (`run.sh`, conflict): edits a `gttsize` warning block absent from this fork's `run.sh`.
+- `69c0e6b` (`indirect.rs`, conflict): trivial 2-line cleanup.
+
+What the measured run should show, beside Stage B (`play-20261204-192136`), `run.conf` unchanged:
+
+| Figure | Stage B (`-192136`) | Expected (`upstream-1204-r2`) |
+|---|---|---|
+| frame time @ 9,500 draws, walk / drive | 27.42 / 32.31 ms (Stage A1: 27.80 / 31.23 ms) | **steady or slightly cleaner drive tail** [inference: tight texture alignment + send buffer reuse eliminate ~1.5 GB of VRAM/upload churn rather than changing shader/draw GPU time directly] |
+| free VRAM (`page residency` end); `host buffers` & `send` lines | 2,000 MB free (no send line) | **higher free VRAM (+500 to +1,100 MB)** [inference: ~1 GB less texture-block rounding + send buffers dropping to ~1–10 MB alive instead of hundreds of MB] |
+| `picked_textures` / `texture_late` `written_to_shown` | touch 1.95 ms, settle 35.67 ms; `written_to_shown` 21.48 ms | **same or fewer drive texture evictions / lower `written_to_shown`** [inference: fewer texture blocks & less eviction churn] |
+| `pool: the host's tight alignment tier` | — | **tier ≥ 1** logged at startup |
+| pipeline cache & visual/error check | `6cee4edfd12ca2c9`, 0 missing, 0 ERROR | **same cache `6cee4edfd12ca2c9` (0 to make)**, 0 ERROR, 0 device loss, no new texture corruption |
+
+
 
 
 
