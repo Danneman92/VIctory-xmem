@@ -35,6 +35,7 @@
 //! ships) culls small objects sooner the higher it is. `vehicleLodBias`
 //! (0.0) picks lower vehicle models the higher it is.
 
+#[cfg(windows)]
 use crate::frame_rate::Patched;
 use crate::resolution::Site;
 
