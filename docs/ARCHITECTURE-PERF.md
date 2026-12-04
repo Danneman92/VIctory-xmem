@@ -3461,6 +3461,38 @@ Second Stage A run on the same build (`5b2585a`) with `local/perf/gpu-status.py 
 | `TA_BUSY` / `TCP_BUSY` (texture addressing / L1 cache) | 62.2 % / 62.4 % | **62.0 % / 62.7 %** | flat — **confirmed as the #1/#2 remaining silicon bottleneck**, directly targeted by Stage B |
 | `GE_BUSY` / `PA_BUSY` / `SC_BUSY` / `DB_BUSY` / `CB_BUSY` | 38.3 / 30.8 / 33.5 / 34.8 / 13.3 % | 38.7 / 33.1 / 34.1 / 34.6 / 13.0 % | slightly higher geometry/raster share (+783 more draws/frame) |
 
+## Stage B: SSBO/UBO load/store vectorization via `VK_EXT_pipeline_robustness` (`perf-v3`)
+
+Stage A's hardware register capture (`gpu-status-20261204-184756.txt`) confirmed `TA_BUSY = 62.0 %` and `TCP_BUSY = 62.7 %` as the #1/#2 remaining silicon bottlenecks. Inspecting RADV (`deps/mesa/src/amd/vulkan/radv_shader.c:3524-3535`, `radv_pipeline.c:302-306`) showed why translated DXIL raw-buffer (`SSBO`) and constant-buffer (`UBO`) accesses stayed scalar: `vkd3d-proton` enables `VK_EXT_robustness2` device-wide, which sets `key->storage_robustness2 = 1` and `key->uniform_robustness2 = 1` in RADV, setting `vectorize_opts.robust_modes |= nir_var_mem_ssbo | nir_var_mem_ubo` and blocking NIR's `nir_opt_load_store_vectorize` from merging adjacent 32-bit buffer loads/stores into `x2`/`x3`/`x4` transactions. Grepping all of `deps/mesa/src/vulkan/` and `deps/mesa/src/amd/` verified that `storage_robustness2` and `uniform_robustness2` are used nowhere else in RADV — GFX11 hardware `num_records` bounds checking (`V_008F0C_OOB_SELECT_RAW`), `robustImageAccess2`, `vertexInputs` robustness2, and `nullDescriptor` remain untouched, and `victory-shader`'s `raw_dwords` bounds guards (`lower.rs:10329`, preventing face tearing) and OOB sentinel (`0xFFFF_FFF0`, `+12 = 0xFFFF_FFFC`, never wraps 32-bit) remain unchanged.
+
+What changed (`patches/vkd3d.patch`, `README.md`):
+
+- **`deps/vkd3d/libs/vkd3d/{vkd3d_private.h,device.c,state.c}`:** Enable optional device extension `VK_EXT_pipeline_robustness` and feature `pipelineRobustness`. Default on (`device->ssbo_vectorize = true`, opt-out via `VICTORY_SSBO_VECTORIZE=0`). Attach `VkPipelineRobustnessCreateInfoEXT { storageBuffers = ROBUST_BUFFER_ACCESS_EXT, uniformBuffers = ROBUST_BUFFER_ACCESS_EXT, vertexInputs = DEVICE_DEFAULT_EXT, images = DEVICE_DEFAULT_EXT }` to graphics and compute pipeline creations in `state.c` (`vkd3d_create_compute_pipeline`, `vkd3d_vertex_input_pipeline_create`, `vkd3d_fragment_output_pipeline_create`, `d3d12_pipeline_state_link_pipeline_variant`, `d3d12_pipeline_state_create_pipeline_variant`).
+- **Pipeline cache key separation (`device.c:vkd3d_compute_shader_interface_key`):** Mix `0x56454331u` into `device->shader_interface_key` when `device->ssbo_vectorize` is active. Because `victory`'s `known::fingerprint()` hashes the serialized empty `ID3D12PipelineLibrary` header (`native_id()`), this automatically gives vectorized pipelines a fresh `local/cache/pipelines/native-...-<key>/` folder and invalidates `vkd3d-proton`'s own `local/vkd3d-cache/`, while `VICTORY_SSBO_VECTORIZE=0` restores the previous key (`c8aafe266217eaf1`) with zero recompilation.
+- **No Mesa or `victory-shader` change:** `RADV_BUILD_ID` and translated DXIL are untouched (`./run.sh shaders` not needed; `./run.sh warm` compiles the new pipeline cache).
+
+Offline verification:
+
+- `./setup.sh vkd3d`: built and installed with zero compiler warnings.
+- `isa_probe` across 19 captured game shaders (88 compiled stages, `RADV_DEBUG=shaders` and `RADV_DEBUG=shaderstats`):
+  - **VMEM**: `7,404 → 5,127` (**`-30.75 %`**); `buffer_load_dword*` `10,174 → 5,720` (**`-43.78 %`**: `dword` `9,468 → 3,168`, `x2` `162 → 514`, `x3` `480 → 860`, `x4` `64 → 1,178`); `buffer_store_dword*` `210 → 110` (**`-47.62 %`**: `dword` `210 → 46`, `x2/x3/x4` `0 → 36/20/8`).
+  - **SMEM**: `13,948 → 11,828` (**`-15.20 %`**); `s_buffer_load_dword*` `21,942 → 18,398` (**`-16.15 %`**: `dword` `14,396 → 9,176`, `x2` `1,314 → 1,700`, `x4` `4,830 → 6,114`).
+  - **Other stats**: `VMEM Clause` `-10.00 %`, `SMEM Clause` `-7.23 %`, `Branches` `-6.62 %`, `Spilled SGPRs` `-5.24 %` (`10,813 → 10,246`), `Code size` `-4.28 %` (`-90.8 KB`), `Instructions` `-3.95 %` (`-15,348`), `Inverse Throughput` `-3.46 %`, `SALU` `-3.16 %`, `Latency` `-2.96 %`, `VALU` `-1.37 %`, `VOPD` `+1.49 %`, **`VGPRs` `2,820 → 2,820` (`+0`)**, **`SGPRs` `9,504 → 9,504` (`+0`)**, **`Scratch size` `0 → 0`**.
+  - `VICTORY_SSBO_VECTORIZE=0`: bit-for-bit identical `shaderstats` to baseline across all 88 stages.
+- Test suites: `victory-gpu` 360 passed / 5 failed (subset of the 6 known), `victory-hle` 166 passed / 5 failed (exact 5 known), RX 7900 XT card tests 3/3 passed (`pages_get_a_copy_on_the_card_and_lose_it`, `pages_move_between_ram_and_card_with_their_bytes`, `static_write_combined_pools_use_contiguous_vram`; `vkd3d-proton` disk cache cleanly discarded the pre-Stage-B read-only cache on the new `shader_interface_key`).
+
+What the Stage B run should show, beside Stage A (`play-20261204-183440` and `play-20261204-184351` + `gpu-status-20261204-184756.txt`), `run.conf` unchanged:
+
+| Figure | Stage A (`-183440` / `-184351`) | Expected (Stage B) |
+|---|---|---|
+| frame time @ 9,500 draws, walk (mean / med) | 27.80 / 27.36 ms (Run 2: 27.89 / 27.77 ms) | **lower by ~0.5–2.5 ms** [inference: -30.75 % VMEM / -15.20 % SMEM cuts SSBO/UBO `TA`/`TCP` traffic directly, bounded by unchanged image/texture sampling, rasterization/depth, `PARTIAL_FLUSH` 36.5 %, and `idle` 10.4 %] |
+| frame time @ 9,500 draws, drive (mean / med) | 31.23 / 31.35 ms (Run 2 pre-chase: 32.40 ms) | **lower by ~0.5–2.5 ms** [inference] |
+| `TA_BUSY` / `TCP_BUSY` (`gpu-status.py 100`) | 62.0 % / 62.7 % | **lower by ~2–8 % abs** as 4× fewer scalar `buffer_load_dword` requests hit `TA`/`TCP` [inference] |
+| `UTCL2_BUSY` / `ME_WAITING_ON_PARTIAL_FLUSH` / `idle` | 11.6 % / 36.5 % / 10.4 % | `UTCL2_BUSY` flat or slightly lower (fewer VMEM address translations); `PARTIAL_FLUSH` & `idle` ~flat (unchanged barriers/submits) [inference] |
+| `ExecuteCommandLists` / `full waits` / `preparing_ms` | 6.53–6.57 / 29.2–29.4 / 4.93–5.40 ms | unchanged (pure GPU shader-code change) |
+| visual correctness & errors | clean, 0 missing pipelines | clean (zero face tearing or corrupt geometry/buffers; 0 missing pipelines from warmed cache) |
+
+
 
 
 
