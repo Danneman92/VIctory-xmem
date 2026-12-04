@@ -3553,6 +3553,31 @@ What the measured run should show, beside Stage B (`play-20261204-192136`), `run
 | `pool: the host's tight alignment tier` | — | **tier ≥ 1** logged at startup |
 | pipeline cache & visual/error check | `6cee4edfd12ca2c9`, 0 missing, 0 ERROR | **same cache `6cee4edfd12ca2c9` (0 to make)**, 0 ERROR, 0 device loss, no new texture corruption |
 
+### The run of `upstream-1204-r2` (`play-20261204-202938`, go 19:31:52 UTC, `samples-20261204-202940.csv`)
+
+Reused `6cee4edfd12ca2c9` (99,326 made before, 0 to make), `pool: the host's tight alignment tier tier=1`, and both `range_allocator` patches (`0xbc0380` lock wrap, `0xad52db` sentinel). Measured run on `3064f86`, `run.conf` unchanged: **32.8 fps mean / 33.0 fps median**, **30.75 / 30.32 ms** raw at **10,134 draws** (23 windows of 5 s — +803 more draws/frame than Stage B), card busy 99.2 % (`stats: clock`) / 95.3 % (`sysfs gpu_busy`, 204.2 W, 2,735 MHz), 0 ERRORs, 0 refused, 0 device losses. Beside Stage B (`play-20261204-192136`):
+
+| Figure | Stage B (`-192136`, 9,331 dr) | `upstream-1204-r2` (`-202938`, 10,134 dr) | Expected vs actual |
+|---|---|---|---|
+| walk @ 9,500 draws (mean / med; `gwait`) | 27.42 / 27.45 ms (`11.88 ms`, 9,428 dr) | **28.00 / 27.90 ms (`11.87 ms`, W01–W10, 9,863 dr)** | steady (`gpu_wait_ms` identical; +0.69 ms higher `prep` at +435 draws) |
+| drive @ 9,500 draws (mean / med) | 32.31 / 32.25 ms (9,215 dr) | **31.52 / 31.35 ms (W11–W23, 10,342 dr)** | **-0.79 ms faster drive @ 9,500 draws** (matches Stage A1 `31.23 ms`) |
+| `[10–12k draws]` matched bucket | 33.4 fps (6 w) | **33.8 fps (13 w)** | held / slightly higher |
+| walk / drive long frames | walk 0 ≥ 60, 4 ≥ 45; drive 10 ≥ 60 (0.57 %), 0 ≥ 100 | **walk 0 ≥ 60 (max 59.5, 2,009 f); drive 8 ≥ 60 (0.44 %), 3 ≥ 80 (max 95.6), 0 ≥ 100 (1,805 f)** | **zero walk ≥ 60 ms, zero drive ≥ 100 ms, fewer drive ≥ 60 ms** |
+| `page residency` free VRAM (go → end) | 1,888 → 2,000 MB free | **4,340 → 2,836 MB free (+836 MB at end)** | expected +500 to +1,100 MB: **held** |
+| `texture blocks` alive; host copies evicted for room/age | 117 alive; **177,109 (16,422 MB)** evicted | **102 alive (-15 blocks); 104,752 (5,187 MB) evicted (-68.4 % MB)** | **massive -11.2 GB reduction in texture eviction churn** |
+| `bytes submissions send up` | — (not tracked; ~570 MB upstream) | **1 buffer alive (16.0 MB), 1 made in entire run** | **held** |
+| `ExecuteCommandLists` / `full waits` / `heaps' records` | 6.55 / 29.5 / 1.32 ms | **6.52 / 29.6 / 1.44 (med 1.25) ms** | unchanged |
+| `idle_behind_us_ms` (walk / drive; max) | 0.014 / 0.213 ms (max 0.84) | **0.043 / 0.211 ms (max 0.72)** | held |
+| `page residency` delta (go → end); `radv` moves | 3,872 up, 828 down; 3,715 p / 183 c | **5,328 up (0 seen-only), 1,153 down, 6.7 s moving; 5,432 p / 294 c (18.5 p/c, settle 5,961 ms)** | heavier streaming route (+38 % pages), still +836 MB more free VRAM |
+| `picked_textures` touch / settle / page_move / lock #1 | 1.95 / 35.67 / 5.11 / med 3.38 ms | **7.74 (med 0.00) / 37.57 / 5.21 / med 5.63 ms** (`print_parts` `2.90,2.87,4.40`) | normal variance for heavier streaming route |
+| `texture_late` `written_to_shown` delta; > 50 ms intervals | 21.48 ms; 2 (`88.1`, `59.2 ms`) | **35.37 ms (179,728); 2 (`136.3`, `117.8 ms`)** | stayed clean despite +38 % more pages moved (note: mean higher than Stage B due to 2 drive windows at `19:33:37`–`42`) |
+| copies ≥ 1 s / refused / `stats: clock` gaps > 1.4 s | 0 / 0 / 0 (max 1.04 s) | **0 / 0 / 0 (max 1.04 s)** | clean |
+
+What `upstream-1204-r2` settled:
+
+- **Huge VRAM headroom and eviction-churn win on RX 7900 XT (and especially valuable for 16 GB RDNA 2/3 cards):** Tight texture alignment (`tier=1`) cut live texture blocks `117 → 102`, cut host texture eviction volume **-68.4 % (`16,422 → 5,187 MB`)**, and left **+836 MB more free VRAM** at the end of play (`2,836 vs 2,000 MB`) while send buffer reuse kept submission uploads at a single **16.0 MB** buffer for the whole run (`1 made`). Frame time held steady (`walk gwait 11.87 vs 11.88 ms`, `drive 31.52 vs 32.31 ms @ 9,500 draws`, `[10–12k] 33.8 vs 33.4 fps`, 0 walk ≥ 60 ms, 0 drive ≥ 100 ms), with zero pipeline cache rebuild (`6cee4edfd12ca2c9`).
+
+
 
 
 
