@@ -2517,7 +2517,6 @@ pub(crate) fn let_go_idle() {
     let mut sorted = 0;
     let age = KINDS[3].load(Relaxed);
     let began = crate::clock::Instant::now();
-    let all = textures();
     let mut gone = |host: std::sync::Arc<HostTexture>, at: usize, why: usize| {
         LET_GO_FOR[why].fetch_add(1, Relaxed);
         LET_GO_FOR[why + 1].fetch_add(host.bytes, Relaxed);
@@ -2531,56 +2530,82 @@ pub(crate) fn let_go_idle() {
     if keep.room == u64::MAX {
         crate::pool::drain(&[]);
         // While textures are kept for minutes, a part of them at each look,
-        // the next one at the next: a play has over 100,000.
+        // the next one at the next: a play has over 100,000. Release the
+        // texture table lock every CHUNK entries so texture upload passes
+        // (`picked_textures`) never stall behind a long sweep.
         const PART: usize = 8192;
+        const CHUNK: usize = 512;
         static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let part = if idle_ms < 60_000 { usize::MAX } else { PART };
-        let from = if part == PART { FROM.load(Relaxed) } else { 0 };
-        for at in sweep_batch(&all, from, part) {
-            looked += 1;
-            if part == PART {
-                FROM.store(if looked == PART { at + 1 } else { 0 }, Relaxed);
+        let mut cursor = if part == PART { FROM.load(Relaxed) } else { 0 };
+        while looked < part {
+            let take = CHUNK.min(part - looked);
+            let all = textures();
+            let batch: Vec<usize> = sweep_batch(&all, cursor, take).collect();
+            if batch.is_empty() {
+                if part == PART {
+                    FROM.store(0, Relaxed);
+                }
+                break;
             }
-            if let Some(host) = take_idle(at, idle_ms, age, &mut 0) {
-                gone(host, at, 2);
+            let wrapped = cursor != 0 && batch[0] < cursor;
+            for &at in &batch {
+                looked += 1;
+                cursor = at.saturating_add(1);
+                if let Some(host) = take_idle(at, idle_ms, age, &mut 0) {
+                    gone(host, at, 2);
+                }
+            }
+            let more = batch.len() == take && !wrapped;
+            drop(all);
+            if part == PART {
+                FROM.store(if looked < PART && more { cursor } else { 0 }, Relaxed);
+            }
+            if !more {
+                break;
             }
         }
     } else if !quiet(open && keep.room == 0) {
-        let found: Vec<usize> = {
-            let members = sweep_members();
-            members
-                .iter()
-                .copied()
-                .filter(|&at| {
-                    // SAFETY: as in `take_idle`.
-                    let r = unsafe { &*(at as *const Resource) };
-                    let used = r.host.used.load(Relaxed);
-                    used != 0 && fills(&r.desc) && crate::host::long_ago(used, idle_ms, IDLE_FRAMES)
-                })
-                .collect()
-        };
-        let mut idle: Vec<Idle> = found
-            .into_iter()
-            .filter_map(|at| {
+        // Snapshot the sweep membership set without holding `textures()`, then
+        // inspect and evict in short locked chunks so `picked_textures` never
+        // waits 15-30 ms behind a full table walk or sort.
+        const SCAN_CHUNK: usize = 1024;
+        const EVICT_CHUNK: usize = 128;
+        let members: Vec<usize> = sweep_members().iter().copied().collect();
+        let mut idle: Vec<Idle> = Vec::new();
+        for chunk in members.chunks(SCAN_CHUNK) {
+            let all = textures();
+            for &at in chunk {
+                if !all.contains(&at) {
+                    continue;
+                }
+                // SAFETY: `all` (`textures()`) is held and contains `at`, so
+                // the `Resource` cannot be freed while inspected.
                 let r = unsafe { &*(at as *const Resource) };
-                if crate::texture::host_wrote(at) {
-                    return None;
+                let used = r.host.used.load(Relaxed);
+                if used == 0
+                    || !fills(&r.desc)
+                    || !crate::host::long_ago(used, idle_ms, IDLE_FRAMES)
+                    || crate::texture::host_wrote(at)
+                {
+                    continue;
                 }
                 let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
                 if !sole_idle(r, &made, idle_ms) {
-                    return None;
+                    continue;
                 }
-                let host = &made.as_ref()?.0;
+                let Some((host, _)) = made.as_ref() else {
+                    continue;
+                };
                 let second = r.host.protect_to.load(Relaxed) > age;
-                let used = r.host.used.load(Relaxed);
-                Some(Idle {
+                idle.push(Idle {
                     order: (u64::from(second) << 32) | (used & 0xffff_ffff),
                     at,
                     bytes: host.bytes,
                     piece: host.piece,
-                })
-            })
-            .collect();
+                });
+            }
+        }
         idle.sort_unstable_by_key(|i| i.order);
         looked = idle.len();
         sorted = idle.len();
@@ -2603,17 +2628,40 @@ pub(crate) fn let_go_idle() {
                 .and_then(|p| fate.get(p.block()).copied())
                 .unwrap_or(Fate::Kept)
         };
-        for i in idle.iter().filter(|i| fate_of(i) == Fate::Emptied) {
-            if let Some(host) = take_idle(i.at, idle_ms, age, &mut 0) {
-                gone(host, i.at, 0);
+        let to_empty: Vec<usize> = idle
+            .iter()
+            .filter(|i| fate_of(i) == Fate::Emptied)
+            .map(|i| i.at)
+            .collect();
+        for chunk in to_empty.chunks(EVICT_CHUNK) {
+            let all = textures();
+            for &at in chunk {
+                if all.contains(&at)
+                    && let Some(host) = take_idle(at, idle_ms, age, &mut 0)
+                {
+                    gone(host, at, 0);
+                }
             }
         }
-        for i in idle.iter().filter(|i| i.piece.is_none()) {
+        let unpooled: Vec<usize> = idle
+            .iter()
+            .filter(|i| i.piece.is_none())
+            .map(|i| i.at)
+            .collect();
+        for chunk in unpooled.chunks(EVICT_CHUNK) {
             if back >= keep.back {
                 break;
             }
-            if let Some(host) = take_idle(i.at, idle_ms, age, &mut 0) {
-                back += gone(host, i.at, 0);
+            let all = textures();
+            for &at in chunk {
+                if back >= keep.back {
+                    break;
+                }
+                if all.contains(&at)
+                    && let Some(host) = take_idle(at, idle_ms, age, &mut 0)
+                {
+                    back += gone(host, at, 0);
+                }
             }
         }
         // Reserve-driven trimming may start while admissions are still open.
@@ -2627,15 +2675,28 @@ pub(crate) fn let_go_idle() {
             0
         };
         let mut room = 0u64;
-        for i in idle.iter().filter(|i| fate_of(i) == Fate::Kept) {
+        let kept: Vec<usize> = idle
+            .iter()
+            .filter(|i| fate_of(i) == Fate::Kept)
+            .map(|i| i.at)
+            .collect();
+        for chunk in kept.chunks(EVICT_CHUNK) {
             if room >= keep.room {
                 break;
             }
-            // For room, only what was idle as long as the textures' own
-            // share of the card asks (`host::vram_plan`): the list is in
-            // the order of the last use, the longest idle first.
-            if let Some(host) = take_idle(i.at, keep.room_ms, age, &mut grace) {
-                room += gone(host, i.at, 2);
+            let all = textures();
+            for &at in chunk {
+                if room >= keep.room {
+                    break;
+                }
+                // For room, only what was idle as long as the textures' own
+                // share of the card asks (`host::vram_plan`): the list is in
+                // the order of the last use, the longest idle first.
+                if all.contains(&at)
+                    && let Some(host) = take_idle(at, keep.room_ms, age, &mut grace)
+                {
+                    room += gone(host, at, 2);
+                }
             }
         }
         // `VICTORY_POOL_MOVE=1`: the blocks waited out still hold textures in use, so they never empty while
@@ -2643,12 +2704,12 @@ pub(crate) fn let_go_idle() {
         if pool_move_on() {
             let waited: Vec<usize> = (0..blocks.len()).filter(|&b| fate[b] == Fate::WaitedOut).collect();
             if !waited.is_empty() {
+                let all = textures();
                 move_out(&waited, &all);
             }
         }
         QUIET.store(if went == 0 { 3 } else { 0 }, Relaxed);
     }
-    drop(all);
     if let Some(start) = measured {
         let whole_us = start.elapsed().as_micros() as u64;
         let [budget, used, ..] = memory.unwrap_or_default();

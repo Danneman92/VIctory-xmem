@@ -3359,7 +3359,7 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
 /// in calls of their own, and everything they refresh is brought up to date in
 /// front of the first ([`refresh_front`], without which a later part's title
 /// bytes under an earlier part's declared writes would go missing).
-pub(crate) const JOINS: (usize, usize) = (8, 48);
+pub(crate) const JOINS: (usize, usize) = (24, 128);
 
 /// Whether the part `next` can be prepared together with `ahead`, which goes
 /// before it and has not been sent: nothing done on the CPU for it reads what
@@ -4552,7 +4552,6 @@ impl Host {
         parts: &[usize],
         late: bool,
     ) -> Option<(std::sync::MutexGuard<'a, u64>, Sent)> {
-        #[cfg(feature = "diagnostics")]
         let called = crate::clock::Instant::now();
         #[cfg(feature = "diagnostics")]
         crate::copystat::submission_begins();
@@ -4566,9 +4565,7 @@ impl Host {
         submitting(1, runs.len());
         #[cfg(feature = "diagnostics")]
         crate::capture::sent(runs.iter().map(|l| std::ptr::from_ref(*l) as usize));
-        #[cfg(feature = "diagnostics")]
         let ahead = Split::begin();
-        #[cfg(feature = "diagnostics")]
         SPLIT[split::LOCK].fetch_add(called.elapsed().as_nanos() as u64, Ordering::Relaxed);
         // Flights in the air ([`Flight`]): a submission that is waited for
         // waits for them first, one sent ahead only if preparing it reads
@@ -4588,7 +4585,6 @@ impl Host {
         if late && reads_under_placed(runs) {
             relay_wait(WHY_READ, |_| !reads_under_placed(runs));
         }
-        #[cfg(feature = "diagnostics")]
         ahead.part(split::FLIGHTS);
         // Descriptors the title copied into placed heaps directly, before
         // command lists that index those slots are submitted.
@@ -4606,7 +4602,6 @@ impl Host {
         stage.next("submit: gathering what to ask about");
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
         let started = crate::clock::Instant::now();
-        #[cfg(feature = "diagnostics")]
         ahead.part(split::RECORDS);
         #[cfg(feature = "diagnostics")]
         let lock = (started - called).as_micros() as u64;
@@ -4616,7 +4611,6 @@ impl Host {
         // Where each run's lists start in `lists`.
         let mut firsts = Vec::with_capacity(runs.len());
         let mut batch = Batch::default();
-        #[cfg(feature = "diagnostics")]
         let split = Split::begin();
         // The time a settle of flights takes inside this preparing: the
         // wait for the card and the copy-back have their own places on the
@@ -4639,11 +4633,9 @@ impl Host {
                 }
             }
             let ranges: Vec<(usize, usize)> = spans.into_values().collect();
-            #[cfg(feature = "diagnostics")]
             SPLIT[split::FIND].fetch_add(split.so_far(), Ordering::Relaxed);
             stage.next("submit: asking the write watch");
             crate::watch::ask_once(&ranges);
-            #[cfg(feature = "diagnostics")]
             split.part(split::ASK);
         }
         // What flights in the air may write.
@@ -4666,7 +4658,6 @@ impl Host {
         stage.next("submit: the last refreshes");
         batch.flush();
         crate::watch::ask_once_end();
-        #[cfg(feature = "diagnostics")]
         split.part(split::STEPS);
         #[cfg(feature = "diagnostics")]
         let feed_finish = spans::milestone();
@@ -4679,7 +4670,6 @@ impl Host {
         for (shadow, at, bytes) in batch.placed.drain(..) {
             shadow.placed_copy(at, &bytes);
         }
-        #[cfg(feature = "diagnostics")]
         split.part(split::CARD);
         stage.next("submit: waiting for the heaps' records");
         let heaps_began = crate::clock::Instant::now();
@@ -4689,7 +4679,6 @@ impl Host {
         // lists that may read them run.
         crate::descriptor::make_waiting();
         crate::records::before_send();
-        #[cfg(feature = "diagnostics")]
         split.part(split::HEAPS);
         let prepared = crate::clock::Instant::now();
         stage.next("submit: sending");
@@ -4775,7 +4764,6 @@ impl Host {
                     "a submission sent ahead could not be followed by a signal ({e})"
                 ));
             }
-            #[cfg(feature = "diagnostics")]
             split.part(split::SEND);
             for list in runs {
                 texture_back_ranges.extend(
@@ -5319,6 +5307,7 @@ impl HostList {
     }
 
     /// A full wait (`wait_for_all`) drained and flushed all work.
+    #[allow(dead_code)]
     pub(crate) fn waited_all(&self) {
         self.ran.store(0, Ordering::Relaxed);
         self.dirty.store(0, Ordering::Relaxed);
@@ -6709,8 +6698,8 @@ impl HostList {
             add(C::CopyBytes, bytes);
             add(C::Refreshes, refreshes);
             add(C::RefreshBytes, refreshed);
-            SPLIT[split::FILLS].fetch_add(us.as_nanos() as u64, Ordering::Relaxed);
         }
+        SPLIT[split::FILLS].fetch_add(us.as_nanos() as u64, Ordering::Relaxed);
         // Finish refreshing any textures not already refreshed in `refresh_front`
         // (or invalidated by a title write), then claim the ones whose staging
         // buffer changed so `self.prelude` uploads them on this exact submission.
@@ -6772,12 +6761,10 @@ impl std::hash::Hasher for AddressHash {
 
 /// Since the last frame-rate line, nanoseconds of the submitting thread's
 /// preparing, by part ([`split`]).
-#[cfg(feature = "diagnostics")]
 static SPLIT: [std::sync::atomic::AtomicU64; split::PARTS] =
     [const { std::sync::atomic::AtomicU64::new(0) }; split::PARTS];
 
 /// The parts of [`SPLIT`], in the order a submission goes through them.
-#[cfg(feature = "diagnostics")]
 mod split {
     /// The wait for the submission lock.
     pub(super) const LOCK: usize = 0;
@@ -6803,15 +6790,12 @@ mod split {
 
 /// Since the last frame-rate line: flushes of refreshes, their refreshes,
 /// those known to copy nothing, and those done on several threads.
-#[cfg(feature = "diagnostics")]
 static FLUSHES: [std::sync::atomic::AtomicU64; 4] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// Counts into [`SPLIT`].
-#[cfg(feature = "diagnostics")]
 struct Split(std::cell::Cell<crate::clock::Instant>);
 
-#[cfg(feature = "diagnostics")]
 impl Split {
     fn begin() -> Split {
         Split(std::cell::Cell::new(crate::clock::Instant::now()))
@@ -6833,7 +6817,6 @@ impl Split {
 }
 
 /// The split of the preparing, per frame, for the frame-rate line.
-#[cfg(feature = "diagnostics")]
 fn split_line(frames: f64) {
     let ms: Vec<f64> = SPLIT
         .iter()
@@ -6842,18 +6825,6 @@ fn split_line(frames: f64) {
     let f: Vec<f64> = FLUSHES
         .iter()
         .map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames)
-        .collect();
-    let a: Vec<f64> = crate::watch::asks()
-        .iter()
-        .map(|&n| n as f64 / frames)
-        .collect();
-    let h: Vec<f64> = crate::draw::HEAP_SPLIT
-        .iter()
-        .map(|n| n.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames)
-        .collect();
-    let s: Vec<f64> = crate::shadow::send_stats()
-        .iter()
-        .map(|&n| n as f64 / frames)
         .collect();
     tracing::info!(
         "preparing per frame, the submitting thread: {:.1} ms waiting for the submission lock, {:.1} waiting for \
@@ -6877,38 +6848,53 @@ fn split_line(frames: f64) {
         ms[split::HEAPS],
         ms[split::SEND],
     );
-    tracing::info!(
-        "asking about title memory per frame, all threads: {:.0} kernel askings over {:.0} MB ({:.1} ms, {:.0} pages of 4 KiB found \
-         written, {:.0} askings refused); {:.0} questions about holes; view ranges: {:.0} answered by their \
-         bits, {:.0} by the guards whole, {:.0} block by block; {:.0} blocks made read-only, {:.0} opened by ourselves; {:.1} ms \
-         waiting for the guards, {:.1} ms changing protections; pages taken for the card: {:.1} MB compared, {:.1} MB of them \
-         as they were, {:.1} MB to go up in {:.0} runs",
-        a[0],
-        a[1] / 1024.0,
-        a[11] / 1e6,
-        a[12],
-        a[10],
-        a[9],
-        a[2],
-        a[3],
-        a[4],
-        a[5],
-        a[6],
-        a[7] / 1e6,
-        a[8] / 1e6,
-        s[0] / 1048576.0,
-        s[1] / 1048576.0,
-        s[2] / 1048576.0,
-        s[3],
-    );
-    tracing::info!(
-        "the pass over the heap's views per frame: {:.1} ms looking at slots, {:.1} their copies' spans and refreshes, {:.1} textures; the \
-         first two beside the recording, {:.1} ms waited for at the lists' close",
-        h[0],
-        h[1],
-        h[2],
-        aside::WAITED.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
-    );
+    #[cfg(feature = "diagnostics")]
+    {
+        let a: Vec<f64> = crate::watch::asks()
+            .iter()
+            .map(|&n| n as f64 / frames)
+            .collect();
+        let h: Vec<f64> = crate::draw::HEAP_SPLIT
+            .iter()
+            .map(|n| n.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames)
+            .collect();
+        let s: Vec<f64> = crate::shadow::send_stats()
+            .iter()
+            .map(|&n| n as f64 / frames)
+            .collect();
+        tracing::info!(
+            "asking about title memory per frame, all threads: {:.0} kernel askings over {:.0} MB ({:.1} ms, {:.0} pages of 4 KiB found \
+             written, {:.0} askings refused); {:.0} questions about holes; view ranges: {:.0} answered by their \
+             bits, {:.0} by the guards whole, {:.0} block by block; {:.0} blocks made read-only, {:.0} opened by ourselves; {:.1} ms \
+             waiting for the guards, {:.1} ms changing protections; pages taken for the card: {:.1} MB compared, {:.1} MB of them \
+             as they were, {:.1} MB to go up in {:.0} runs",
+            a[0],
+            a[1] / 1024.0,
+            a[11] / 1e6,
+            a[12],
+            a[10],
+            a[9],
+            a[2],
+            a[3],
+            a[4],
+            a[5],
+            a[6],
+            a[7] / 1e6,
+            a[8] / 1e6,
+            s[0] / 1048576.0,
+            s[1] / 1048576.0,
+            s[2] / 1048576.0,
+            s[3],
+        );
+        tracing::info!(
+            "the pass over the heap's views per frame: {:.1} ms looking at slots, {:.1} their copies' spans and refreshes, {:.1} textures; the \
+             first two beside the recording, {:.1} ms waited for at the lists' close",
+            h[0],
+            h[1],
+            h[2],
+            aside::WAITED.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
+        );
+    }
 }
 
 /// A submission's refreshes not done yet, merged per buffer copy into the
@@ -7192,11 +7178,8 @@ impl Batch {
             self.ahead
                 .insert(std::sync::Arc::as_ptr(shadow) as usize, (*from, *to));
         }
-        #[cfg(feature = "diagnostics")]
-        {
-            FLUSHES[0].fetch_add(1, Ordering::Relaxed);
-            FLUSHES[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
-        }
+        FLUSHES[0].fetch_add(1, Ordering::Relaxed);
+        FLUSHES[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
         let _flush = crate::timeline::span("refreshes of copies");
         let started = crate::clock::Instant::now();
         let before = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed));
@@ -7208,10 +7191,8 @@ impl Batch {
         let many = spans.len() > FEW || spans.len() + due.len() >= 4;
         if !many {
             let _known = crate::timeline::span("refreshes in front: those known to copy nothing");
-            #[cfg(feature = "diagnostics")]
             let all = spans.len();
             spans.retain(|(shadow, from, to)| !shadow.nothing_new(*from, *to - *from));
-            #[cfg(feature = "diagnostics")]
             FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
         }
         let ahead = spans.len() > 1;
@@ -7223,7 +7204,6 @@ impl Batch {
                 .collect();
             crate::watch::ask_ahead(&ranges);
         }
-        #[cfg(feature = "diagnostics")]
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
         crate::shadow::wide_each(spans.len() + due.len(), move |i| {
             // The textures first: they are the longer pieces.
@@ -7233,7 +7213,6 @@ impl Batch {
             };
             let (shadow, from, to) = &spans[i];
             if many && shadow.nothing_new(*from, *to - *from) {
-                #[cfg(feature = "diagnostics")]
                 FLUSHES[2].fetch_add(1, Ordering::Relaxed);
                 return;
             }
@@ -7253,7 +7232,6 @@ impl Batch {
         PREPARING[2].fetch_sub(summed[1], Ordering::Relaxed);
         PREPARING[0].fetch_sub(summed[0], Ordering::Relaxed);
         PREPARING[0].fetch_add(took, Ordering::Relaxed);
-        #[cfg(feature = "diagnostics")]
         SPLIT[split::REFRESHES].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
@@ -7280,7 +7258,6 @@ impl Batch {
         }
         let took = started.elapsed();
         PREPARING[0].fetch_add(took.as_micros() as u64, Ordering::Relaxed);
-        #[cfg(feature = "diagnostics")]
         SPLIT[split::FILLS].fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
     }
 
@@ -7309,16 +7286,12 @@ impl Batch {
         if self.refreshes.is_empty() {
             return;
         }
-        #[cfg(feature = "diagnostics")]
         let (began, all) = (crate::clock::Instant::now(), self.refreshes.len());
         let _flush = crate::timeline::span("refreshes of copies");
         self.flush_all();
-        #[cfg(feature = "diagnostics")]
-        {
-            SPLIT[split::REFRESHES].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            FLUSHES[0].fetch_add(1, Ordering::Relaxed);
-            FLUSHES[1].fetch_add(all as u64, Ordering::Relaxed);
-        }
+        SPLIT[split::REFRESHES].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        FLUSHES[0].fetch_add(1, Ordering::Relaxed);
+        FLUSHES[1].fetch_add(all as u64, Ordering::Relaxed);
     }
 
     fn flush_all(&mut self) {
@@ -7331,12 +7304,10 @@ impl Batch {
         let beside = self.refreshes.len() >= 4;
         if self.refreshes.len() <= FEW && !beside {
             let started = crate::clock::Instant::now();
-            #[cfg(feature = "diagnostics")]
             let all = self.refreshes.len();
             self.refreshes
                 .retain(|(shadow, from, to)| !shadow.nothing_new(*from, *to - *from));
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
-            #[cfg(feature = "diagnostics")]
             FLUSHES[2].fetch_add((all - self.refreshes.len()) as u64, Ordering::Relaxed);
         }
         // One write-watch asking for the copies that lie close together,
@@ -7359,7 +7330,6 @@ impl Batch {
             // The time counted is the time it took, not the threads' sum.
             let started = crate::clock::Instant::now();
             let before = PREPARING[0].load(Ordering::Relaxed);
-            #[cfg(feature = "diagnostics")]
             FLUSHES[3].fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
             {
                 // A number to a free thread, not a job to each copy.
@@ -7367,7 +7337,6 @@ impl Batch {
                 crate::shadow::wide_each(refreshes.len(), move |i| {
                     let (shadow, from, to) = &refreshes[i];
                     if (refreshes.len() > FEW || beside) && shadow.nothing_new(*from, *to - *from) {
-                        #[cfg(feature = "diagnostics")]
                         FLUSHES[2].fetch_add(1, Ordering::Relaxed);
                         return;
                     }
@@ -8058,7 +8027,6 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
             crate::shadow::back_line(frames);
-            #[cfg(feature = "diagnostics")]
             split_line(frames);
             crate::texture::ledger::line(frames);
             {

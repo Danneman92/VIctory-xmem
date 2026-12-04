@@ -3371,6 +3371,51 @@ What this run settled:
 - Note: `preparing_ms` on walk rose from 4.86 ms (`main`) → 5.31 ms (Stage 1) → 5.90 ms (Stage 2) while the frame stayed GPU-bound (`gpu_wait_ms` 13.64 ms); worth watching on CPU-heavy transitions (`15:56:43`/`46` entering the car spiked `preparing_ms` to 12.34 ms and `copy_ms` to 7.36 ms).
 - Visuals: user confirmed it looked stunning (clean image, wave32 + early-depth fixes in play). Fast-forwarded `main` onto `gpu-fill-v2` and pushed to `fork`.
 
+## Branch `perf-v3`: Bottleneck Investigation & Stage A (Static 2 MiB VRAM Pools, Cross-Queue Joining, Narrow Copy Barriers, Chunked Sweep Lock)
+
+Stage 2 (`d639d58`) and its hardware register profile (`gpu-status-20261204-165729.txt`) exposed four major remaining bottlenecks on RX 7900 XT:
+
+1. **Address-translation bloat (`UTCL2_BUSY` 16.0 %, +3.8 % in Stage 2):** `page residency` showed `1w` (2,199 MiB) and `5w` (710 MiB) — 2,909 MiB of write-combined VRAM with **0 MiB ever evicted and 0 MiB ever CPU-touched** — backed by **46,544 individual 64 KiB `DRM_AMDGPU_GEM_CREATE` BOs and 64 KiB PTEs** (32× TLB fragmentation against RDNA 3's 2 MiB `pte_fragment_size`). Every `AMDGPU_VA_OP_REPLACE` flush triggers `VM_FLUSH`, forcing cold 64 KiB PTE walks across 2.91 GiB of hot buffers.
+2. **GPU idle bubbles (`GUI_ACTIVE` 90.1 % → 9.9 % GPU idle ≈ 3.1 ms/frame) & per-submit overhead (`preparing_ms` 5.6–8.2 ms):** `queue/behind.rs` only joined submissions from the same console queue (`e.queue == entry.queue`, capped at `JOINS = (8, 48)`). Because the game alternates Direct and Compute queues ~20–26×/frame across memory-value waits (`waits = 0`, `values ≈ 26/frame`), every queue switch forced a separate `ExecuteCommandLists` call (`21.4/frame`) — each paying vkd3d-proton's binary `serializing_semaphore` kernel fence wait, RADV's `initial_full_flush_preamble_cs` full-cache nuke, `radv_amdgpu_um_flush`, and a full `Host::submit` preparing round.
+3. **Full EOP CB/DB drains on tiny buffer copies (`full waits 98–132/frame`, `QU_STALLED_ON_EOP_DONE_PULSE 14.7 %`):** `place_copy` (~40/frame, ~3.4 KiB each) and `place_source` (~3/frame) accounted for ~87 of the ~120 `wait_for_all` (`D3D12_BARRIER_SYNC_ALL` + `ACCESS_COMMON`) barriers per frame, flushing CB and DB on every small buffer-to-buffer copy.
+4. **Scalarized VMEM/SMEM SSBO loads (`TA_BUSY` 62.2 %, `TCP_BUSY` 62.4 % — saved for Stage B):** Auditing the 19 captured game shaders in `isa_probe` showed `9,468` `buffer_load_dword` vs only `64` `x4` because `dxil-spirv` unrolls 4-byte-aligned `rawBufferLoad(mask=15)` into scalar `OpLoad`s and RADV's `radv_pipeline.c:305` disables `nir_opt_load_store_vectorize` on SSBOs whenever `stage->key.storage_robustness2 == 1`. An offline `isa_probe` test attaching `VkPipelineRobustnessCreateInfoEXT { storageBuffers = ROBUST_BUFFER_ACCESS }` in `vkd3d-proton` cut across all 88 shader stages: **VMEM `-30.75 %` (`7,404 → 5,127`; `buffer_load_dword* -43.8 %`, `buffer_store_dword* -47.6 %`), SMEM `s_buffer_load_dword* -16.2 %`, VMEM clauses `-10.0 %`, SMEM clauses `-7.2 %`, branches `-6.6 %`, spilled SGPRs `-5.2 %`, code size `-4.3 %`, instructions `-4.0 %`, latency `-3.0 %`, with `+0` VGPRs and `+0` occupancy loss.** Because that changes RADV's per-pipeline stage key and requires one `./run.sh warm` pass, it is held for **Stage B** so Stage A can be measured independently with zero pipeline cache rebuild.
+
+### What changed in Stage A (zero shader/pipeline cache rebuild; `RADV_BUILD_ID` unchanged)
+
+1. **Contiguous 2 MiB-aligned VRAM backing for static write-combined pools (`crates/victory-gpu/src/um.rs`, `patches/mesa.patch` winsys-only):**
+   - `radv_amdgpu_winsys_bo_create` (`radv_amdgpu_bo.c:2845`) now sets `request.phys_alignment = virt_alignment` for VRAM BOs (`>= 2 MiB` gets 2 MiB physical as well as virtual alignment so `amdgpu` installs 2 MiB huge-page PTEs).
+   - `um::pool` and `um::pool_to_card` back write-combined pools (`1w` 2,199 MiB and `5w` 710 MiB) as single contiguous non-paged VRAM BOs whenever `LIVE_VRAM + bytes + 2 GiB <= card_room` (leaving > 5.2 GiB headroom on RX 7900 XT; falls back to paged on 16 GiB cards or with `VICTORY_STATIC_VRAM=0`).
+   - Added `STATIC_CARD_WINDOWS` tracking in `um::window_on_card` so DirectStorage still sees static VRAM windows as on-card.
+2. **Cross-queue submission joining (`crates/victory-gpu/src/queue/behind.rs`, `crates/victory-gpu/src/host.rs`):**
+   - `Lane::step` now walks ready heads across console queues (preferring the current queue, then oldest unblocked queue head, never crossing a `Present` boundary or reordering within any queue), clearing blocked queues whenever a taken entry's writes/signals may satisfy another queue's wait. `State::running` tracks all queues in the joined batch; `floors` combine via `max`. Opt-out via `VICTORY_CROSS_QUEUE_JOIN=0`.
+   - Raised `host::JOINS` from `(8, 48)` to `(24, 128)`.
+3. **Narrow buffer-only copy barriers (`crates/victory-gpu/src/host/place.rs`):**
+   - Replaced `wait_for_all` in `place_copy` and `place_source` with narrow enhanced barriers (`wait_before_copy` omits `COPY_DEST`/`TRANSFER_WRITE_BIT` when `dirty & COPIES == 0` so RADV emits zero CB/DB flush; `wait_copy_to_copy` is `COPY -> COPY`; `wait_after_copy` drains `COPY` only to buffer consumers and clears `COPIES` via `waited_mem`; `place_source` relies on its `COPY_DEST -> COPY_SOURCE` transition without a trailing `wait_for_all`).
+4. **Chunked `let_go_idle` texture lock + always-on diagnostics (`crates/victory-gpu/src/resource.rs`, `crates/victory-gpu/src/host.rs`, `crates/victory-hle/src/modules/dstorage.rs`):**
+   - `let_go_idle` now snapshots `sweep_members()` outside `textures()`, scans/evicts under short locked chunks (512 / 1,024 / 128 entries) verifying `all.contains(&at)` after each lock acquisition, and runs sorting / `block_fates` / `pool::drain` completely lock-free (eliminating 15–30 ms `textures()` lock holds that stalled `picked_textures`).
+   - Enabled `SPLIT` preparing breakdown logging (`split_line`, first line) and `dstorage` 5 s stats (`info!`) in release builds.
+
+### Offline verification of Stage A
+
+- `./tools/patch.sh mesa` + `./setup.sh mesa`: winsys-only (`radv_amdgpu_bo.c`), `radv_compiler()` hash unchanged (`RADV_BUILD_ID` untouched, zero pipeline rebuild).
+- `victory-gpu` unit tests: **359 passed**, exact 6 known failures (includes updated joining test + new `cross_queue_joining_walks_ping_pong_waits_and_respects_present`).
+- `victory-hle` unit tests: **166 passed**, exact 5 known failures.
+- RX 7900 XT card tests: `pages_move_between_ram_and_card_with_their_bytes` passed, `pages_get_a_copy_on_the_card_and_lose_it` passed, and new `static_write_combined_pools_use_contiguous_vram` passed (2,199 MiB `1w` + 710 MiB `5w` contiguous VRAM pools allocated, aliased, GPU-verified in 0.54 s with `a flush 1 0.0 0.2 ms`).
+
+### What the Stage A run should show beside Stage 2 (`play-20261204-164928` / `gpu-status-20261204-165729`)
+
+| Figure | Stage 2 (`-164928`) | Expected for Stage A |
+|---|---|---|
+| frame time @ 9,500 draws, walk / drive | 30.61–30.96 / 34.54 ms | **-1.5 to -3.5 ms** (`~27.5–29.5 ms` walk / `~31.5–33.0 ms` drive) from collapsing `GUI_ACTIVE` idle bubbles, `UTCL2_BUSY` 64 KiB→2 MiB TLB relief, and removing ~87 full CB/DB copy waits/frame [inference] |
+| `ExecuteCommandLists` calls / frame | 20.9–22.4 (46–49 joints) | **~3–8 calls/frame** (60–65 joints; cross-queue ping-pong collapsed) [inference] |
+| `host barriers: full waits` / frame | 98–132 | **~35–55/frame** (85+ `place_copy`/`place_source` `wait_for_all` calls eliminated) |
+| `preparing_ms` & `heaps' records` wait | 5.6–8.2 ms; 1.39 ms | lower (~1–2 ms saved on `preparing_ms` & `heaps' records` from 3–4× fewer `Host::submit` rounds) [inference] |
+| GPU hardware registers (`gpu-status.py 100`) | `idle` 9.9 %, `UTCL2_BUSY` 16.0 %, `QU_STALLED_ON_EOP` 14.7 %, `PARTIAL_FLUSH` 38.9 % | lower `idle` (< 7 %), lower `UTCL2_BUSY` (toward 8–12 % via 2 MiB huge pages on 2.91 GiB), lower `QU_STALLED_ON_EOP` [inference] |
+| `page residency` paged pools | 9,330 MiB paged (`1w` + `5w` + `7` + `15`) | **6,421 MiB paged (`7` + `15` only)**; `1w` (2,199 MiB) & `5w` (710 MiB) backed as contiguous 2 MiB VRAM (`unified memory:` VRAM total ~3,097 MiB unchanged) |
+| `picked_textures` `longest_lock_wait_ms` (lock #1 `textures`) | 15–29 ms | **< 2 ms** (chunked `let_go_idle`) [inference] |
+| visual correctness & errors | clean, 0 WARN/ERROR | identical image, 0 WARN/ERROR, 0 refused/long copies |
+
+
 
 
 
