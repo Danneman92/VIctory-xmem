@@ -3308,5 +3308,38 @@ What this run settled:
 - **What moved:** Background `sweep()` eliminated the 1.5 s `WHY_SYNC` settles cleanly — `idle_behind_us_ms` dropped **73 % on walk** (`0.11 → 0.03 ms`) and **56 % on drive** (`0.63 → 0.28 ms`), walk frames ≥ 60 ms dropped to **1 of 1,769 (0.06 %, max 60.1 ms)**, GPU hardware `idle` fell to **8.9 %**, `active, shading` rose to **87.6 %** (+1.9 % vs `q=0`), `active, no shading` fell to **3.6 %** (-1.0 %), `longest_touch_wait_ms` fell from 13.2 → 9.1 ms, and `written_to_shown` fell from 50.5 → 41.6 ms.
 - **What did NOT move (and why the expectation was wrong):** Mean frame time at 9,500 draws barely moved (`31.12 / 35.27` median vs `31.23 / 35.35` on `main`) and **`ME_WAITING_ON_PARTIAL_FLUSH` stayed at 38.6 %** even after cutting full `ALL_SHADING` barriers by **78 %** (726 → 158), skipping 72/frame, converting 44/frame to WAR-only, and trimming clamp batches 168.5 → 135.8. That proves the ~38 % `ME_WAITING_ON_PARTIAL_FLUSH` share is NOT barrier-scope overhead — it is the ME waiting for the **28 ms of bloated translated shaders** themselves to finish before each barrier. Stage 2 (our offline-validated shader fixes: `-37.6 %` ACO latency and `-37.5 %` SGPR spills across 19/19 shaders) targets that 28 ms directly.
 - Drive outlier windows in the last 30 s were an unplanned car-crash animation and recovery (`15:07:22` 122.1 ms, `15:07:27` 4,602 draws / 128.1 ms / 81.6 % busy, `15:07:28`–`29` 40–45 fps fade/cutscene, `15:07:41`–`43` 81 ms / 69.9 ms flush hold), accounting for **all 6 frames ≥ 80 ms** and **both frames ≥ 100 ms** in the run. Before the crash (`15:06:51`–`15:07:21`, W13–W17), drive frame time at 9,500 draws was **35.30 ms mean / 35.27 ms median** (worst window 26.6 fps at 13,701 draws) with **0 frames ≥ 80 ms** (5 frames ≥ 60 ms, max 78.8 ms).
+- Visually clean: user confirmed everything looked great (zero flicker or stale textures from WAR-only / narrowed barriers).
+
+### Stage 2 (`gpu-fill-v2`, `FORK_TRANSLATOR_REVISION = 2`: shader and descriptor-lowering wins)
+
+What changed on top of Stage 1 (requires one `./run.sh shaders && ./run.sh warm` pass):
+
+- **Cherry-picked remaining `perf-processing` commits** (30 clean picks, zero conflicts):
+  - Translator & correctness picks: legacy mul/mad (`ded6af3`, `075cefd`), pure CSE on `SLOT_MEMORY` directory/records/carried-places loads (`da538e6`, `0d5cd2b`), shorter guest-memory selection (`68c330d`), `VICTORY_RECORD_PLACES` (`a630dd5`) and `VICTORY_RECORD_RANGES` (`f6c2d6b`) reading from this fork's `records_copied` (`d48a983`), whole 32-byte record store and slot-by-slot copy (`1cdc388`, `c47a05f`), user-data row reuse (`5b10846`, `c5c6d7a`), wave32 pixel lane numbers/masks in wave64 (`171a554`, `d21c581`), early depth test wherever the title requests it (`aa66b94`, `VICTORY_EARLY_DEPTH=0` reverts), `dx.precise` FMA (`c2209b7`), `FORK_TRANSLATOR_REVISION` (`4241a8a`), `isa_probe` fix (`5faa7ff`), cache pruning summary / `VICTORY_CACHE_PRUNE=1` (`3cf7035`), opt-in guest-load/bake/BVH picks (`82b51de`, `31003db`, `78d1158`, `f305e1d`, `1ef730f`, `38f8849`, `fa936e5`, `3301900`, `fc55448`, all off by default), and research docs (`d6d4993`, `724dd8e`).
+- **New Stage 2 translator optimizations (on by default, `FORK_TRANSLATOR_REVISION = 2`):**
+  - **`VICTORY_RECORD_PLACES=1` and `VICTORY_RECORD_RANGES=1` enabled by default** (`shader.rs`, `run.conf.default`, `README.md`; set `=0` to disable). Host `descriptor::carry_ranges()` and `shader_cache` key directly off `victory_shader::emit`.
+  - **Vector SMEM alignment (`lower.rs`):** `raw_words` declares 16-byte alignment (`al = 16`), `carried_places` and `directory` loads declare 8-byte alignment (`al = 8`), and `records_copied` preserves the 32-byte slot alignment (`& !31`) across the runtime copy `select`. Allows NIR/ACO to emit `s_buffer_load_dwordx4` / `x8` / `x2` instead of scalarized `s_buffer_load_dword` sequences.
+  - **Dominator-LCA descriptor placement outside natural loops (`lower.rs`):** `LowerIndex` computes `idoms`, `rpo_idx`, natural-loop membership, and `fixed_home` for `Role::Resource` descriptors; `fixed_target` emits fixed-table descriptor handles at the lowest common dominator of their uses hoisted outside any enclosing natural loop (with entry-block fallback if non-dominating), instead of unconditionally hoisting every branch-only descriptor into `BB0`.
+
+Checked offline:
+
+- `victory-shader --lib`: **291 passed, 0 failed**. `victory-core --lib`: **35 passed, 0 failed**.
+- `victory-gpu --lib`: **358 passed**, exact **6 known failures** only. `victory-hle --lib`: **166 passed**, exact **5 known failures** only.
+- Card test (`um::tests::pages_move_between_ram_and_card_with_their_bytes`): **PASSED**.
+- `isa_probe` on RX 7900 XT (RADV 26.3.1, `RADV_DEBUG=shaderstats`) across all 19 extracted game shaders with final Stage 2 defaults vs `main`:
+  - **19/19 shaders improved** in ACO latency: total **`577,698 → 360,495` (-37.6 %)** — compute `-18.7 %` to `-74.4 %` (`compute_p85` `57,646 → 14,746`, `compute_p95` `60,101 → 15,842`, `a53a7977` `41,926 → 13,229`, `2fe07814` `43,896 → 14,528`), mesh `-15.8 %` to `-32.0 %` (`mesh_p95` `22,431 → 15,256`), pixel `-9.7 %` to `-26.1 %`, vertex `-19.6 %` to `-27.1 %`.
+  - Total spilled SGPRs: **`17,313 → 10,813` (-37.5 %)**.
+  - Settled offline: `VICTORY_UNIFORM_GUEST_LOADS=1` + `VICTORY_CLUSTER_GUEST_LOADS=1` produced byte-for-byte identical DXIL across all 19 non-RT shaders (left off by default).
+
+What the Stage 2 run should show, beside Stage 1 (`play-20261204-160342`) and `main` (`play-20261204-002052`), walk / drive, `run.conf` unchanged:
+
+| Figure | `main` (`-002052`) | Stage 1 (`-160342`) | Expected (Stage 2) |
+|---|---|---|---|
+| frame time at 9,500 draws, walk / drive (mean) | 31.23 / 35.37 ms | 31.12 / 35.30 ms (pre-crash) | **lower by ~2–6 ms** [inference: 28 ms of the frame is GPU shaders; -37.6 % ACO latency / -37.5 % SGPR spills + `EARLY_DEPTH` attacks SMEM/SALU/occupancy directly, bounded by VMEM/rasterization/exports] |
+| walk / drive long frames ≥ 60 ms | 35/38 `WHY_SYNC` s ≥ 50 ms | 1 walk (0.06 %) / 5 pre-crash drive | stays clean (same Stage 1 background sweep) |
+| `heaps' records` (`port_journal`) wait | 1.22 ms | 1.36 ms | ~1.3 ms (slot-by-slot whole-record copy; check WC BAR store cost) |
+| GPU hardware registers (`gpu-status.py`) | `q=0` ref: 85.7 % shading, 37.9 % `PARTIAL_FLUSH` | 87.6 % shading, 8.9 % idle, 38.6 % `PARTIAL_FLUSH` | shorter frame with high shading share; `sysfs power_w` slightly higher than 203 W [inference] |
+| visual correctness | clean | clean | clean (no stale/missing textures or buffers; cleaner window glass from wave32 + early-depth fixes) |
+
 
 

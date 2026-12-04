@@ -176,10 +176,10 @@ pub fn record_place_offsets(first: u32, second: u32) -> [u32; 2] {
 /// their slots at the places the record carries ([`RECORD_PLACES_AT`]), not
 /// at places hashed from the key again (some 16 scalar instructions less for
 /// each one a program resolves, every wave).
-/// - unset or `0`: none.
-/// - `1`: textures. The same slot either way where the record was written
-///   by the host or copied whole, as a console texture descriptor (eight
-///   dwords) always is.
+/// - unset or `1` (default): textures. The same slot either way where the
+///   record was written by the host or copied whole, as a console texture
+///   descriptor (eight dwords) always is.
+/// - `0`: none (hash every key's places).
 /// - `2`: every view found by its slot, typed buffers too (whose console
 ///   descriptors are four dwords: a title copying only those would leave the
 ///   places of the record that was there before, and the view read nothing).
@@ -193,9 +193,9 @@ pub fn records_carry_places() -> u32 {
     static LEVEL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LEVEL.get_or_init(|| {
         match crate::envs::var("VICTORY_RECORD_PLACES").ok().as_deref().map(str::trim) {
-            Some("1") => 1,
+            Some("0") => 0,
             Some("2") => 2,
-            _ => 0,
+            _ => 1,
         }
     })
 }
@@ -232,16 +232,16 @@ pub fn record_range_words(first: u32, second: u32, start: u64, len: u32) -> ([u3
 }
 
 /// `VICTORY_RECORD_RANGES`: whether programs read the buffers they read as
-/// raw bytes through their records without the host's table of ranges:
-/// constant buffer views by the address and size their records name,
-/// other buffer views by the range the host wrote into their records
-/// ([`record_range_words`]). Spares every such buffer a dependent load (the
-/// table's row, between the record's and the view's) and some 15 scalar
-/// instructions. A record whose words 4 to 7 do not hold its own range
-/// (copied by halves, which a title never did that we know of) reads as an
-/// empty view. Typed buffers then hash their key's places at any
-/// [`records_carry_places`] level: a buffer's record carries its range
-/// where the places would be.
+/// raw bytes through their records without the host's table of ranges (on by
+/// default; set `VICTORY_RECORD_RANGES=0` to disable): constant buffer views
+/// by the address and size their records name, other buffer views by the
+/// range the host wrote into their records ([`record_range_words`]). Spares
+/// every such buffer a dependent load (the table's row, between the record's
+/// and the view's) and some 15 scalar instructions. A record whose words 4 to
+/// 7 do not hold its own range (copied by halves, which a title never did
+/// that we know of) reads as an empty view. Typed buffers then hash their
+/// key's places at any [`records_carry_places`] level: a buffer's record
+/// carries its range where the places would be.
 ///
 /// Part of the translation: the shader cache keys on it.
 pub fn records_carry_ranges() -> bool {
@@ -253,7 +253,9 @@ pub fn records_carry_ranges() -> bool {
     *ON.get_or_init(|| {
         crate::envs::var("VICTORY_RECORD_RANGES")
             .ok()
-            .is_some_and(|v| v.trim() == "1")
+            .as_deref()
+            .map(str::trim)
+            != Some("0")
     })
 }
 

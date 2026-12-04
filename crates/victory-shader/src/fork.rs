@@ -22,4 +22,9 @@
 //! host waves of 64) on this fork's records' copy; the early depth test
 //! wherever the title asks (b97c80a); the fused multiply-add marked
 //! `dx.precise`.
-pub const FORK_TRANSLATOR_REVISION: u32 = 1;
+//! 2: `VICTORY_RECORD_PLACES=1` and `VICTORY_RECORD_RANGES=1` on by default
+//! (set `=0` to disable), 16-byte record / 8-byte carried-places and directory
+//! load alignment with preserved 32-byte alignment across `records_copied`, and
+//! dominator-LCA (outside natural loops) placement for fixed-table descriptor
+//! handles instead of unconditional entry-block hoisting.
+pub const FORK_TRANSLATOR_REVISION: u32 = 2;
