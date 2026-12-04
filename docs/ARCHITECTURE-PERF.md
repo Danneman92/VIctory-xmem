@@ -3281,3 +3281,32 @@ What the Stage 1 run should show, beside `main` (`play-20261204-002052`, walk / 
 | GPU hardware registers (`gpu-status.py`, if sampled) | `ME_WAITING_ON_PARTIAL_FLUSH` ~38 %, `idle` ~9.6 % (`q=0` reference) | lower `idle` (no 1.5 s settles) and lower `ME_WAITING_ON_PARTIAL_FLUSH` [inference] |
 | visual correctness | clean | identical image (no missing syncs or stale reads from WAR/narrowed barriers) |
 
+### The run of Stage 1 (`play-20261204-160342`, go 15:05:55 UTC, `gpu-status-20261204-160739.txt`)
+
+29.4 fps, 34.41 ms a frame at 9,868 draws (23 windows of 5 s), card busy 99.1 % (`stats: clock`) / 95.8 % (`sysfs gpu_busy`), `run.conf` unchanged (reusing `main`'s warmed pipeline cache). Beside `main` (`play-20261204-002052`, walk / drive, frame time brought to 9,500 draws at 1.2 ms per 1,000 draws; register shares beside `gpu-fill` `q=0` `-143838.txt` and `q=1` `-143205.txt`):
+
+| Figure | `main` (`-002052`) | Stage 1 (`-160342`) | Expected |
+|---|---|---|---|
+| frame time at 9,500 draws, walk / drive (mean) | 31.23 / 35.37 ms | 31.12 / 36.58 ms (**35.30 ms** pre-crash) | -1.0 to -2.5 ms: **did not move** (drive mean pulled by an unplanned car-crash animation in the last 30 s, `15:07:22`–`15:07:45`) |
+| frame time at 9,500 draws, walk / drive (median) | 31.02 / 35.35 ms | 31.06 / 35.27 ms | essentially flat |
+| walk long frames (55 s, 1,769 frames) | 35 of 38 `WHY_SYNC` walk seconds ≥ 50 ms, med 62.7 ms (`RESEARCH-CORE-PROCESSING.md` 3.1) | **1 frame ≥ 60 ms (60.1 ms, 0.06 %), 0 ≥ 80 ms, 19 ≥ 45 ms (1.07 %)** | gone: **held strongly** |
+| `idle_behind_us_ms` (walk / drive; max) | 0.11 / 0.63 ms (max 0.60 / 5.61) | **0.03 / 0.28 ms** (max 0.23 / 2.43) | lower: **cut 73 % on walk, 56 % on drive** |
+| card busy (`stats: clock`, walk / drive) | 99.60 / 97.54 % | **99.90 / 98.23 %** | higher: **held** |
+| GPU registers (`gpu-status.py`, 100 s pure play) | `q=0` ref: 85.7 % shading, 9.6 % idle, 4.6 % active-no-shading, 37.9 % `PARTIAL_FLUSH` | **87.6 % shading (+1.9 %), 8.9 % idle (-0.7 %), 3.6 % active-no-shading (-1.0 %)**, 38.6 % `PARTIAL_FLUSH` | lower idle & more shading **held**; `PARTIAL_FLUSH` **did not move** |
+| title barrier groups per frame (821 total) | ~907 (all RAW `SHADERS`/legacy) | **522 RAW narrowed, 72 skipped, 44 WAR exec-only, 158 full RAW, 25 unnamed**; 2.2 compute-only joints | active as engineered (**78 % drop in full `ALL_SHADING` barriers**) |
+| clamp batches opened per frame | 168.5 | **135.8** (219.1 kept across non-final barriers) | ~135: **held** |
+| `heaps' records` (`port_journal`) wait | 1.22 ms (med 1.19) | 1.36 ms (med 1.30) | ~1.25 ms: **held** (fully recovered from 6.1–7.2 ms on `gpu-fill`) |
+| `picked_textures` `longest_touch_wait_ms` (mean / max) | 13.22 / 31.75 ms | **9.07 / 30.67 ms** | improved |
+| `picked_textures` settle / page_move / print_parts | 41.6 / 3.68 ms | 43.5 / 6.59 ms; mid `3.57,1.51,2.97` ms | |
+| `texture_late` `written_to_shown` delta; >50 ms intervals | 50.5 ms (171,265); 161, 152, 428 | **41.6 ms** (183,617); 99.9, 65.1, 84.1, 291.3 | improved (`part_to_whole` 3,275 → 2,637 ms; `away_to_upload` 653 → 457 ms) |
+| pages (go mark to end); driver moves | 5,590 up, 1,487 down; 5,882 p in 369 copies (15.9 p/copy, settle 7,596 ms); 1,816 MB free | 4,988 up (0 seen-only), 1,077 down, 7.3 s moving; 5,407 p in 275 copies (19.7 p/copy, settle 6,999 ms); 2,094 MB free | |
+| driver flush max holds (10 s lines) | 3–51 ms, one 153 ms | 3.8–50.3 ms, one 69.9 ms (`15:07:42`) | |
+| copies ≥ 1 s / refused / `stats: clock` gaps > 1.4 s | 0 / 0 / 0 (max 1.08 s) | 0 / 0 / 0 (max 1.04 s) | clean |
+
+What this run settled:
+
+- **What moved:** Background `sweep()` eliminated the 1.5 s `WHY_SYNC` settles cleanly — `idle_behind_us_ms` dropped **73 % on walk** (`0.11 → 0.03 ms`) and **56 % on drive** (`0.63 → 0.28 ms`), walk frames ≥ 60 ms dropped to **1 of 1,769 (0.06 %, max 60.1 ms)**, GPU hardware `idle` fell to **8.9 %**, `active, shading` rose to **87.6 %** (+1.9 % vs `q=0`), `active, no shading` fell to **3.6 %** (-1.0 %), `longest_touch_wait_ms` fell from 13.2 → 9.1 ms, and `written_to_shown` fell from 50.5 → 41.6 ms.
+- **What did NOT move (and why the expectation was wrong):** Mean frame time at 9,500 draws barely moved (`31.12 / 35.27` median vs `31.23 / 35.35` on `main`) and **`ME_WAITING_ON_PARTIAL_FLUSH` stayed at 38.6 %** even after cutting full `ALL_SHADING` barriers by **78 %** (726 → 158), skipping 72/frame, converting 44/frame to WAR-only, and trimming clamp batches 168.5 → 135.8. That proves the ~38 % `ME_WAITING_ON_PARTIAL_FLUSH` share is NOT barrier-scope overhead — it is the ME waiting for the **28 ms of bloated translated shaders** themselves to finish before each barrier. Stage 2 (our offline-validated shader fixes: `-37.6 %` ACO latency and `-37.5 %` SGPR spills across 19/19 shaders) targets that 28 ms directly.
+- Drive outlier windows in the last 30 s were an unplanned car-crash animation and recovery (`15:07:22` 122.1 ms, `15:07:27` 4,602 draws / 128.1 ms / 81.6 % busy, `15:07:28`–`29` 40–45 fps fade/cutscene, `15:07:41`–`43` 81 ms / 69.9 ms flush hold), accounting for **all 6 frames ≥ 80 ms** and **both frames ≥ 100 ms** in the run. Before the crash (`15:06:51`–`15:07:21`, W13–W17), drive frame time at 9,500 draws was **35.30 ms mean / 35.27 ms median** (worst window 26.6 fps at 13,701 draws) with **0 frames ≥ 80 ms** (5 frames ≥ 60 ms, max 78.8 ms).
+
+
