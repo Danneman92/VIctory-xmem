@@ -42,13 +42,14 @@ impl Rider {
     }
 }
 
-/// The lists the thread has at most: with all of them on their way the card
-/// is behind, and a pass waits for one to come back.
-const LISTS: usize = 4;
+/// The lists the thread has at most: enough to stay ahead of the GPU's
+/// 2-3 frame submission pipeline during high-speed streaming bursts without
+/// stalling in a 1 ms sleep loop.
+const LISTS: usize = 12;
 
 /// The passes in a row for one waking at most, each cut for time and
 /// followed by the next at once.
-const AGAIN: usize = 8;
+const AGAIN: usize = 12;
 
 /// The heaps whose pass is asked for: the title heap at an address, or
 /// `None` for the heap of `crate::records::canon`.

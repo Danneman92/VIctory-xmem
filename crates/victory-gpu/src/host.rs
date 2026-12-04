@@ -259,6 +259,7 @@ pub(crate) struct Keep {
 /// it free in our blocks let textures go after 2 s idle at each look that
 /// found them over 80 %, where 4 s is meant up to 86 % (201,938 let go and
 /// 18.4 GB uploaded again in the 500 s of play-20261202-0250).
+#[cfg(test)]
 pub(crate) fn vram_plan(
     budget: u64,
     used: u64,
@@ -267,8 +268,20 @@ pub(crate) fn vram_plan(
     free: u64,
     open: bool,
 ) -> Keep {
+    vram_plan_at(budget, used, kept, coming_back, free, open, keep_line())
+}
+
+pub(crate) fn vram_plan_at(
+    budget: u64,
+    used: u64,
+    kept: u64,
+    coming_back: u64,
+    free: u64,
+    open: bool,
+    line: u64,
+) -> Keep {
     let settled = used.saturating_sub(coming_back);
-    let (idle_ms, back) = vram_keep(budget, settled + kept);
+    let (idle_ms, back) = vram_keep_at(budget, settled + kept, line);
     if back == u64::MAX {
         return Keep {
             idle_ms,
@@ -278,7 +291,7 @@ pub(crate) fn vram_plan(
         };
     }
     if !open {
-        let (idle_ms, room) = vram_keep(budget, used + kept);
+        let (idle_ms, room) = vram_keep_at(budget, used + kept, line);
         return Keep {
             idle_ms,
             back,
@@ -286,7 +299,7 @@ pub(crate) fn vram_plan(
             room_ms: idle_ms,
         };
     }
-    let (room_ms, room) = match vram_keep(budget, settled.saturating_sub(free) + kept) {
+    let (room_ms, room) = match vram_keep_at(budget, settled.saturating_sub(free) + kept, line) {
         (_, u64::MAX) => (idle_ms, 0),
         (room_ms, room) => (room_ms.max(idle_ms), room),
     };
@@ -10455,6 +10468,21 @@ mod batch {
                 }
             }
         }
+        // Aligned to a 90% line (>=16 GiB default): textures stay kept through
+        // 83% and begin gentle eviction at 84% rather than 80%.
+        let plan_at = |used: u64, free: u64, open: bool, line: u64| {
+            let k = super::vram_plan_at(100 * gib, used * gib, 0, 0, free * gib, open, line);
+            (k.idle_ms, k.back, k.room_ms, k.room)
+        };
+        assert_eq!(plan_at(83, 0, true, 90), (600_000, 0, 600_000, u64::MAX));
+        assert_eq!(
+            plan_at(86, 0, true, 90),
+            (4_000, 192 << 20, 4_000, 192 << 20)
+        );
+        assert_eq!(
+            plan_at(90, 0, true, 90),
+            (2_000, 384 << 20, 2_000, 384 << 20)
+        );
     }
 
     #[test]

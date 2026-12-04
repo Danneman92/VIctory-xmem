@@ -3577,6 +3577,65 @@ What `upstream-1204-r2` settled:
 
 - **Huge VRAM headroom and eviction-churn win on RX 7900 XT (and especially valuable for 16 GB RDNA 2/3 cards):** Tight texture alignment (`tier=1`) cut live texture blocks `117 → 102`, cut host texture eviction volume **-68.4 % (`16,422 → 5,187 MB`)**, and left **+836 MB more free VRAM** at the end of play (`2,836 vs 2,000 MB`) while send buffer reuse kept submission uploads at a single **16.0 MB** buffer for the whole run (`1 made`). Frame time held steady (`walk gwait 11.87 vs 11.88 ms`, `drive 31.52 vs 32.31 ms @ 9,500 draws`, `[10–12k] 33.8 vs 33.4 fps`, 0 walk ≥ 60 ms, 0 drive ≥ 100 ms), with zero pipeline cache rebuild (`6cee4edfd12ca2c9`).
 
+## High-speed driving audit & Stage 1 streaming / pop-in fixes (`perf/highspeed-streaming-audit`)
+
+A 4-minute continuous high-speed driving baseline (`play-20261204-234455`, `samples-20261204-234455.csv`, go `2026-12-04T22:47:31` UTC, `VICTORY_PRESENT_TIMING=1`, `run.conf` unchanged, `47` × 5 s windows, `7,996` real frames) was analyzed with [`tools/drive-audit.py`](../tools/drive-audit.py) to diagnose visual flickering, texture pop-in, and area-load performance under sustained `320–471 MB/s` DirectStorage streaming.
+
+### Baseline diagnosis (`play-20261204-234455`)
+
+User visual report (in order of frequency, peaking in Minutes 3–4): (1) black/grey texture pop, (2) some blinking, (3) surface lighting shimmer.
+
+Log forensics traced the Minute 3–4 escalation to four concrete mechanisms:
+
+1. **Stand-in drops on soft VRAM pauses (`descriptor/host.rs:2687, 3265, 3589, 3622`):** Keeping an already-resident stand-in texture on a rewritten descriptor slot was gated on `resource::room_lately()` (`86 %`), even though keeping an existing stand-in allocates zero new VRAM. Whenever VRAM grazed `86.0 %` (`15,518 / 18,037 MB`, with `2,455–2,873 MB` still free), `285` bursts (`142,000` updates) hit `"no room for new ones"`, dumping rewritten slots to `neutral()` (grey) / `null` (black).
+2. **86 % room / 80 % eviction floor too tight on ≥ 16 GiB DXGI budgets (`resource.rs`, `host.rs`):** On the RX 7900 XT's `18,037 MB` DXGI budget, `86 %` (`15,512 MB`) left `2.5 GB` idle below budget while keeping the card permanently in the `80–86 %` eviction band (`13,064 MB` / `263,154` copies evicted in 4 min; `85,488` copies in M4 alone).
+3. **Starved background texture-pass worker (`texture/pass.rs`, `draw.rs`):** `LISTS = 4` (`AGAIN = 8`, `OWN_PASS_MS = 4`) stalled behind the GPU's 2–3 frame submission pipeline, backing up `max due` to `28,587` slots and pushing `written_to_shown` to `50.34 ms` overall (`82.0 ms` in M4, `12` windows > 50 ms, peak `259.7 ms`).
+4. **Immediate LIFO reuse of freed canonical descriptor slots (`records.rs`):** Once `slots taken` reached `SLOTS / 2 = 524,288` at the end of M2, `Canon::free` (`Vec::push`/`pop`) immediately handed freed slots back out (`97.8–109.8/frame` in M3–M4).
+
+### What changed in Stage 1 (`a952419`, zero shader/pipeline cache rebuild)
+
+1. **Decouple stand-in preservation from soft admission pauses (`crates/victory-gpu/src/resource.rs`, `crates/victory-gpu/src/descriptor/host.rs`):** Packed 2-bit cached `room_flags_lately()` (bit 0 = `room`, bit 1 = `stand_in_room`, zero extra DXGI queries) and switched all 4 stand-in checks to `stand_in_room_lately()`, holding stand-ins up to the hard cap (`effective_room_cap_percent`).
+2. **Budget-scaled room and eviction defaults on ≥ 16 GiB DXGI budgets (`crates/victory-gpu/src/resource.rs`, `crates/victory-gpu/src/host.rs`, `README.md`):** Raised default soft room / hard cap from `86 % / 92 %` to `90 % / 94 %` when DXGI budget ≥ `16 GiB` (leaving `1.1–1.8 GiB` below DXGI budget on 20 GB cards; explicit `VICTORY_TEXTURE_ROOM_*` overrides always win; `< 16 GiB` budgets unchanged) and aligned `let_go_idle` via `vram_plan_at(..., effective_keep_line(budget))` so gentle eviction starts at `84 %` instead of `80 %`.
+3. **Un-starve background texture upload worker (`crates/victory-gpu/src/texture/pass.rs`, `crates/victory-gpu/src/draw.rs`):** Raised rider ring `LISTS` `4 → 12` and `AGAIN` `8 → 12`, and added `OWN_PASS_BACKLOG_MS = 8` on the dedicated background thread (`PASS_BUDGET.get().is_none()`) when `on_time >= 256` (zero cost on frame-recording threads).
+4. **FIFO cooldown for freed canonical slots (`crates/victory-gpu/src/records.rs`):** Switched `Canon::free` from LIFO `Vec` (`push`/`pop`) to FIFO `VecDeque` (`push_back`/`pop_front`).
+
+Offline verification:
+
+- Built `victory-gpu` tests and `victory` release binary (`a952419`) with **0 compiler warnings** (`victory.source = 8e23ae9f503875df`, reusing warmed pipeline cache `6cee4edfd12ca2c9`).
+- `victory-gpu` unit tests under Wine (`MemoryMax=20G`): **371 passed**, 5 failed (subset of the exact 6 known `indirect`/`watch` failures), including new `resource::tests::high_vram_room_lines_scale_with_budget`, `resource::tests::stand_in_room_holds_up_to_hard_cap`, and `vram_plan_at(..., 90)` assertions in `host::batch::room_in_blocks_goes_by_what_textures_hold`.
+
+### What Stage 1 was expected to show vs. measured run (`play-20261205-001841`, go `2026-12-04T23:21:00` UTC, `samples-20261205-001842.csv`)
+
+4-minute continuous high-speed drive (`242.8 s`, `48` × 5 s windows, `8,432` real frames, `VICTORY_PRESENT_TIMING=1`, `run.conf` unchanged, `6cee4edfd12ca2c9` 0 to make). Beside baseline (`play-20261204-234455`):
+
+| Figure | Baseline (`-234455`, 47 w, 8,650 dr) | Stage 1 (`-001841`, 48 w, 8,369 dr) | Expected vs actual |
+|---|---|---|---|
+| `texture blocks` room line | `92 %` cap / `86 %` soft | **`94 %` cap / `90 %` soft** | **held** (`vram` peaked at `15,956 / 18,022 MB = 88.5 %`, well below `94 %` cap — zero stand-in drops) |
+| `"no room for new ones"` bursts (M1/M2/M3/M4) | `285` (`133 / 1 / 56 / 95`) | **`107` (`0 / 0 / 102 / 5`)** | **-62 % total**; `0` bursts for first 2m 28s, one 8 s soft pause at `23:23:28–36` (`put in free holes` `29,200 → 9,096`, `-69 %`, `0 found none`) |
+| VRAM evicted for room/age (go → end; M1/M2/M3/M4) | `13,064 MB` (`263,154` c: `77k / 49k / 52k / 85k`) | **`11,342 MB` (`231,635` c: `55k / 59k / 56k / 61k`)** | **-1,722 MB (-13.2 %)**, M4 copies `-28 %`; blocks given back `3 → 1` (`71 → 4 MB` emptied) |
+| Texture queue `max due` | `28,587` (oldest `14,943` f) | **`7,999` (-72 %)** (oldest `14,358` f) | **3.6× smaller peak backlog** (`slots written again first` `2,815 → 277`, **-90 %**) |
+| `texture_late` `written_to_shown` delta; > 50 ms intervals | `50.34 ms` (492,547); `12` (`111.4, 66.2, 89.1, 81.3, 54.2, 151.8, 57.5, 117.8, 74.9, 62.4`, peak `259.7 ms`; M4 `82.0 ms`) | **`15.57 ms` (489,542; -69 %); `1` (`135.7 ms` at `23:23:36`; M4 `15.2 ms`)** | **3.2× faster overall, 5.4× faster in M4** (`half < 16 ms, p90 < 33 ms`) |
+| `texture_late` `new_texture` / `sharper_level` deltas | `41.38 ms` (0 > 50 ms) / `41.99 ms` (0 > 50 ms) | `46.37 ms` (9 > 50 ms, max `72.0`) / `48.58 ms` (16 > 50 ms, max `57.3`) | +5–6 ms rider-queue residency as passes record immediately instead of waiting in `due` — **net end-to-end `written → shown` dropped `91.7 → 62.0 ms` (-32 %)** |
+| `texture_late` `after_memory` / `part_to_whole` / `away_to_upload` | `4,920` / `4,062` / `299 ms` | `4,760` / `4,611` / `325 ms` | unchanged (driven by title streaming / unmapped backoff) |
+| raw fps (mean / med; worst-10 % `analyze.py`) | `33.9 / 32.7`; `28.5` | **`34.6 / 35.0`; `28.2`** | **+0.7 / +2.3 fps** (`frame_ms` `30.09 / 30.56 → 29.51 / 28.55 ms`, `prep` `5.61 → 5.31 ms`, `gwait` `12.16 → 11.63 ms`) |
+| frame time @ 9,500 draws (mean / med; steady / burst) | `31.11 / 30.83 ms` (`29.27 / 31.61`) | **`30.87 / 30.26 ms` (`29.74 / 31.29`)** | **-0.24 / -0.57 ms** (`card busy` `98.9 → 98.8 %`, `sysfs gpu_busy` `94.4 → 94.6 %`, `199.8 → 201.1 W`) |
+| per-frame `VICTORY_PRESENT_TIMING=1` (`p50 / p95 / p99 / p99.9 / max`) | `28.21 / 41.64 / 53.62 / 75.09 / 99.63 ms` | **`27.33 / 41.09 / 52.34 / 73.59 / 98.38 ms`** | **every percentile faster** (`1% low` `15.9 → 16.2 fps`, `0.1% low` `12.0 → 12.1 fps`, `>50 ms` time `3.4 → 2.9 %`) |
+| long frames (`>=45 / >=60 / >=80 / >=100 ms`; 2nd-half worst sec) | `3.02 / 0.54 (43) / 0.05 (4) / 0.00 %`; `47.89 ms (20.9 fps)` | **`3.01 / 0.43 (36) / 0.04 (3) / 0.00 %`; `40.31 ms (24.8 fps)`** | **`>=60 ms` rate -20 %; worst 2nd-half second +3.9 fps** |
+| `picked_textures` `touch_wait` / `settle` / `page_move` / `print_parts` / `lock_waits` | `39.51 / 63.8 / 12.3 / [8.74, 6.56, 4.92] / [15.11, 41.85, 5.67, 23.86] ms` | `31.58 / 62.6 / 22.8 / [3.79, 11.4, 6.9] / [9.25, 39.66, 3.86, 35.23] ms` | `touch_wait` `-20 %`, `pass_ms` max `60.5 → 56.5 ms`; `HostHeap::mirror` lock (#1) still ~40 ms peak |
+| `page residency` (go → end) | `7,090 → 26,021` up (+18,931; 0 seen-only), `1,152 → 3,610` down (+2,458), `7.3 → 28.1 s` moving (+20.8 s), `3,847 → 2,723 MB` free (min `2,455 MB`) | `6,780 → 25,147` up (+18,367; 0 seen-only), `995 → 3,257` down (+2,262), `7.0 → 26.8 s` moving (+19.8 s), `3,986 → 2,284 MB` free (min `2,003 MB`) | comparable streaming workload; `~2.0 GB` VRAM headroom maintained throughout |
+| driver `radv` moves (10 s lines sum) | `18,452` p / `873` c (`21.1 p/c`), settle `17,108 ms`, point `2,605 ms`, `71,853` GEM_VA, max hold `54.6 ms` | `18,471` p / `842` c (`21.9 p/c`), settle `16,572 ms`, point `2,559 ms`, `71,831` GEM_VA, max hold `47.3 ms` | matched workload, slightly cleaner flush peak (`-7.3 ms`) |
+| copies ≥ 1 s / refused / `stats: clock` gaps > 1.4 s | `0 / 0 / 0` | **`0 / 0 / 0`** (max gap `1.07 s`, `0` errors) | clean |
+
+What Stage 1 settled (and what remains):
+
+- **Clear streaming, visual, and frame-pacing win:** User confirmed visuals were "definitely very much improved." `written_to_shown` dropped **-69 % (`50.34 → 15.57 ms`, M4 `82.0 → 15.2 ms`, > 50 ms windows `12 → 1`)**, peak `due` queue dropped **-72 % (`28,587 → 7,999`)**, slots overwritten before upload dropped **-90 % (`2,815 → 277`)**, `"no room"` bursts dropped **-62 % (`285 → 107`)** with zero bursts for the first 2m 28s and zero stand-in drops (`vram` peaked at `88.5 %` < `94 %` cap), and every frame-time percentile improved (`norm@9500` `-0.24 / -0.57 ms`, `>=60 ms` rate `-20 %`, worst 2nd-half second `20.9 → 24.8 fps`, `1% low` `15.9 → 16.2 fps`).
+- **Where expectations differed:** `"no room"` did not drop all the way to `0` — one 8 s burst at `23:23:28–36` hit `102` updates because `used - free + targets_room_kept` briefly touched `90 %`, though `stand_in_room_lately()` held through it cleanly; `new_texture`/`sharper_level` rose `+5–6 ms` (absorbed by the `-34.8 ms` `written_to_shown` gain); `VRAM evicted` fell `-13.2 %` rather than collapsing because sustained `325–344 MB/s` high-speed driving still fills `>15 GB` over 4 minutes.
+- **Remaining visual issues observed by user (candidates for Stage 2):**
+  1. *Medium-distance textures turning green for up to ~1 s before becoming proper upon approaching:* correlates with `texture.rs:1796-1803` throttling partially-mapped re-reads to `30 frames` (~`0.87 s`), `away_to_upload` exponential backoff (`mean 325 ms`, `p90 < 500 ms`, `p99 < 8 s`), or `neutral()` / zeroed unmapped mips / `Kin::Moved`/`Kin::Sized` stand-ins (`65.5/frame`) during medium-to-close LOD transitions `[inference]`.
+  2. *Black/grey ground textures on new-area load:* fresh slots (`shown == 0`) or `address 0` views have no stand-in and show `neutral()` grey (`+171,954` slots in 4 min) or `null` black while large terrain/ground textures wait on unmapped pages (`not-all-mapped +43,737`, `no first page +3,585`, `after_memory 4,760 ms`, `part_to_whole 4,611 ms`, `away_to_upload 325 ms`) `[inference]`.
+  3. *Distant light flickers:* correlates with `lazy pages: REVEALED ON 1ST READ +2,838` (`RADV SHOWN WHEN READ +2,393`, distant buffers outside `VICTORY_ONWARD_MB=64`) and/or `VICTORY_SSBO_VECTORIZE` `[inference]`.
+
+
 
 
 

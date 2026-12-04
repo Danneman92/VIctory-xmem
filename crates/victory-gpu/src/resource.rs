@@ -1791,6 +1791,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     const WITHOUT_BUDGET: u64 = 4 << 30;
     let filled = KINDS[1].load(Relaxed);
+    if let Some([budget, ..]) = memory {
+        LAST_BUDGET.store(budget, Relaxed);
+    }
     let floor = texture_floor_bytes(memory.map(|[budget, ..]| budget));
     if filled < floor {
         return true;
@@ -1799,9 +1802,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         // What is kept for the render targets a world makes in its first
         // frame ([`targets_room_kept`]) counts as used.
         Some([budget, used, ..]) => {
-            used < budget / 100 * room_cap_percent()
+            used < budget / 100 * effective_room_cap_percent(budget)
                 && used.saturating_sub(crate::pool::texture_room()) + targets_room_kept()
-                    < budget / 100 * room_percent()
+                    < budget / 100 * effective_room_percent(budget)
         }
         None => filled < WITHOUT_BUDGET,
     }
@@ -1856,57 +1859,160 @@ pub(crate) fn targets_room_kept() -> u64 {
 
 /// [`room`] as it was at most a tenth of a second ago, for a question
 /// asked of many textures a frame ([`room`] asks the system each time).
+///
+/// Packs two booleans per 100 ms tick: bit 0 = [`room`] (new textures may grow
+/// the pool), bit 1 = [`stand_in_room`] (card is still below its hard cap so
+/// keeping an existing stand-in texture on a rewritten slot is safe).
 #[cfg(windows)]
-pub(crate) fn room_lately() -> bool {
+fn room_flags_lately() -> u64 {
     use std::sync::atomic::Ordering::Relaxed;
     // The tenth of a second of the last asking, counted from 1, and its
-    // answer in the lowest bit.
+    // two answer bits in the lowest two bits.
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tenth = crate::host::now_ms() / 100 + 1;
     let last = LAST.load(Relaxed);
-    if last >> 1 == tenth {
-        return last & 1 != 0;
+    if last >> 2 == tenth {
+        return last & 3;
     }
-    let room = room(crate::host::host().and_then(|h| h.video_memory()));
-    LAST.store((tenth << 1) | u64::from(room), Relaxed);
-    room
+    let memory = crate::host::host().and_then(|h| h.video_memory());
+    let open = room(memory);
+    let stand_in = stand_in_room(memory);
+    let flags = (u64::from(stand_in) << 1) | u64::from(open);
+    LAST.store((tenth << 2) | flags, Relaxed);
+    flags
+}
+
+/// Whether new host copies may grow the card's texture pool, cached per 100 ms.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) fn room_lately() -> bool {
+    room_flags_lately() & 1 != 0
+}
+
+/// Whether keeping an already-resident stand-in texture on a rewritten slot
+/// (which allocates no new VRAM) is safe, cached per 100 ms: true while VRAM
+/// stays under [`effective_room_cap_percent`], so soft admission pauses at
+/// [`effective_room_percent`] do not blank rewritten slots to grey/black.
+#[cfg(windows)]
+pub(crate) fn stand_in_room_lately() -> bool {
+    room_flags_lately() & 2 != 0
+}
+
+/// True when the card is below its hard cap ([`effective_room_cap_percent`]).
+#[cfg(windows)]
+pub(crate) fn stand_in_room(memory: Option<[u64; 4]>) -> bool {
+    match memory {
+        Some([budget, used, ..]) => used < budget / 100 * effective_room_cap_percent(budget),
+        None => true,
+    }
 }
 
 /// The share of the card's budget, in percent, up to which host copies of
-/// textures picked by index are made ([`room`]). At 90 about a
-/// tenth of the budget, 1,020 MB of 10,200, stays unused while thousands of
-/// textures wait (runs 170-174); the card copies of title buffers from
-/// 1 MiB up take 449 MB more of the card than before (941 against 492),
-/// and 94 gives the textures about that much back.
+/// textures picked by index are made ([`room`]). On cards with a DXGI budget
+/// of 16 GiB or more (e.g. 20-24 GB cards), `86%` leaves ~2.5 GiB idle while
+/// choking high-speed streaming and forcing heavy eviction churn; `90%` / `94%`
+/// still leaves ~1.1-1.8 GiB headroom below DXGI budget.
 #[cfg(windows)]
 const ROOM_PERCENT: u64 = 86;
+#[cfg(windows)]
+const ROOM_CAP_PERCENT: u64 = 92;
+#[cfg(windows)]
+const HIGH_VRAM_BUDGET: u64 = 16 << 30;
+#[cfg(windows)]
+const HIGH_VRAM_ROOM_PERCENT: u64 = 90;
+#[cfg(windows)]
+const HIGH_VRAM_ROOM_CAP_PERCENT: u64 = 94;
+
+/// Last DXGI local budget seen by [`room`] (bytes; 0 before first query).
+#[cfg(windows)]
+static LAST_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
+fn env_percent(name: &str) -> Option<u64> {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|percent| percent.clamp(50, 97))
+}
+
+#[cfg(windows)]
+fn room_percent_for(override_pct: Option<u64>, budget: u64) -> u64 {
+    override_pct.unwrap_or(if budget >= HIGH_VRAM_BUDGET {
+        HIGH_VRAM_ROOM_PERCENT
+    } else {
+        ROOM_PERCENT
+    })
+}
+
+#[cfg(windows)]
+fn room_cap_percent_for(override_pct: Option<u64>, budget: u64) -> u64 {
+    override_pct.unwrap_or(if budget >= HIGH_VRAM_BUDGET {
+        HIGH_VRAM_ROOM_CAP_PERCENT
+    } else {
+        ROOM_CAP_PERCENT
+    })
+}
+
+#[cfg(windows)]
+fn room_percent_override() -> Option<u64> {
+    static ON: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_percent("VICTORY_TEXTURE_ROOM_PERCENT"))
+}
+
+#[cfg(windows)]
+fn room_cap_percent_override() -> Option<u64> {
+    static ON: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_percent("VICTORY_TEXTURE_ROOM_CAP_PERCENT"))
+}
+
+/// Effective soft room line for `budget`: `VICTORY_TEXTURE_ROOM_PERCENT` if
+/// set, else `90` on >=16 GiB budgets and `86` below.
+#[cfg(windows)]
+pub(crate) fn effective_room_percent(budget: u64) -> u64 {
+    room_percent_for(room_percent_override(), budget)
+}
+
+/// Effective hard room cap for `budget`: `VICTORY_TEXTURE_ROOM_CAP_PERCENT` if
+/// set, else `94` on >=16 GiB budgets and `92` below.
+#[cfg(windows)]
+pub(crate) fn effective_room_cap_percent(budget: u64) -> u64 {
+    room_cap_percent_for(room_cap_percent_override(), budget)
+}
+
+/// Effective eviction line for `vram_plan_at`: follows `effective_room_percent`
+/// when `VICTORY_TEXTURE_KEEP=line` OR when `VICTORY_TEXTURE_ROOM_PERCENT` is
+/// unset (so >=16 GiB cards align eviction with their `90%` room line), else
+/// keeps the legacy `86%` line.
+#[cfg(windows)]
+pub(crate) fn effective_keep_line(budget: u64) -> u64 {
+    static FOLLOW_LINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let follow = *FOLLOW_LINE.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_KEEP").is_ok_and(|v| v.trim() == "line")
+    });
+    if follow || room_percent_override().is_none() {
+        effective_room_percent(budget)
+    } else {
+        ROOM_PERCENT
+    }
+}
 
 /// The card's memory in use, less the free space of texture blocks, under
 /// which [`room`] lets new textures be made: `VICTORY_TEXTURE_ROOM_PERCENT`
-/// (50 to 97), else [`ROOM_PERCENT`].
+/// (50 to 97), else `90` on >=16 GiB budgets and [`ROOM_PERCENT`] below.
 #[cfg(windows)]
 pub(crate) fn room_percent() -> u64 {
-    static ON: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| percent_from("VICTORY_TEXTURE_ROOM_PERCENT", ROOM_PERCENT))
+    effective_room_percent(LAST_BUDGET.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The card's memory in use, all of it, under which [`room`] lets new
-/// textures be made: `VICTORY_TEXTURE_ROOM_CAP_PERCENT` (50 to 97), else 92.
+/// textures be made: `VICTORY_TEXTURE_ROOM_CAP_PERCENT` (50 to 97), else `94`
+/// on >=16 GiB budgets and [`ROOM_CAP_PERCENT`] below.
 /// Past the budget the kernel does not refuse memory: it moves what does not
 /// fit to the PC's memory, which the card then reads over the bus. Raised,
 /// fewer textures wait; too high, frames stall at random.
 #[cfg(windows)]
 pub(crate) fn room_cap_percent() -> u64 {
-    static ON: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| percent_from("VICTORY_TEXTURE_ROOM_CAP_PERCENT", 92))
-}
-
-#[cfg(windows)]
-fn percent_from(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(default, |percent| percent.clamp(50, 97))
+    effective_room_cap_percent(LAST_BUDGET.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// For the card accounting line ([`card_accounting`]): the title texture
@@ -2495,7 +2601,15 @@ pub(crate) fn let_go_idle() {
                 .filter(|b| !b.draining)
                 .map(|b| crate::pool::BLOCK.saturating_sub(b.staying()))
                 .sum();
-            crate::host::vram_plan(budget, used, targets_room_kept(), coming_back, free, open)
+            crate::host::vram_plan_at(
+                budget,
+                used,
+                targets_room_kept(),
+                coming_back,
+                free,
+                open,
+                effective_keep_line(budget),
+            )
         }
         None => {
             let (idle_ms, room) = crate::host::vram_keep(0, 0);
@@ -5903,5 +6017,47 @@ float4 lit() : SV_Target { return 1.0; }
         println!(
             "placed copied: the view placed before the copy holds its blocks with the switch, not without"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn high_vram_room_lines_scale_with_budget() {
+        let gib = 1u64 << 30;
+        // Below 16 GiB DXGI budget: legacy 86 / 92 defaults.
+        assert_eq!(room_percent_for(None, 0), 86);
+        assert_eq!(room_percent_for(None, 12 * gib), 86);
+        assert_eq!(room_percent_for(None, 16 * gib - 1), 86);
+        assert_eq!(room_cap_percent_for(None, 12 * gib), 92);
+        assert_eq!(room_cap_percent_for(None, 16 * gib - 1), 92);
+        // At or above 16 GiB DXGI budget (e.g. RX 7900 XT 18,037 MB): 90 / 94.
+        assert_eq!(room_percent_for(None, 16 * gib), 90);
+        assert_eq!(room_percent_for(None, 18 * gib), 90);
+        assert_eq!(room_cap_percent_for(None, 16 * gib), 94);
+        assert_eq!(room_cap_percent_for(None, 18 * gib), 94);
+        // Explicit overrides always win on any budget.
+        assert_eq!(room_percent_for(Some(72), 18 * gib), 72);
+        assert_eq!(room_percent_for(Some(95), 12 * gib), 95);
+        assert_eq!(room_cap_percent_for(Some(88), 18 * gib), 88);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stand_in_room_holds_up_to_hard_cap() {
+        let gib = 1u64 << 30;
+        let mem = |budget_gib: u64, used_pct: u64| {
+            let budget = budget_gib * gib;
+            Some([budget, budget / 100 * used_pct, 0, 0])
+        };
+        assert!(stand_in_room(None));
+        // On a 20 GiB budget (cap 94%): stand-ins survive past the 90% soft line up to 93%.
+        assert!(stand_in_room(mem(20, 86)));
+        assert!(stand_in_room(mem(20, 90)));
+        assert!(stand_in_room(mem(20, 93)));
+        assert!(!stand_in_room(mem(20, 94)));
+        assert!(!stand_in_room(mem(20, 97)));
+        // On a 12 GiB budget (cap 92%): stand-ins survive past the 86% soft line up to 91%.
+        assert!(stand_in_room(mem(12, 86)));
+        assert!(stand_in_room(mem(12, 91)));
+        assert!(!stand_in_room(mem(12, 92)));
     }
 }

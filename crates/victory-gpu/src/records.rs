@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{
     AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
@@ -38,7 +38,7 @@ pub(crate) struct Canon {
     refs: Box<[AtomicU32]>,
     named: Box<[AtomicU32]>,
     shards: Box<[Shard]>,
-    free: Mutex<Vec<u32>>,
+    free: Mutex<VecDeque<u32>>,
     next: AtomicU32,
     cursor: AtomicU32,
 }
@@ -467,7 +467,7 @@ impl Canon {
             refs: cells(SLOTS),
             named: cells(SLOTS),
             shards: (0..SHARDS).map(|_| Shard::default()).collect(),
-            free: Mutex::new(Vec::new()),
+            free: Mutex::new(VecDeque::new()),
             next: AtomicU32::new(1),
             cursor: AtomicU32::new(1),
         }
@@ -514,7 +514,12 @@ impl Canon {
     }
 
     fn take(&self) -> u32 {
-        if let Some(slot) = self.free.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+        if let Some(slot) = self
+            .free
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+        {
             return slot;
         }
         let slot = self.next.fetch_add(1, AcqRel);
@@ -654,7 +659,10 @@ impl Canon {
             }
             self.host.mirror(slot, self.handle(slot), false);
             self.unclaim(slot);
-            self.free.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+            self.free
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(slot);
             STATS[FREED].fetch_add(1, Relaxed);
         }
     }

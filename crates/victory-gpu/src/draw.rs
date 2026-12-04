@@ -901,8 +901,12 @@ const INDEX_PASS_MS: u64 = 5;
 
 /// How long a pass on the thread of its own goes on before its list is
 /// closed for the next submission to take: what it uploaded then reaches
-/// the card, and the next pass follows at once.
+/// the card, and the next pass follows at once. When a streaming backlog
+/// accumulates (`on_time >= 256`), allow `OWN_PASS_BACKLOG_MS` per rider
+/// list on the dedicated background thread (zero cost on frame-recording
+/// threads).
 const OWN_PASS_MS: u64 = 4;
+const OWN_PASS_BACKLOG_MS: u64 = 8;
 
 /// The most of [`INDEX_PASS_MS`] that is saved up, in milliseconds.
 const INDEX_PASS_MOST_MS: u64 = 9;
@@ -3720,7 +3724,14 @@ impl State {
                 std::time::Duration::from_millis(ms),
                 SPENT.load(Ordering::Relaxed).saturating_add(bytes),
             ),
-            None => (std::time::Duration::from_millis(OWN_PASS_MS), per_frame),
+            None => (
+                std::time::Duration::from_millis(if on_time >= 256 {
+                    OWN_PASS_BACKLOG_MS
+                } else {
+                    OWN_PASS_MS
+                }),
+                per_frame,
+            ),
         };
         let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
         let bytes_at_most = if required {
