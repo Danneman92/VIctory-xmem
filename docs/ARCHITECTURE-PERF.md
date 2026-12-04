@@ -3341,5 +3341,36 @@ What the Stage 2 run should show, beside Stage 1 (`play-20261204-160342`) and `m
 | GPU hardware registers (`gpu-status.py`) | `q=0` ref: 85.7 % shading, 37.9 % `PARTIAL_FLUSH` | 87.6 % shading, 8.9 % idle, 38.6 % `PARTIAL_FLUSH` | shorter frame with high shading share; `sysfs power_w` slightly higher than 203 W [inference] |
 | visual correctness | clean | clean | clean (no stale/missing textures or buffers; cleaner window glass from wave32 + early-depth fixes) |
 
+### The run of Stage 2 (`play-20261204-164928`, go 15:55:43 UTC, `gpu-status-20261204-165729.txt`)
+
+**31.8 fps** mean / **31.4 fps** median, **31.57 ms** raw frame time at 8,585 draws (23 windows of 5 s), **worst-10 % window 29.3 fps**, **worst 5 s window 27.9 fps**, card busy **99.2 %** (`stats: clock`) / 95.1 % (`sysfs gpu_busy`, 205.9 W, 2,713 MHz), `run.conf` unchanged, zero `WARN`/`ERROR` lines, zero missing pipelines. Beside `main` (`play-20261204-002052`) and Stage 1 (`play-20261204-160342`), walk (W01–W12; W01–W11 before entering car at `15:56:41`) / drive (W13–W23), brought to 9,500 draws at 1.2 ms per 1,000 draws:
+
+| Figure | `main` (`-002052`) | Stage 1 (`-160342`) | Stage 2 (`-164928`) | Against Expected |
+|---|---|---|---|---|
+| frame time @ 9,500 draws, walk / drive (mean) | 31.23 / 35.37 ms | 31.26 / 35.30 ms (pre-crash) | **30.96** (W01–W11: **30.61**) / **34.54 ms** | **improved (-0.6 to -0.83 ms; OLS walk 31.21 → 30.46 ms)**, but smaller than the -2 to -6 ms expected |
+| frame time @ 9,500 draws, walk / drive (median) | 30.98 / 35.19 ms | 31.14 / 35.27 ms | **30.74** (W01–W11: **30.50**) / **34.39 ms** | **-0.48 to -0.80 ms vs `main`**, fastest run in the record |
+| worst 5 s window / worst-10 % window | 24.9 fps / — | 22.6 fps (26.6 pre-crash) / 25.3 fps | **27.9 fps / 29.3 fps** | **highest worst-window fps in the record** (note: lighter route, 8,585 vs 9,345 draws) |
+| `[8–10k draws]` / `[10–12k draws]` raw ms | 33.51 ms (9,132) / 33.07 ms (10,563) | 32.84 ms (9,063) / 35.05 ms (10,583) | **31.73 ms** (8,900, 16 w) / **31.81 ms** (11,727, W06) | consistent ~1–2 ms gain at matched draws |
+| walk long frames (56 s, 1,890 frames) | 35/38 `WHY_SYNC` s ≥ 50 ms | 1 ≥ 60 ms (0.06 %), 0 ≥ 80 ms, 19 ≥ 45 ms (1.07 %) | **1 ≥ 60 ms (61.5 ms, 0.05 %), 0 ≥ 80 ms, 15 ≥ 45 ms (0.79 %)** | **held** |
+| drive long frames (56 s, 1,773 frames) | — | 27 ≥ 60 ms (1.73 %, crash), 142 ≥ 45 ms (9.10 %) | **12 ≥ 60 ms (0.68 %), 3 ≥ 80 ms (0.17 %), 89 ≥ 45 ms (5.02 %)** | **improved** (the two ≥ 100 ms frames, 124.3 & 177.7 ms, were at `15:56:43`/`46` entering the car) |
+| `idle_behind_us_ms` (walk / drive); card busy | 0.11 / 0.63 ms; 99.60 / 97.54 % | 0.03 / 0.28 ms; 99.90 / 98.23 % | **0.03 / 0.34 ms; 99.86 / 98.47 %** | **held** |
+| `heaps' records` (`port_journal`) wait (mean / med) | 1.22 / 1.19 ms | 1.36 / 1.30 ms | **1.39 / 1.31 ms** | **held** (whole-record slot copy cost 0.0 ms) |
+| title barriers/frame (890 total); clamp batches | ~907; 168.5 | 821 (522 nar, 72 skip, 44 WAR, 158 full); 135.8 | 890 (568 nar, 73 skip, 53 WAR, 171 full, 9.3 cj); 142.1 (237.8 kept) | active |
+| `picked_textures` `longest_touch_wait_ms` (mean / max) | 13.22 / 31.75 ms | 9.07 / 30.67 ms | **3.56 / 33.14 ms** | **-73 % vs `main`** |
+| `picked_textures` settle / page_move / print_parts | 41.6 / 3.68 ms | 43.5 / 6.59 / 2.97 ms | **32.48 / 5.01 / 2.35 ms** | **settle -22 %** |
+| `texture_late` `written_to_shown` delta; > 50 ms intervals | 50.5 ms; 161, 152, 428 | 41.6 ms; 99.9, 65.1, 84.1, 291.3 | **16.14 ms** (185,277); **one** (`84.2 ms` at `15:57:01`) | **-68 % vs `main`, -61 % vs Stage 1** |
+| pages (go → end); driver moves | 5,590 up, 1,487 down; 5,882 p / 369 c (15.9 p/c, 7,596 ms); 1,816 MB free | 4,988 up, 1,077 down; 5,407 p / 275 c (19.7 p/c, 6,999 ms); 2,094 MB free | 4,867 up (0 seen-only), 958 down, 6.3 s moving; 4,366 p / 216 c (20.2 p/c, settle 5,149 ms); 2,083 MB free | |
+| driver flush max holds (10 s lines) | 3–51 ms, one 153 ms | 3.8–50.3 ms, one 69.9 ms | **4.3–41.0 ms** (none over 41 ms) | clean |
+| GPU registers (`gpu-status.py`, 100 s pure play) | `q=0` ref: 85.7 % shading, 9.6 % idle, 37.9 % `PARTIAL_FLUSH` | 87.6 % shading, 8.9 % idle, 38.6 % `PARTIAL_FLUSH`, `UTCL2_BUSY` 12.2 % | **86.1 % shading, 9.9 % idle, 38.9 % `PARTIAL_FLUSH`, `UTCL2_BUSY` 16.0 % (+3.8 %)**; `TA` 62.2 %, `TCP` 62.4 %, `GE` 38.3 %, `DB` 34.8 %, `SC` 33.5 % | `power_w` 203.4 → **205.9 W** (+2.5 W); `PARTIAL_FLUSH` unchanged |
+| copies ≥ 1 s / refused / `stats: clock` gaps > 1.4 s | 0 / 0 / 0 (max 1.08 s) | 0 / 0 / 0 (max 1.04 s) | **0 / 0 / 0 (max 1.04 s)** | clean |
+
+What this run settled:
+
+- **Clear net win across the board:** Combined Stage 1 + Stage 2 (`gpu-fill-v2`) delivers the best draw-normalized frame times in the record (**30.61–30.96 ms walk / 34.54 ms drive @ 9,500 draws**, vs `main` `31.23 / 35.37 ms`), the highest worst-window fps (**27.9 fps**, worst-10 % **29.3 fps**), virtual elimination of walk stutter (**1 frame ≥ 60 ms / 1,890**, 0 ≥ 80 ms, `idle_behind_us_ms` **0.03 ms**), and dramatic drops in texture latency (`written_to_shown` **50.5 → 16.14 ms**, `longest_touch_wait_ms` **13.22 → 3.56 ms**, `longest_settle_ms` **41.6 → 32.48 ms**).
+- **Where the expectation was wrong (and what it proves about the remaining ~30 ms):** We expected -2 to -6 ms from cutting static ACO latency by -37.6 % and SGPR spills by -37.5 %; the real gain was **~0.6–0.83 ms at 9,500 draws** (~1–2 ms at matched 8–12k draw buckets). Hardware registers explain why: `TA_BUSY` (62.2 %), `TCP_BUSY` (62.4 %), `GE_BUSY` (38.3 %), `DB_BUSY` (34.8 %), and `SC_BUSY` (33.5 %) barely moved, while **`UTCL2_BUSY` jumped +3.8 % (`12.2 → 16.0 %`)** and `ME_WAITING_ON_PARTIAL_FLUSH` held at **38.9 %**. Cutting scalar descriptor-setup SMEM/SALU and SGPR spills removed real overhead (speeding waves up enough to drive `UTCL2_BUSY` higher and shave ~0.8 ms), but the dominant ~30 ms floor on RX 7900 XT is **VMEM / texture-cache / address-translation latency (`TA`/`TCP`/`UTCL2`, 9 % `mem_busy` — latency-bound unified memory and shader VMEM reads, not scalar descriptor ALU) plus geometry/rasterization (`GE`/`PA`/`SC`/`DB`) behind the title's ~890 barriers/frame** [inference].
+- Note: `preparing_ms` on walk rose from 4.86 ms (`main`) → 5.31 ms (Stage 1) → 5.90 ms (Stage 2) while the frame stayed GPU-bound (`gpu_wait_ms` 13.64 ms); worth watching on CPU-heavy transitions (`15:56:43`/`46` entering the car spiked `preparing_ms` to 12.34 ms and `copy_ms` to 7.36 ms).
+- Visuals: user confirmed it looked stunning (clean image, wave32 + early-depth fixes in play). Fast-forwarded `main` onto `gpu-fill-v2` and pushed to `fork`.
+
+
 
 
