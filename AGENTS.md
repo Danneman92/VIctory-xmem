@@ -1,8 +1,10 @@
 # Working in this repository
 
-Fork of lobomfz/VIctory-xmem (remote `origin`; ours is `fork`). The work is frame rate on one machine (RX 7900 XT 20 GB, 2560x1440): stable fps, more fps, less hitching.
+Fork of lobomfz/VIctory-xmem (remote `origin`; personal fork `fork`). The work is frame rate on one machine (RX 7900 XT 20 GB, 2560x1440): stable fps, more fps, less hitching.
 
-`main` (`fork/main`) is this fork's own line, built for RDNA 3; upstream's `origin/main` is built for RDNA 4. The two differ by design: upstream's changes come in by cherry-pick ("Other people's changes"), and `main` is never merged with `origin/main`. Work goes on a branch off `main`, and `main` moves on to it (fast-forward) when a measured run has confirmed it and the user says so.
+`main` (`fork/main`) is the RDNA 2/3 line, built and measured on RX 7900 XT, and publishes upstream to **`origin/rdna2-3`**. Upstream's `origin/main` is the RDNA 4 line: its changes come in by cherry-pick ("Other people's changes") or on a separate merge branch, and `main` is never merged directly with `origin/main`. Work goes on a branch off `main`, fast-forwards `main` once a measured run confirms it and the user approves, and pushes to `fork/main` and `origin/rdna2-3` (`git push origin main:rdna2-3`).
+
+**Upstream push rule:** On `origin` (`lobomfz/VIctory-xmem`), push **ONLY** to `rdna2-3` (after user approval). **NEVER push to `origin/main` under any circumstance** (enforced locally by `.git/hooks/pre-push`).
 
 ## Start here
 
