@@ -323,7 +323,7 @@ pub(crate) fn asked_lod_scale() -> Option<f32> {
     asked("VICTORY_LOD_SCALE", 0.05..=1.0)
 }
 
-/// `VICTORY_SMALL_CULL=<t>`, 0.25 to 16 (the title's own 1.0; Hydra's
+/// `VICTORY_SMALL_CULL=<t>`, 0.25 to 128 (the title's own 1.0; Hydra's
 /// preset: 2.5, then 3.5).
 pub(crate) fn asked_small_cull() -> Option<f32> {
     asked("VICTORY_SMALL_CULL", 0.25..=128.0)
