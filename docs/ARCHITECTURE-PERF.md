@@ -3492,6 +3492,35 @@ What the Stage B run should show, beside Stage A (`play-20261204-183440` and `pl
 | `ExecuteCommandLists` / `full waits` / `preparing_ms` | 6.53–6.57 / 29.2–29.4 / 4.93–5.40 ms | unchanged (pure GPU shader-code change) |
 | visual correctness & errors | clean, 0 missing pipelines | clean (zero face tearing or corrupt geometry/buffers; 0 missing pipelines from warmed cache) |
 
+### The run of Stage B (`play-20261204-192136`, go 18:24:38 UTC, `samples-20261204-192136.csv`, `gpu-status-20261204-192623.txt`)
+
+`./run.sh warm` built **99,326 / 99,326** pipelines into the new key `native-shadow-bounds-1+cull-write-pages-1-6cee4edfd12ca2c9` in 468 s (median 7.0 ms, 0 bad, 0 refused, 0 crashes). Measured run on `084ba17`, `run.conf` unchanged: **34.3 fps mean / 34.3 fps median**, **29.44 / 29.20 ms** raw at **9,331 draws** (22 windows of 5 s), **worst-10 % window 30.3 fps** (highest in the record), **peak 5 s window 42.0 fps**, card busy 99.2 % (`stats: clock`) / 95.1 % (`sysfs gpu_busy`, 202.0 W, 2,734 MHz), 0 ERRORs, 0 missing pipelines. Beside Stage A Run 1 (`play-20261204-183440`) and Stage A Run 2 (`play-20261204-184351` + `gpu-status-20261204-184756.txt`):
+
+| Figure | Stage A Run 1 (`-183440`) | Stage A Run 2 (`-184351`) | Stage B (`-192136`) | Expected vs actual |
+|---|---|---|---|---|
+| raw fps (mean / med; worst-10 %; peak) | 34.5 / 35.5; 29.7; 39.0 (9,337 dr) | 33.2 / 32.9; 28.4; 39.5 (9,368 dr) | **34.3 / 34.3; 30.3; 42.0** (9,331 dr) | highest worst-10 % (`30.3`) & peak (`42.0`) |
+| frame time @ 9,500 draws, walk (mean / med; OLS) | 27.80 / 27.36 ms (27.61; 9,157 dr) | 27.89 / 27.77 ms (27.89; 9,516 dr) | **27.42 / 27.45 ms (27.41; 9,428 dr)** | expected -0.5 to -2.5 ms: **-0.38 ms vs A1 / -0.47 ms vs A2** (walk `gpu_wait_ms` `12.27 → 11.88 ms` despite +271 more draws) |
+| frame time @ 9,500 draws, drive (mean / med; OLS) | 31.23 / 31.35 ms (31.23; 9,517 dr) | 33.20 (pre-chase 32.40) ms | **32.31 / 32.25 ms (32.05; 9,215 dr)** | **did not beat A1** (+0.46 ms higher `prep` + +0.28 ms `copy` during drive streaming; `gpu_wait_ms` flat `12.41 → 12.39 ms`) |
+| every-second `stats: clock` (all / 1st half / 2nd half) | 29.56 / 27.51 / 31.62 ms | 30.53 / 28.18 / 32.84 ms | **29.45 / 27.48 / 31.41 ms** | slightly faster across all three slices |
+| walk long frames (53 s, 1,957 frames) | 0 ≥ 60 ms, max 56.6, 11 ≥ 45 ms (0.50 %) | 3 ≥ 60 ms (max 69.7) | **0 ≥ 60 ms, max 52.9, 4 ≥ 45 ms (0.20 %)** | cleanest walk tail in the record |
+| drive long frames (54 s, 1,755 frames) | 6 ≥ 60 ms, 1 ≥ 80 (84.4), 0 ≥ 100 | 9 ≥ 60 ms, 2 ≥ 100 (134.6, chase) | **10 ≥ 60 ms, 1 ≥ 80 (98.8), 0 ≥ 100** | zero ≥ 100 ms held |
+| `TA_BUSY` / `TCP_BUSY` (`gpu-status.py 100`) | — | 62.0 % / 62.7 % | **61.4 % / 62.2 %** | expected -2 to -8 %: **only -0.6 % / -0.5 %** |
+| `SPI_BUSY` / `active, shading` / `idle, no shading` | — | 85.3 % / 85.9 % / 10.4 % | **84.8 % / 85.4 % / 10.9 %** | shading -0.5 %, idle +0.5 % |
+| `UTCL2_BUSY` / `ME_WAITING_ON_PARTIAL_FLUSH` / `SDMA_BUSY` | — | 11.6 % / 36.5 % / 7.9 % | **15.2 % / 36.9 % / 8.2 %** | `PARTIAL_FLUSH` unchanged; `UTCL2_BUSY` rose +3.6 % (heavier pool 15 traffic: 19,027 vs 16,992 watched pages; shows 3–4 % route sensitivity) |
+| `ExecuteCommandLists` / `full waits` / `heaps' records` | 6.53 / 29.2 / 1.15 ms | 6.57 / 29.4 / 1.34 ms | **6.55 / 29.5 / 1.32 ms** | unchanged (as expected) |
+| `idle_behind_us_ms` (walk / drive; max) | 0.041 / 0.206 ms (max 1.02) | 0.019 / 0.259 ms (max 1.46) | **0.014 / 0.213 ms (max 0.84)** | held |
+| `page residency` (go → end); `radv` moves | 5,665 up, 1,361 down; 5,637 p / 333 c | 5,157 up, 1,154 down; 4,619 p / 231 c | **3,872 up (0 seen-only), 828 down, 5.1 s moving; 3,715 p / 183 c (20.3 p/c, settle 4,394 ms); 2,000 MB free** | clean (`1w` 2,199 + `5w` 710 MiB on 2 MiB VRAM) |
+| `picked_textures` touch / settle / page_move / lock #1 | 9.30 / 38.08 / 4.00 / med 0.41 ms | 2.40 / 37.68 / 4.71 / med 4.28 ms | **1.95 (med 0.00) / 35.67 / 5.11 / med 3.38 (max 6.43) ms** | clean (`print_parts` last `2.83,9.50,2.44`) |
+| `texture_late` `written_to_shown` delta; > 50 ms intervals | 31.82 ms; 3 (`70.8`, `107.4`, `223.7`) | 35.99 ms; 2 (`289.0`, `166.8`) | **21.48 ms (184,037); 2 (`88.1`, `59.2 ms`)** | clean |
+| copies ≥ 1 s / refused / `stats: clock` gaps > 1.4 s | 0 / 0 / 0 (max 1.05 s) | 0 / 0 / 0 (max 1.05 s) | **0 / 0 / 0 (max 1.04 s)** | clean |
+
+What Stage B settled (and where the expectation was wrong):
+
+- **Small real GPU win (~0.4 ms on walk), much smaller than the -30.75 % static VMEM count suggested:** Walk @ 9,500 draws reached a new best (**27.42 ms mean / 27.41 ms OLS**, walk `gpu_wait_ms` dropped `12.27 → 11.88 ms` despite +271 more draws, worst-10 % window hit **30.3 fps**, peak window **42.0 fps**, walk frames ≥ 45 ms fell from 11 to 4), while drive stayed within run-to-run streaming noise (`gpu_wait_ms` flat `12.41 → 12.39 ms`, raw frame time offset by +0.74 ms higher `prep`+`copy`).
+- **Why `TA_BUSY` / `TCP_BUSY` only moved `-0.6 % / -0.5 %` (expectation wrong):** Vectorizing `buffer_load_dword` to `x2`/`x3`/`x4` cuts VMEM instruction issue count by 43.8 % and shader code size by 4.3 %, but transfers the same payload bytes through `TCP`/`L2`, and pixel-shader `image_sample_*` texture filtering/bandwidth (unchanged) still dominates `TA`/`TCP` busy cycles `[inference]`.
+- **Silicon bottleneck map after Stage A + B (`perf-v3`):** Combined over Stage 2 (`d639d58`), walk @ 9,500 draws dropped **30.96 → 27.42 ms (-3.54 ms, +12.9 % faster)** and drive dropped **34.54 → 31.23–32.31 ms (~-2.5 to -3.3 ms)**. Remaining GPU wall is `TA_BUSY` 61.4 % / `TCP_BUSY` 62.2 % (texture sampling & cache bandwidth), `ME_WAITING_ON_PARTIAL_FLUSH` 36.9 % (in-frame render-pass/UAV barrier drains), and `idle, no shading` 10.9 % (coinciding with `SDMA_BUSY` 8.2 % / `QU_STALLED_ON_EOP` 14.6 %).
+
+
 
 
 
