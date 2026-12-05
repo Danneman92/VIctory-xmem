@@ -2661,9 +2661,6 @@ fn move_out(waited: &[usize], budget: u64) {
             if !fills(&r.desc) || !r.host.placed.load(Relaxed) || crate::texture::host_wrote(at) {
                 continue;
             }
-            if !crate::texture::gpu_mapped(r.data().cast_const(), 1) {
-                continue;
-            }
             let Ok(mut made) = r.host.made.try_lock() else {
                 continue;
             };
@@ -2671,6 +2668,9 @@ fn move_out(waited: &[usize], budget: u64) {
                 twin.is_none() && host.piece.is_some_and(|p| waited.contains(&p.block()))
             });
             if !inside {
+                continue;
+            }
+            if !crate::texture::gpu_mapped(r.data().cast_const(), 1) {
                 continue;
             }
             // Under the lock, as in `want_level`.
@@ -2729,6 +2729,24 @@ fn desc_bytes_from(desc: &ResourceDesc, first: u32) -> Option<u64> {
     Some(layout.bytes_from(read_from(layout, first)).min(whole))
 }
 
+/// Whether a placed texture at `addr` with `desc` and host copy `base` has
+/// zero mapped bytes left in guest RAM (`Backing::Gone`). Fast-paths mapped
+/// textures in O(log V) via `um::resident` / `inplace::shown_bytes` before
+/// computing layout extents or querying the kernel.
+#[cfg(windows)]
+fn backing_gone_raw(addr: usize, desc: &ResourceDesc, base: u32) -> bool {
+    if addr == 0 {
+        return false;
+    }
+    if crate::um::resident(addr, 1)
+        || crate::inplace::shown_bytes(addr, 1).is_some_and(|n| n > 0)
+    {
+        return false;
+    }
+    let bytes = desc_bytes_from(desc, base).unwrap_or(0);
+    bytes > 0 && crate::texture::mapped_bytes(addr as *const u8, bytes as usize) == 0
+}
+
 /// Whether `r`'s placed title backing memory for `host` has zero mapped bytes
 /// left in guest RAM (`Backing::Gone`).
 #[cfg(windows)]
@@ -2737,12 +2755,7 @@ fn backing_gone(r: &Resource, host: &HostTexture) -> bool {
     if !r.host.placed.load(Relaxed) || !fills(&r.desc) {
         return false;
     }
-    let addr = r.data();
-    if addr.is_null() {
-        return false;
-    }
-    let bytes = desc_bytes_from(&r.desc, host.base).unwrap_or(0);
-    bytes > 0 && crate::texture::mapped_bytes(addr.cast_const(), bytes as usize) == 0
+    backing_gone_raw(r.data() as usize, &r.desc, host.base)
 }
 
 /// Proactive unmapped-backing evictions below the pressure line (count, bytes).
@@ -2750,13 +2763,15 @@ fn backing_gone(r: &Resource, host: &HostTexture) -> bool {
 static GONE_EVICTED: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
-/// Like [`take_idle`], but reclaims placed filled textures whose guest backing
-/// memory is completely unmapped (`mapped_bytes == 0`) once idle >= 15 s, even
-/// below the VRAM pressure line where live copies stay for 10 minutes.
 #[cfg(windows)]
-fn take_gone(at: usize, age: u64) -> Option<std::sync::Arc<HostTexture>> {
+const GONE_IDLE_MS: u64 = 15_000;
+
+/// Fast in-lock check for [`take_gone_verified`]: returns `(addr, base, desc)`
+/// if `at` is an idle placed filled texture eligible for an out-of-lock
+/// [`backing_gone_raw`] probe.
+#[cfg(windows)]
+fn gone_candidate(at: usize) -> Option<(usize, u32, ResourceDesc)> {
     use std::sync::atomic::Ordering::Relaxed;
-    const GONE_IDLE_MS: u64 = 15_000;
     // SAFETY: caller holds `textures()`.
     let r = unsafe { &*(at as *const Resource) };
     let used = r.host.used.load(Relaxed);
@@ -2768,13 +2783,54 @@ fn take_gone(at: usize, age: u64) -> Option<std::sync::Arc<HostTexture>> {
     {
         return None;
     }
+    let addr = r.data() as usize;
+    if addr == 0 {
+        return None;
+    }
+    let made = r.host.made.try_lock().ok()?;
+    if !sole_idle(r, &made, GONE_IDLE_MS) {
+        return None;
+    }
+    let (h, _) = made.as_ref()?;
+    Some((addr, h.base, r.desc))
+}
+
+/// Evicts a placed filled texture previously verified as [`backing_gone_raw`]
+/// outside `textures()`, re-checking `sole_idle` and `(addr, base)` under the
+/// resource lock.
+#[cfg(windows)]
+fn take_gone_verified(
+    at: usize,
+    addr: usize,
+    base: u32,
+    age: u64,
+) -> Option<std::sync::Arc<HostTexture>> {
+    use std::sync::atomic::Ordering::Relaxed;
+    // SAFETY: caller holds `textures()`.
+    let r = unsafe { &*(at as *const Resource) };
+    let used = r.host.used.load(Relaxed);
+    if used == 0
+        || !fills(&r.desc)
+        || !r.host.placed.load(Relaxed)
+        || r.data() as usize != addr
+        || !crate::host::long_ago(used, GONE_IDLE_MS, IDLE_FRAMES)
+        || crate::texture::host_wrote(at)
+    {
+        return None;
+    }
+    // Cheap re-check in case guest memory was remapped between passes.
+    if crate::um::resident(addr, 1)
+        || crate::inplace::shown_bytes(addr, 1).is_some_and(|n| n > 0)
+    {
+        return None;
+    }
     let (host, _) = {
         let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
         if !sole_idle(r, &made, GONE_IDLE_MS) {
             return None;
         }
         let (h, _) = made.as_ref()?;
-        if !backing_gone(r, h) {
+        if h.base != base {
             return None;
         }
         let cost = h.bytes;
@@ -2803,43 +2859,73 @@ fn take_gone(at: usize, age: u64) -> Option<std::sync::Arc<HostTexture>> {
     Some(host)
 }
 
+/// True when the coarse mip tail `[addr, addr + rest)` is fully mapped while
+/// the sharper top mips within `[addr, addr + bytes)` are no longer fully
+/// mapped. Uses `inplace::shown_bytes` (zero syscalls) for streamed physical
+/// views before falling back to `gpu_mapped`.
+#[cfg(windows)]
+fn top_mips_unmapped(addr: usize, rest: u64, bytes: u64) -> bool {
+    if addr == 0 || bytes <= rest {
+        return false;
+    }
+    if let Some(coarse) = crate::inplace::shown_bytes(addr, rest as usize) {
+        if coarse < rest {
+            return false;
+        }
+        return crate::inplace::shown_bytes(addr, bytes as usize).is_some_and(|all| all < bytes);
+    }
+    let ptr = addr as *const u8;
+    crate::texture::gpu_mapped(ptr, rest as usize)
+        && !crate::texture::gpu_mapped(ptr, bytes as usize)
+}
+
+/// Pure geometry/size check for [`title_excess`] given a pre-looked-up `first`
+/// viewed mip level (no locks or syscalls). Returns `(base, without, rest, bytes)`.
+#[cfg(windows)]
+fn title_excess_plan(
+    desc: &ResourceDesc,
+    host_base: u32,
+    host_bytes: u64,
+    first: u32,
+) -> Option<(u32, u64, u64, u64)> {
+    const TEXTURE_2D: u32 = 3;
+    if first <= host_base
+        || !fills(desc)
+        || desc.dimension != TEXTURE_2D
+        || desc.depth_or_array_size != 1
+        || desc.mip_levels <= 1
+        || desc.sample_count > 1
+        || host_bytes < (64 << 10)
+    {
+        return None;
+    }
+    let base = base_level(desc, first);
+    if base <= host_base {
+        return None;
+    }
+    let without = footprint(&desc.from_level(base))?.size;
+    let saved = host_bytes.saturating_sub(without);
+    if saved < (64 << 10) || without.saturating_mul(2) > host_bytes {
+        return None;
+    }
+    let bytes = desc_bytes_from(desc, host_base)?;
+    let rest = desc_bytes_from(desc, base)?;
+    (bytes > rest).then_some((base, without, rest, bytes))
+}
+
 /// If `host` holds top mip levels that the title no longer views (`first_viewed`)
 /// AND has already unmapped from guest memory while keeping coarse mips mapped,
 /// returns `(new_base, new_bytes)` when shrinking saves >= 64 KiB and >= 50%.
 #[cfg(windows)]
 fn title_excess(r: &Resource, host: &HostTexture) -> Option<(u32, u64)> {
     use std::sync::atomic::Ordering::Relaxed;
-    const TEXTURE_2D: u32 = 3;
-    if !r.host.placed.load(Relaxed)
-        || !fills(&r.desc)
-        || r.desc.dimension != TEXTURE_2D
-        || r.desc.depth_or_array_size != 1
-        || r.desc.mip_levels <= 1
-        || r.desc.sample_count > 1
-        || host.bytes < (64 << 10)
-    {
+    if !r.host.placed.load(Relaxed) {
         return None;
     }
-    let first = crate::descriptor::host::first_viewed(r.data() as u64)
-        .filter(|&first| first > host.base)?;
-    let base = base_level(&r.desc, first);
-    if base <= host.base {
-        return None;
-    }
-    let bytes = desc_bytes_from(&r.desc, host.base)?;
-    let rest = desc_bytes_from(&r.desc, base)?;
-    if bytes <= rest {
-        return None;
-    }
-    let addr = r.data().cast_const();
-    if !crate::texture::gpu_mapped(addr, rest as usize)
-        || crate::texture::gpu_mapped(addr, bytes as usize)
-    {
-        return None;
-    }
-    let without = footprint(&r.desc.from_level(base))?.size;
-    let saved = host.bytes.saturating_sub(without);
-    (saved >= (64 << 10) && without.saturating_mul(2) <= host.bytes).then_some((base, without))
+    let addr = r.data() as usize;
+    let first = crate::descriptor::host::first_viewed(addr as u64)?;
+    let (base, without, rest, bytes) = title_excess_plan(&r.desc, host.base, host.bytes, first)?;
+    top_mips_unmapped(addr, rest, bytes).then_some((base, without))
 }
 
 /// Held textures shrunk after the title unmapped their top mips (count, bytes saved).
@@ -2858,6 +2944,7 @@ fn shrink_held(most: u64) {
     const INTERVAL_MS: u64 = 1_000;
     const SETTLE_MS: u64 = 1_000;
     const CHUNK: usize = 512;
+    const TEXTURE_2D: u32 = 3;
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static SEEN: std::sync::LazyLock<std::sync::Mutex<HashMap<usize, (u32, u64)>>> =
         std::sync::LazyLock::new(Default::default);
@@ -2866,8 +2953,17 @@ fn shrink_held(most: u64) {
         return;
     }
     LAST.store(now, Relaxed);
+    // Snapshot every viewed texture with first_viewed > 0 in a single lock pass
+    // over PLACED_SPANS instead of acquiring it per texture under `textures()`.
+    let viewed = crate::descriptor::host::first_viewed_positive();
+    if viewed.is_empty() {
+        SEEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        return;
+    }
     let members: Vec<usize> = sweep_members().iter().copied().collect();
-    let mut candidates: Vec<(u64, usize, u32, u64)> = Vec::new();
+    // Phase 1 (under `textures()`, zero syscalls): collect viewed textures whose
+    // geometry would save >= 64 KiB and >= 50%.
+    let mut to_probe: Vec<(usize, usize, u32, u64, u64, u64, u64)> = Vec::new();
     for chunk in members.chunks(CHUNK) {
         let all = textures();
         for &at in chunk {
@@ -2877,10 +2973,20 @@ fn shrink_held(most: u64) {
             // SAFETY: `all` (`textures()`) is held and contains `at`.
             let r = unsafe { &*(at as *const Resource) };
             if r.host.used.load(Relaxed) == 0
-                || !fills(&r.desc)
                 || !r.host.placed.load(Relaxed)
-                || crate::texture::host_wrote(at)
+                || r.desc.dimension != TEXTURE_2D
+                || r.desc.depth_or_array_size != 1
+                || r.desc.mip_levels <= 1
+                || r.desc.sample_count > 1
+                || !fills(&r.desc)
             {
+                continue;
+            }
+            let addr = r.data() as u64;
+            let Some(&first) = viewed.get(&addr) else {
+                continue;
+            };
+            if crate::texture::host_wrote(at) {
                 continue;
             }
             let Ok(made) = r.host.made.try_lock() else {
@@ -2889,12 +2995,30 @@ fn shrink_held(most: u64) {
             let Some((host, twin)) = made.as_ref() else {
                 continue;
             };
-            if twin.is_some() {
+            if twin.is_some() || first <= host.base || host.bytes < (64 << 10) {
                 continue;
             }
-            if let Some((base, without)) = title_excess(r, host) {
-                candidates.push((host.bytes.saturating_sub(without), at, base, without));
+            if let Some((base, without, rest, bytes)) =
+                title_excess_plan(&r.desc, host.base, host.bytes, first)
+            {
+                to_probe.push((
+                    at,
+                    addr as usize,
+                    base,
+                    host.bytes.saturating_sub(without),
+                    without,
+                    rest,
+                    bytes,
+                ));
             }
+        }
+    }
+    // Phase 2 (outside `textures()`, zero locks held): check whether top mips
+    // are actually unmapped while coarse mips remain mapped.
+    let mut candidates: Vec<(u64, usize, u32, u64)> = Vec::new();
+    for (at, addr, base, saved, without, rest, bytes) in to_probe {
+        if top_mips_unmapped(addr, rest, bytes) {
+            candidates.push((saved, at, base, without));
         }
     }
     let settled: Vec<(u64, usize, u32)> = {
@@ -3194,6 +3318,7 @@ pub(crate) fn let_go_idle() {
         let mut visited = 0usize;
         let mut idx = if start_idx >= members.len() { 0 } else { start_idx };
         let total_members = members.len();
+        let mut check_gone: Vec<(usize, usize, u32, ResourceDesc)> = Vec::new();
         while visited < part && visited < total_members {
             let take = CHUNK.min(part - visited).min(total_members - visited);
             let all = textures();
@@ -3206,14 +3331,33 @@ pub(crate) fn let_go_idle() {
                 visited += 1;
                 looked += 1;
                 cursor = at.saturating_add(1);
+                if !all.contains(&at) {
+                    continue;
+                }
+                if let Some(host) = take_idle(at, idle_ms, age, &mut 0) {
+                    gone(host, at, 2);
+                } else if let Some((addr, base, desc)) = gone_candidate(at) {
+                    check_gone.push((at, addr, base, desc));
+                }
+            }
+            drop(all);
+        }
+        // Probe guest mappings completely outside `textures()` so `picked_textures`
+        // never waits behind VirtualQuery/QueryWorkingSetEx checks.
+        let confirmed_gone: Vec<(usize, usize, u32)> = check_gone
+            .into_iter()
+            .filter(|&(_, addr, base, ref desc)| backing_gone_raw(addr, desc, base))
+            .map(|(at, addr, base, _)| (at, addr, base))
+            .collect();
+        for chunk in confirmed_gone.chunks(128) {
+            let all = textures();
+            for &(at, addr, base) in chunk {
                 if all.contains(&at)
-                    && let Some(host) =
-                        take_idle(at, idle_ms, age, &mut 0).or_else(|| take_gone(at, age))
+                    && let Some(host) = take_gone_verified(at, addr, base, age)
                 {
                     gone(host, at, 2);
                 }
             }
-            drop(all);
         }
         if part == PART {
             FROM.store(if idx == 0 { 0 } else { cursor }, Relaxed);

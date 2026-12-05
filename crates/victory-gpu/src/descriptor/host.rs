@@ -260,6 +260,22 @@ pub(crate) fn first_viewed(start: u64) -> Option<u32> {
         .min()
 }
 
+/// Snapshot of every currently viewed placed texture start address whose lowest
+/// viewed mip level across all view heaps is `> 0`. Acquires `PLACED_SPANS` and
+/// each heap's `Spans` lock once instead of per texture.
+pub(crate) fn first_viewed_positive() -> std::collections::HashMap<u64, u32> {
+    let mut out = std::collections::HashMap::new();
+    let heaps = PLACED_SPANS.lock().unwrap_or_else(|e| e.into_inner());
+    for spans in heaps.iter().filter_map(std::sync::Weak::upgrade) {
+        spans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .collect_first_viewed(&mut out);
+    }
+    out.retain(|_, &mut first| first > 0);
+    out
+}
+
 /// Where the placed textures start whose host copy changed for one with
 /// more levels since a texture pass last took them
 /// ([`HostHeap::texture_views_remade`]).
@@ -667,6 +683,22 @@ impl Spans {
             .filter_map(|slot| self.first.get(slot))
             .map(|&(first, _)| first)
             .min()
+    }
+
+    /// Merges the lowest viewed mip level of every texture in `self` into `out`.
+    fn collect_first_viewed(&self, out: &mut std::collections::HashMap<u64, u32>) {
+        for (&start, (_, slots)) in &self.by_start {
+            if let Some(first) = slots
+                .iter()
+                .filter_map(|slot| self.first.get(slot))
+                .map(|&(first, _)| first)
+                .min()
+            {
+                out.entry(start)
+                    .and_modify(|prev| *prev = (*prev).min(first))
+                    .or_insert(first);
+            }
+        }
     }
 
     /// The slots that hold a view of the texture at `start`.
@@ -6649,5 +6681,27 @@ mod tests {
         assert!(heap.note_buffer(2, Some(&view(128)), false).is_empty());
         assert!(heap.note_buffer(1, None, false).is_empty());
         assert!(heap.note_buffer(2, None, false).is_empty());
+    }
+
+    #[test]
+    fn collect_first_viewed_merges_min_across_heaps() {
+        let mut a = Spans::default();
+        let mut b = Spans::default();
+        // Texture 0x1000: mip 0 in heap A, mip 2 in heap B -> global min is 0 (filtered out).
+        a.by_start.insert(0x1000, (0x2000, [1].into_iter().collect()));
+        a.shows(1, 0, 0x2000);
+        b.by_start.insert(0x1000, (0x2000, [2].into_iter().collect()));
+        b.shows(2, 2, 0x2000);
+        // Texture 0x4000: mip 3 in heap A, mip 2 in heap B -> global min is 2.
+        a.by_start.insert(0x4000, (0x5000, [3].into_iter().collect()));
+        a.shows(3, 3, 0x5000);
+        b.by_start.insert(0x4000, (0x5000, [4].into_iter().collect()));
+        b.shows(4, 2, 0x5000);
+        let mut out = std::collections::HashMap::new();
+        a.collect_first_viewed(&mut out);
+        b.collect_first_viewed(&mut out);
+        out.retain(|_, &mut first| first > 0);
+        assert_eq!(out.get(&0x1000), None);
+        assert_eq!(out.get(&0x4000), Some(&2));
     }
 }
