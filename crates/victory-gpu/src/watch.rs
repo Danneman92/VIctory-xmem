@@ -1832,6 +1832,25 @@ pub(crate) fn retire(at: usize) -> bool {
     crate::um::lazy::retire(at)
 }
 
+/// Like [`retire`], for one-time promotion of demand-VRAM chunks: also retires
+/// pages guarded by write-watch (`PROTECTED`) under their block claims so
+/// watched textures in `1w`/`5w` do not permanently block promotion. Still
+/// defers while a kernel read/write (`g.kernel`) is active on the page.
+pub(crate) fn retire_guarded(at: usize) -> bool {
+    const K64: usize = 64 << 10;
+    let (first, last) = (at / BLOCK, (at + K64).div_ceil(BLOCK));
+    let g = guards_shared(Site::Retire);
+    if g.kernel.iter().any(|&(a, b)| a < last && first < b) {
+        return false;
+    }
+    if PROTECTED.any(first, last) {
+        let blocks: Vec<usize> = (first..last).collect();
+        let _claims = Claims::wait_for(&blocks);
+        return crate::um::lazy::retire(at);
+    }
+    crate::um::lazy::retire(at)
+}
+
 pub(crate) fn written_through(at: usize, len: usize) {
     if len == 0 {
         return;

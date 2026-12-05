@@ -1001,6 +1001,18 @@ pub(crate) fn host_wrote(resource: usize) -> bool {
         .is_some_and(|set| set.contains(&resource))
 }
 
+/// One-lock snapshot of all resources the host GPU wrote (`HOST_WRITTEN`), for
+/// background sweeps (`move_out`, `shrink_held`) so they do not lock
+/// `HOST_WRITTEN` per texture across tens of thousands of members.
+pub(crate) fn host_written_snapshot() -> std::collections::HashSet<usize> {
+    HOST_WRITTEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The title released a resource.
 pub(crate) fn forget(resource: usize) {
     let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());

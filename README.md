@@ -404,6 +404,7 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `VICTORY_POOL_MOVE=0` | On by default (`1`): relocate live textures out of sparse/draining 64 MiB texture blocks so fragmented heaps empty and return to the driver (`VICTORY_POOL_MOVE_MB`, default `128`, sets the pressure budget). Set to `0` to disable |
 | `VICTORY_PLACED_COPIED=1` | A GPU copy into a texture also goes into the views the title placed over it before (baked prints, tattoos, make-up). Off by default |
 | `VICTORY_DIRECT_ALIAS=0` | Disable zero-copy `R32_UINT` / `R32_TYPELESS` → `R9G9B9E5_SHAREDEXP` relaxed format casting (`CreateCommittedResource3`) and fall back to duplicate host alias textures + copies. On by default when the driver supports it |
+| `VICTORY_DEMAND_VRAM=0` | Disable demand-promoted VRAM for large write-combined unified-memory pools (`1w` at 2 MiB huge-page chunks, `5w` at 64 KiB physical pages — starting in system RAM and promoting only GPU-read pages to VRAM) and fall back to monolithic static VRAM (`VICTORY_STATIC_VRAM`). On by default |
 | `NOSAM=1` | RADV keeps its command buffers and uploads in system memory (`RADV_PERFTEST=nosam`). Off by default: the picture flickers less without it |
 | `KEEP_FREE=<MiB>` | RAM left to the system when the game's memory cap is set (8192) |
 | `MUTE=1` | No sound |

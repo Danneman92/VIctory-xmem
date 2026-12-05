@@ -246,6 +246,23 @@ fn back(at: usize, size: usize, combined: bool) {
         victory_gpu::um::refuse();
         return;
     };
+    if combined && victory_gpu::um::is_demand_pool(id) {
+        if victory_gpu::um::lazy::bind_committed(id, 0, size, at).unwrap_or(false) {
+            BACKED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(at, (size, id));
+            return;
+        }
+        tracing::warn!(
+            at = format_args!("{at:#x}"),
+            size,
+            "unified memory: demand-promoted committed pool could not bind lazily; copies there as before"
+        );
+        victory_gpu::um::pool_gone(id);
+        victory_gpu::um::refuse();
+        return;
+    }
     if !victory_gpu::um::alias(id, 0, size, at) {
         tracing::warn!(
             at = format_args!("{at:#x}"),
@@ -267,7 +284,9 @@ fn unback(at: usize) {
     let Some((size, id)) = BACKED.lock().unwrap_or_else(|e| e.into_inner()).remove(&at) else {
         return;
     };
-    victory_gpu::um::unalias(at, size);
+    if victory_gpu::um::lazy::unbind(at, size).is_none() {
+        victory_gpu::um::unalias(at, size);
+    }
     victory_gpu::um::pool_gone(id);
 }
 

@@ -10,11 +10,21 @@ use windows_sys::Win32::System::Memory as mem;
 use crate::inplace::Placed;
 
 mod cpu_reservation;
+pub(crate) mod demand;
 pub mod lazy;
 pub(crate) mod residency;
-pub use residency::{WindowHold, hold_window, window_written};
+pub use residency::window_written;
 pub(crate) use cpu_reservation::{cpu_ask, cpu_pointer};
 pub(crate) use residency::Reader;
+
+pub struct WindowHold(
+    #[allow(dead_code)] residency::WindowHold,
+    #[allow(dead_code)] demand::WindowHold,
+);
+
+pub fn hold_window(at: usize, len: usize) -> WindowHold {
+    WindowHold(residency::hold_window(at, len), demand::hold_window(at, len))
+}
 
 const K64: usize = 64 << 10;
 
@@ -49,6 +59,7 @@ const PLACE: u32 = 0x0400_0000;
 const ON_CARD: u32 = 0x0200_0000;
 const USAGE: u32 = 0x0100_0000;
 const REPLICA: u32 = 0x0080_0000;
+const NOACCESS: u32 = 0x0040_0000;
 const STRIDE: usize = 2 << 30;
 const CHUNK: usize = 0xf000_0000;
 
@@ -197,6 +208,7 @@ struct Pool {
     vram: bool,
     paged: bool,
     card: bool,
+    demand: bool,
     memory: u64,
     window: usize,
     bytes: u64,
@@ -292,7 +304,9 @@ fn static_window_on_card(at: usize, len: usize) -> bool {
 /// Whether any page in `[at, at + len)` of a pool window currently resides on
 /// the card (either in a static contiguous VRAM pool or in a paged pool).
 pub fn window_on_card(at: usize, len: usize) -> bool {
-    static_window_on_card(at, len) || residency::window_on_card(at, len)
+    static_window_on_card(at, len)
+        || residency::window_on_card(at, len)
+        || demand::window_on_card(at, len)
 }
 
 const CARD_KEPT_FOR_HOST: u64 = 12 << 30;
@@ -820,6 +834,10 @@ impl Um {
     }
 
     fn paged(&self, bytes: u64, card: bool) -> Option<usize> {
+        self.paged_grain(bytes, K64 as u64, card)
+    }
+
+    fn paged_grain(&self, bytes: u64, grain: u64, card: bool) -> Option<usize> {
         let alias = AliasInfo {
             kind: MEMORY_ALIAS_INFO_RADV,
             next: std::ptr::null(),
@@ -832,7 +850,7 @@ impl Um {
             next: (&raw const alias).cast(),
             flags: 0,
             memory: self.anchor,
-            offset: K64 as u64,
+            offset: grain,
             size: bytes,
         };
         let mut out = std::ptr::null_mut();
@@ -840,6 +858,7 @@ impl Um {
         if made != 0 || out.is_null() {
             tracing::warn!(
                 mb = bytes >> 20,
+                grain,
                 card,
                 result = made,
                 "unified memory: the driver gave no pool of pages"
@@ -982,7 +1001,11 @@ impl Um {
     }
 
     fn free_pool(&self, pool: &Pool, id: usize) {
-        if pool.paged {
+        if pool.demand {
+            let card = demand::closed(id);
+            LIVE_VRAM.fetch_sub(card, Ordering::Relaxed);
+            self.paged_gone(pool.window);
+        } else if pool.paged {
             let card =
                 residency::closed(id).unwrap_or(if pool.card { pool.bytes } else { 0 });
             LIVE_VRAM.fetch_sub(card, Ordering::Relaxed);
@@ -1239,23 +1262,50 @@ pub fn require() {
     }
 }
 
+/// Whether pool `id` uses demand-promoted 2 MiB VRAM chunks (starts in RAM
+/// and promotes individual 2 MiB chunks to 2 MiB-aligned VRAM on GPU read).
+pub fn is_demand_pool(id: u32) -> bool {
+    let Some(um) = get() else {
+        return false;
+    };
+    um.state()
+        .pools
+        .get(id as usize)
+        .and_then(Option::as_ref)
+        .is_some_and(|p| p.demand)
+}
+
 pub fn pool(bytes: u64, combined: bool, paged: bool) -> Option<(u32, usize)> {
     let um = get()?;
-    let static_card = combined && paged && static_vram_on() && um.static_card_room(bytes);
-    let (memory, window, vram, paged) = if static_card
-        && let Some((memory, window)) = um.card_memory(bytes)
+    let use_demand = combined
+        && paged
+        && demand::on()
+        && bytes >= demand::MIN_POOL_BYTES
+        && bytes.is_multiple_of(K64 as u64)
+        && um.paging()
+        && um.vram.is_some();
+    let static_card =
+        !use_demand && combined && paged && static_vram_on() && um.static_card_room(bytes);
+    let (memory, window, vram, paged, is_demand) = if use_demand
+        && let Some(window) = um.paged_grain(bytes, demand::CHUNK_2M as u64, false)
     {
+        tracing::info!(
+            mb = bytes >> 20,
+            "unified memory: write-combined pool backed by demand-promoted 2 MiB VRAM chunks (starts in RAM)"
+        );
+        (0, window, false, true, true)
+    } else if static_card && let Some((memory, window)) = um.card_memory(bytes) {
         tracing::info!(
             mb = bytes >> 20,
             "unified memory: write-combined pool backed by contiguous VRAM (2 MiB pages)"
         );
-        (memory, window, true, false)
+        (memory, window, true, false, false)
     } else if paged && um.paging() {
         let (window, card) = um.paged_memory(bytes, combined)?;
-        (0, window, card, true)
+        (0, window, card, true, false)
     } else {
         let (memory, window, vram) = um.memory(bytes, combined)?;
-        (memory, window, vram, false)
+        (memory, window, vram, false, false)
     };
     if vram && !paged {
         static_window_add(window, bytes as usize);
@@ -1270,6 +1320,7 @@ pub fn pool(bytes: u64, combined: bool, paged: bool) -> Option<(u32, usize)> {
         memory,
         window,
         paged,
+        demand: is_demand,
         bytes,
         vram: vram && !paged,
         card: vram && paged,
@@ -1283,14 +1334,17 @@ pub fn pool(bytes: u64, combined: bool, paged: bool) -> Option<(u32, usize)> {
         state.pools[id] = pool;
     }
     STATS[if vram { 1 } else { 0 }].fetch_add(bytes, Ordering::Relaxed);
-    if paged && residency::takes(id, bytes) {
+    if is_demand {
+        demand::opened(id, window, bytes, demand::CHUNK_2M);
+    } else if paged && residency::takes(id, bytes) {
         residency::opened(id, window, bytes, vram, combined);
     }
-    lazy::pool_opened(id, window, bytes);
+    lazy::pool_opened_grain(id, window, bytes, if is_demand { demand::CHUNK_2M } else { K64 });
     tracing::debug!(
         id,
         kb = bytes >> 10,
         vram,
+        demand = is_demand,
         "unified memory: a pool of title memory in the card driver's own"
     );
     Some((id as u32, window))
@@ -1300,12 +1354,30 @@ pub fn pool_to_card(id: u32) -> Option<usize> {
     let um = get()?;
     let mut state = um.state();
     let pool = state.pools.get_mut(id as usize)?.as_mut()?;
-    if pool.vram || pool.dead || pool.views != 0 {
+    if pool.vram || pool.demand || pool.dead || pool.views != 0 {
         return None;
     }
-    let bytes = pool.bytes;
-    if pool.paged {
-        if !pool.card && static_vram_on() && um.static_card_room(bytes) {
+    let (paged, card, bytes) = (pool.paged, pool.card, pool.bytes);
+    if paged {
+        if !card
+            && demand::on()
+            && bytes >= demand::MIN_POOL_BYTES
+            && bytes.is_multiple_of(K64 as u64)
+            && um.vram.is_some()
+        {
+            let window = pool.window;
+            pool.demand = true;
+            drop(state);
+            residency::closed(id as usize);
+            demand::opened(id as usize, window, bytes, K64);
+            tracing::info!(
+                id,
+                mb = bytes >> 20,
+                "unified memory: a pool of physical pages uses demand-promoted 64 KiB VRAM pages (starts in RAM), the title maps it write-combined"
+            );
+            return Some(window);
+        }
+        if !card && static_vram_on() && um.static_card_room(bytes) {
             drop(state);
             if let Some((memory, window)) = um.card_memory(bytes) {
                 let mut state = um.state();
@@ -1452,6 +1524,7 @@ fn map(id: u32, offset: u64, len: usize, at: usize, protection: u32) -> bool {
     let from = (pool.memory, if pool.paged { pool.window } else { 0 });
     let vram = pool.vram;
     let paged = pool.paged;
+    let is_demand = pool.demand;
     forget(um, &mut state, at, len);
     state.touched(at, len);
     let shown = um.show_as(from, offset, len, at, protection);
@@ -1469,7 +1542,9 @@ fn map(id: u32, offset: u64, len: usize, at: usize, protection: u32) -> bool {
             tracing::info!(start = at, bytes = len, physical = id, "IBS card map");
         }
     }
-    if paged {
+    if is_demand {
+        demand::shown(id as usize, offset, len, at);
+    } else if paged {
         residency::shown(id as usize, offset, len, at);
     }
     want_visible(&state, at, len);
@@ -1528,7 +1603,9 @@ fn forget(um: &Um, state: &mut State, at: usize, len: usize) {
         let Some(Some(pool)) = state.pools.get_mut(id as usize) else {
             continue;
         };
-        if pool.paged {
+        if pool.demand {
+            demand::hidden(id as usize, offset + (from - base) as u64, to - from, from);
+        } else if pool.paged {
             residency::hidden(id as usize, offset + (from - base) as u64, to - from, from);
         }
         if pool.vram {
@@ -1978,10 +2055,12 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
 }
 
 pub(crate) fn heat(at: u64, len: u64, who: Reader) {
+    demand::want(at as usize, len as usize);
     residency::heat(at as usize, len as usize, who);
 }
 
 pub(crate) fn heat_from(at: usize, len: usize, who: Reader) {
+    demand::want(at, len.min(2 << 20));
     residency::heat(at, len.min(2 << 20), who);
 }
 
@@ -2023,6 +2102,9 @@ pub(crate) fn line() -> Option<String> {
         tracing::info!("{line}");
     }
     if let Some(line) = residency::reads_line() {
+        tracing::info!("{line}");
+    }
+    if let Some(line) = demand::line() {
         tracing::info!("{line}");
     }
     Some(format!(
@@ -2485,8 +2567,13 @@ mod tests {
         }
         // 1w-sized committed write-combined pool (2,199 MiB, odd MiB, 4 MiB VA aligned).
         let big = 2199usize << 20;
-        let (id1, win1) = pool(big as u64, true, true).expect("2,199 MiB contiguous VRAM pool");
-        assert!(window_on_card(win1, K64), "1w window reported on card");
+        let (id1, win1) = pool(big as u64, true, true).expect("2,199 MiB write-combined pool");
+        if demand::on() {
+            assert!(is_demand_pool(id1), "1w uses 2 MiB demand pool by default");
+            assert!(!window_on_card(win1, K64), "demand pool starts in RAM");
+        } else {
+            assert!(window_on_card(win1, K64), "1w window reported on card");
+        }
         let at1 = {
             use windows_sys::Win32::System::Threading::GetCurrentProcess;
             let mut requirements = mem::MEM_ADDRESS_REQUIREMENTS {
@@ -2512,14 +2599,28 @@ mod tests {
             assert_ne!(at, 0, "1w high title addresses");
             at
         };
-        assert!(alias(id1, 0, big, at1), "1w aliased at title addresses");
+        if is_demand_pool(id1) {
+            assert_eq!(lazy::bind_committed(id1, 0, big, at1), Some(true), "1w lazy committed bind");
+        } else {
+            assert!(alias(id1, 0, big, at1), "1w aliased at title addresses");
+        }
         span(at1, big);
-        assert!(resident(at1, K64), "1w resident in VRAM_PTES");
-        assert!(dedicated_vram(at1, K64), "1w marked dedicated VRAM");
         // Verify first page and last page (crossing the 2 GiB mark and trailing 1 MiB).
         fill(at1, 0..2, 7);
         let tail = big / K64 - 2;
         fill(at1, tail..tail + 2, 9);
+        if is_demand_pool(id1) {
+            demand::want(at1, 2 * K64);
+            demand::want(at1 + tail * K64, 2 * K64);
+            demand::flush();
+            assert!(window_on_card(win1, K64), "chunk 0 promoted to VRAM");
+            assert!(resident(at1, K64), "chunk 0 resident in VRAM_PTES");
+            assert!(!window_on_card(win1 + demand::CHUNK_2M, K64), "untouched chunk 1 stays in RAM");
+            assert!(!resident(at1 + demand::CHUNK_2M, K64), "untouched chunk 1 not in VRAM_PTES");
+        } else {
+            assert!(resident(at1, K64), "1w resident in VRAM_PTES");
+            assert!(dedicated_vram(at1, K64), "1w marked dedicated VRAM");
+        }
         assert_eq!(wrong(&card(at1, 2 * K64), 0, 7), Vec::<usize>::new());
         assert_eq!(
             wrong(&card(at1 + tail * K64, 2 * K64), tail, 9),
@@ -2529,8 +2630,12 @@ mod tests {
         let phys = 710usize << 20;
         let (id2, win2_ram) = pool(phys as u64, false, true).expect("710 MiB RAM paged pool");
         assert!(!window_on_card(win2_ram, K64));
-        let win2 = pool_to_card(id2).expect("710 MiB pool_to_card contiguous VRAM");
-        assert!(window_on_card(win2, K64), "5w window reported on card");
+        let win2 = pool_to_card(id2).expect("710 MiB pool_to_card VRAM");
+        if is_demand_pool(id2) {
+            assert!(!window_on_card(win2, K64), "5w demand pool starts in RAM");
+        } else {
+            assert!(window_on_card(win2, K64), "5w window reported on card");
+        }
         let at2 = title_range(4 << 20);
         assert!(alias(id2, 0, 4 << 20, at2), "5w aliased at title addresses");
         span(at2, 4 << 20);
@@ -2539,8 +2644,140 @@ mod tests {
         assert!(unalias(at2, 4 << 20));
         pool_gone(id2);
         assert!(!window_on_card(win2, K64), "5w window removed after free");
-        assert!(unalias(at1, big));
+        if is_demand_pool(id1) {
+            assert_eq!(lazy::unbind(at1, big), Some(true));
+        } else {
+            assert!(unalias(at1, big));
+        }
         pool_gone(id1);
         assert!(!window_on_card(win1, K64), "1w window removed after free");
+    }
+
+    #[test]
+    #[ignore = "exercises 2 MiB demand-promoted UM pools live on the card"]
+    fn demand_2mib_pools_promote_and_preserve_bytes() {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let Some(_um) = get() else {
+            eprintln!("no unified memory; skipped");
+            return;
+        };
+        assert!(demand::on(), "VICTORY_DEMAND_VRAM must be enabled");
+
+        // 1. Committed 1w-style 6 MiB pool (3 x 2 MiB chunks, MEM_WRITE_WATCH like xmem.rs).
+        let sz1 = 6usize << 20;
+        let (id1, win1) = pool(sz1 as u64, true, true).expect("6 MiB demand pool");
+        assert!(is_demand_pool(id1));
+        assert!(!window_on_card(win1, demand::CHUNK_2M));
+        const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        let at1 = {
+            let mut req = mem::MEM_ADDRESS_REQUIREMENTS {
+                LowestStartingAddress: 0x9_0000_0000usize as *mut c_void,
+                HighestEndingAddress: (SPACE.1 - 1) as *mut c_void,
+                Alignment: CELL,
+            };
+            let mut param = mem::MEM_EXTENDED_PARAMETER::default();
+            param.Anonymous1._bitfield = mem::MemExtendedParameterAddressRequirements as u64;
+            param.Anonymous2.Pointer = (&raw mut req).cast();
+            let at = unsafe {
+                mem::VirtualAlloc2(
+                    GetCurrentProcess(),
+                    std::ptr::null_mut(),
+                    sz1.next_multiple_of(CELL),
+                    mem::MEM_RESERVE | mem::MEM_COMMIT | MEM_WRITE_WATCH,
+                    mem::PAGE_READWRITE,
+                    &mut param,
+                    1,
+                )
+            } as usize;
+            assert_ne!(at, 0);
+            at
+        };
+        assert_eq!(lazy::bind_committed(id1, 0, sz1, at1), Some(true));
+        span(at1, sz1);
+        // Materialize & write via CPU VEH into chunk 0 (pages 0..2) and chunk 2 (pages 64..66);
+        // leave chunk 1 completely cold.
+        fill(at1, 0..2, 21);
+        fill(at1, 64..66, 23);
+        // Promote chunks 0 and 2 to 2 MiB VRAM; chunk 1 stays in RAM.
+        demand::want(at1, 2 * K64);
+        demand::want(at1 + 64 * K64, 2 * K64);
+        demand::flush();
+        assert!(window_on_card(win1, demand::CHUNK_2M), "chunk 0 on card");
+        assert!(!window_on_card(win1 + demand::CHUNK_2M, demand::CHUNK_2M), "chunk 1 stays in RAM");
+        assert!(window_on_card(win1 + 2 * demand::CHUNK_2M, demand::CHUNK_2M), "chunk 2 on card");
+        assert!(resident(at1, K64) && dedicated_vram(at1, K64));
+        assert!(!resident(at1 + demand::CHUNK_2M, K64));
+        assert!(resident(at1 + 64 * K64, K64));
+        // Verify GPU reads exact CPU-written bytes after promotion.
+        assert_eq!(wrong(&card(at1, 2 * K64), 0, 21), Vec::<usize>::new());
+        assert_eq!(wrong(&card(at1 + 64 * K64, 2 * K64), 64, 23), Vec::<usize>::new());
+        // Verify post-promotion CPU re-materialization + writes reach the new VRAM frame.
+        fill(at1, 0..2, 29);
+        assert_eq!(wrong(&card(at1, 2 * K64), 0, 29), Vec::<usize>::new());
+        assert_eq!(lazy::unbind(at1, sz1), Some(true));
+        pool_gone(id1);
+
+        // 2. Physical-page 5w-style 4 MiB pool with 64 KiB demand promotion via placeholder + lazy::bind.
+        let sz2 = 4usize << 20;
+        let (id2, _) = pool(sz2 as u64, false, true).expect("4 MiB RAM pool");
+        let win2 = pool_to_card(id2).expect("4 MiB demand pool_to_card");
+        assert!(is_demand_pool(id2));
+        let at2 = {
+            let mut req = mem::MEM_ADDRESS_REQUIREMENTS {
+                LowestStartingAddress: 0x9_4000_0000usize as *mut c_void,
+                HighestEndingAddress: (SPACE.1 - 1) as *mut c_void,
+                Alignment: CELL,
+            };
+            let mut param = mem::MEM_EXTENDED_PARAMETER::default();
+            param.Anonymous1._bitfield = mem::MemExtendedParameterAddressRequirements as u64;
+            param.Anonymous2.Pointer = (&raw mut req).cast();
+            let at = unsafe {
+                mem::VirtualAlloc2(
+                    GetCurrentProcess(),
+                    std::ptr::null_mut(),
+                    CELL,
+                    mem::MEM_RESERVE | mem::MEM_RESERVE_PLACEHOLDER,
+                    mem::PAGE_NOACCESS,
+                    &mut param,
+                    1,
+                )
+            } as usize;
+            assert_ne!(at, 0);
+            // Split two 64 KiB placeholder slots at at2 and at2 + 64 KiB.
+            unsafe {
+                assert_ne!(
+                    mem::VirtualFree(at as *mut c_void, K64, mem::MEM_RELEASE | mem::MEM_PRESERVE_PLACEHOLDER),
+                    0
+                );
+                assert_ne!(
+                    mem::VirtualFree((at + K64) as *mut c_void, K64, mem::MEM_RELEASE | mem::MEM_PRESERVE_PLACEHOLDER),
+                    0
+                );
+            }
+            at
+        };
+        span(at2, CELL);
+        lazy::reserved(at2, CELL);
+        // Bind arbitrary 64 KiB offsets inside 5w (offset 64 KiB and offset 2 MiB + 128 KiB).
+        assert_eq!(lazy::bind(id2, K64 as u64, K64, at2), Some(true));
+        assert_eq!(lazy::bind(id2, (demand::CHUNK_2M + 2 * K64) as u64, K64, at2 + K64), Some(true));
+        fill(at2, 0..1, 31);
+        fill(at2, 1..2, 33);
+        // Promote ONLY offset 64 KiB via lazy::want; neighbor offset 0 and offset 2 MiB+128K stay in RAM.
+        lazy::want(at2, K64, lazy::Who::Record);
+        demand::flush();
+        assert!(!window_on_card(win2, K64), "5w neighbor page 0 stays in RAM");
+        assert!(window_on_card(win2 + K64, K64), "5w page 1 promoted");
+        assert!(!window_on_card(win2 + demand::CHUNK_2M + 2 * K64, K64), "5w unrequested page stays in RAM");
+        assert_eq!(wrong(&card(at2, K64), 0, 31), Vec::<usize>::new());
+        // Post-promotion CPU write to offset 64 KiB reaches the new VRAM frame.
+        fill(at2, 0..1, 37);
+        assert_eq!(wrong(&card(at2, K64), 0, 37), Vec::<usize>::new());
+        // Reveal & verify second page in RAM still reads intact.
+        lazy::want(at2 + K64, K64, lazy::Who::Record);
+        assert_eq!(wrong(&card(at2 + K64, K64), 1, 33), Vec::<usize>::new());
+        assert_eq!(lazy::unbind(at2, 2 * K64), Some(true));
+        pool_gone(id2);
+        assert!(!window_on_card(win2, K64));
     }
 }

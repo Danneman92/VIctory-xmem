@@ -274,10 +274,10 @@ index a47775a..cfd6520 100644
           .primitive_id = nir->info.stage == MESA_SHADER_FRAGMENT,
 diff --git a/src/amd/vulkan/radv_um.h b/src/amd/vulkan/radv_um.h
 new file mode 100644
-index 0000000..c9c6d0c
+index 0000000..fbe1bd1
 --- /dev/null
 +++ b/src/amd/vulkan/radv_um.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,35 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -300,6 +300,9 @@ index 0000000..c9c6d0c
 +/* With PLACE and CARD: the pages get a copy on the card that the GPU reads, and keep their frame in memory for the
 + * CPU. With PLACE alone: the pages that have such a copy lose it, at once; no other page moves. */
 +#define VK_MEMORY_ALIAS_REPLICA_BIT_RADV 0x00800000u
++/* Map the BO's CPU VMA with PROT_NONE (e.g. a 2 MiB demand chunk where only the faulting 64 KiB page is unlocked via
++ * VirtualProtect, leaving sibling pages inaccessible with zero race window). */
++#define VK_MEMORY_ALIAS_NOACCESS_BIT_RADV 0x00400000u
 +
 +typedef struct VkMemoryAliasInfoRADV {
 +   VkStructureType sType;
@@ -311,7 +314,7 @@ index 0000000..c9c6d0c
 +
 +#endif
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
-index ea78270..b477a89 100644
+index ea78270..4e2c18d 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
 @@ -14,6 +14,7 @@
@@ -343,7 +346,7 @@ index ea78270..b477a89 100644
  
        if ((bo_flags & RADEON_FLAG_GL2_BYPASS) && ws->info.gfx_level >= GFX9)
           flags |= AMDGPU_VM_MTYPE_UC;
-@@ -348,6 +352,2277 @@ radv_amdgpu_global_bo_list_del(struct radv_amdgpu_winsys *ws, struct radv_amdgpu
+@@ -348,6 +352,2340 @@ radv_amdgpu_global_bo_list_del(struct radv_amdgpu_winsys *ws, struct radv_amdgpu
     u_rwlock_wrunlock(&ws->global_bo_list.lock);
  }
  
@@ -353,9 +356,11 @@ index ea78270..b477a89 100644
 +
 +/* Page moves. A copy submit takes one IB slot of the move buffer and copies between the frames' own addresses in the
 + * move aperture. CP DMA moves at most 32767 bytes a packet on GFX11, so a page goes in pieces. */
-+#define RADV_AMDGPU_UM_SLOT_DW        2048u
-+#define RADV_AMDGPU_UM_COPY_PIECE     16384u
-+#define RADV_AMDGPU_UM_APERTURE_SLOTS (1u << 20)
++#define RADV_AMDGPU_UM_SLOT_DW            4096u
++#define RADV_AMDGPU_UM_COPY_PIECE         16384u
++#define RADV_AMDGPU_UM_APERTURE_SLOTS     (1u << 20)
++#define RADV_AMDGPU_UM_BIG_APERTURE_SLOTS 4096u
++#define RADV_AMDGPU_UM_BIG_SLOT_SIZE      (2ull << 20)
 +/* Frames kept for later moves, per kind: VRAM ones are made with a clear that stalls CPU faults (see
 + * radv_amdgpu_um_frame_take); both kinds take a GEM_CREATE and a GEM_CLOSE on the shared reservation. */
 +#define RADV_AMDGPU_UM_FREE_VRAM 256u
@@ -432,6 +437,19 @@ index ea78270..b477a89 100644
 +{
 +   if (!um || !va)
 +      return;
++   if (um->big_aperture_va && va >= um->big_aperture_va &&
++       va < um->big_aperture_va + ((uint64_t)RADV_AMDGPU_UM_BIG_APERTURE_SLOTS << 21)) {
++      if (um->big_aperture_free_count == um->big_aperture_free_capacity) {
++         const uint32_t capacity = MAX2(64, um->big_aperture_free_capacity * 2);
++         void *slots = realloc(um->big_aperture_free, capacity * sizeof(*um->big_aperture_free));
++         if (!slots)
++            return;
++         um->big_aperture_free = slots;
++         um->big_aperture_free_capacity = capacity;
++      }
++      um->big_aperture_free[um->big_aperture_free_count++] = (va - um->big_aperture_va) >> 21;
++      return;
++   }
 +   if (um->aperture_free_count == um->aperture_free_capacity) {
 +      const uint32_t capacity = MAX2(256, um->aperture_free_capacity * 2);
 +      void *slots = realloc(um->aperture_free, capacity * sizeof(*um->aperture_free));
@@ -570,6 +588,7 @@ index ea78270..b477a89 100644
 +   free(um->retiring);
 +   free(um->free_frames);
 +   free(um->aperture_free);
++   free(um->big_aperture_free);
 +   if (um->mover_ready) {
 +      munmap(um->move_ib, RADV_AMDGPU_UM_MOVE_SLOTS * RADV_AMDGPU_UM_SLOT_DW * 4);
 +      radv_amdgpu_bo_va_op(ws, um->move_ib_handle, 0, RADV_AMDGPU_UM_MOVE_SLOTS * RADV_AMDGPU_UM_SLOT_DW * 4,
@@ -578,6 +597,8 @@ index ea78270..b477a89 100644
 +      radv_amdgpu_um_page_close(ws, um->move_ib_handle);
 +      radv_amdgpu_bo_va_op(ws, 0, 0, 65536, um->anchor_va, 0, 0, AMDGPU_VA_OP_CLEAR);
 +      ac_drm_va_range_free(um->anchor_handle);
++      if (um->big_aperture_handle)
++         ac_drm_va_range_free(um->big_aperture_handle);
 +      ac_drm_va_range_free(um->aperture_handle);
 +      ac_drm_cs_ctx_free(ws->dev, um->move_ctx);
 +   }
@@ -1316,7 +1337,10 @@ index ea78270..b477a89 100644
 +   union drm_amdgpu_gem_mmap map = {0};
 +
 +   create.in.bo_size = bytes;
-+   create.in.alignment = bytes % 65536 ? 4096 : 65536;
++   create.in.alignment =
++      (card && bytes >= RADV_AMDGPU_UM_BIG_SLOT_SIZE && !(bytes & (RADV_AMDGPU_UM_BIG_SLOT_SIZE - 1)))
++         ? RADV_AMDGPU_UM_BIG_SLOT_SIZE
++         : (bytes % 65536 ? 4096 : 65536);
 +   create.in.domains = card ? AMDGPU_GEM_DOMAIN_VRAM : AMDGPU_GEM_DOMAIN_GTT;
 +   create.in.domain_flags =
 +      AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED | AMDGPU_GEM_CREATE_EXPLICIT_SYNC | AMDGPU_GEM_CREATE_VM_ALWAYS_VALID;
@@ -1366,7 +1390,8 @@ index ea78270..b477a89 100644
 +radv_amdgpu_um_frame_put(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um,
 +                         const struct radv_amdgpu_um_frame *frame)
 +{
-+   if (um->free_kind[frame->card] < (frame->card ? RADV_AMDGPU_UM_FREE_VRAM : RADV_AMDGPU_UM_FREE_GTT)) {
++   if (frame->size <= 65536 &&
++       um->free_kind[frame->card] < (frame->card ? RADV_AMDGPU_UM_FREE_VRAM : RADV_AMDGPU_UM_FREE_GTT)) {
 +      if (um->free_count == um->free_capacity) {
 +         const uint32_t capacity = MAX2(64, um->free_capacity * 2);
 +         void *frames = realloc(um->free_frames, capacity * sizeof(*um->free_frames));
@@ -1393,16 +1418,29 @@ index ea78270..b477a89 100644
 +radv_amdgpu_um_frame_va(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um, struct radv_amdgpu_um_frame *frame)
 +{
 +   uint32_t slot;
++   uint64_t va;
 +
 +   if (frame->va)
 +      return true;
-+   if (um->aperture_free_count)
-+      slot = um->aperture_free[--um->aperture_free_count];
-+   else if (um->aperture_next < RADV_AMDGPU_UM_APERTURE_SLOTS)
-+      slot = um->aperture_next++;
-+   else
-+      return false;
-+   const uint64_t va = um->aperture_va + ((uint64_t)slot << 16);
++   if (frame->size > 65536) {
++      if (frame->size > RADV_AMDGPU_UM_BIG_SLOT_SIZE || !um->big_aperture_va)
++         return false;
++      if (um->big_aperture_free_count)
++         slot = um->big_aperture_free[--um->big_aperture_free_count];
++      else if (um->big_aperture_next < RADV_AMDGPU_UM_BIG_APERTURE_SLOTS)
++         slot = um->big_aperture_next++;
++      else
++         return false;
++      va = um->big_aperture_va + ((uint64_t)slot << 21);
++   } else {
++      if (um->aperture_free_count)
++         slot = um->aperture_free[--um->aperture_free_count];
++      else if (um->aperture_next < RADV_AMDGPU_UM_APERTURE_SLOTS)
++         slot = um->aperture_next++;
++      else
++         return false;
++      va = um->aperture_va + ((uint64_t)slot << 16);
++   }
 +   um->move_va_calls++;
 +   if (radv_amdgpu_bo_va_op(ws, frame->handle, 0, frame->size, va, 0, 0, AMDGPU_VA_OP_MAP)) {
 +      radv_amdgpu_um_aperture_put(um, va);
@@ -1579,9 +1617,13 @@ index ea78270..b477a89 100644
 +   if (ac_drm_va_range_alloc(ws->dev, amdgpu_gpu_va_range_general, (uint64_t)RADV_AMDGPU_UM_APERTURE_SLOTS << 16,
 +                             2 * 1024 * 1024, 0, &um->aperture_va, &um->aperture_handle, AMDGPU_VA_RANGE_HIGH))
 +      goto fail_ib_map;
++   if (ac_drm_va_range_alloc(ws->dev, amdgpu_gpu_va_range_general,
++                             (uint64_t)RADV_AMDGPU_UM_BIG_APERTURE_SLOTS << 21, 2 * 1024 * 1024, 0,
++                             &um->big_aperture_va, &um->big_aperture_handle, AMDGPU_VA_RANGE_HIGH))
++      goto fail_aperture;
 +   if (ac_drm_va_range_alloc(ws->dev, amdgpu_gpu_va_range_general, 65536, 65536, 0, &um->anchor_va,
 +                             &um->anchor_handle, AMDGPU_VA_RANGE_HIGH))
-+      goto fail_aperture;
++      goto fail_big_aperture;
 +   radv_amdgpu_um_lock(um, RADV_AMDGPU_UM_LOCK_OTHER);
 +   zero = radv_amdgpu_um_zero_bo(ws, um) == VK_SUCCESS &&
 +          !radv_amdgpu_um_mirror_zero(ws, um, um->anchor_va, 0, 65536, AMDGPU_VA_OP_MAP);
@@ -1598,6 +1640,10 @@ index ea78270..b477a89 100644
 +
 +fail_anchor:
 +   ac_drm_va_range_free(um->anchor_handle);
++fail_big_aperture:
++   ac_drm_va_range_free(um->big_aperture_handle);
++   um->big_aperture_handle = NULL;
++   um->big_aperture_va = 0;
 +fail_aperture:
 +   ac_drm_va_range_free(um->aperture_handle);
 +fail_ib_map:
@@ -2179,10 +2225,13 @@ index ea78270..b477a89 100644
 +   const uint64_t grain = 1ull << bo->um_grain;
 +   for (uint64_t done = 0; done < size;) {
 +      const uint64_t page = (offset + done) >> bo->um_grain;
++      const uint64_t within = (offset + done) & (grain - 1);
++      if (within != 0)
++         return false;
 +      const uint64_t n = MIN2(size - done, radv_amdgpu_um_page_size(bo, page));
 +      if (mmap((char *)addr + done, n, prot, MAP_SHARED | MAP_FIXED, ws->fd, bo->um_page_maps[page]) == MAP_FAILED)
 +         return false;
-+      done += grain;
++      done += n;
 +   }
 +   return true;
 +}
@@ -2277,9 +2326,8 @@ index ea78270..b477a89 100644
 +
 +   if (pool)
 +      bo = radv_amdgpu_um_pool_find(um, pool);
-+   const bool cpu = (prot & (PROT_READ | PROT_WRITE)) != 0;
-+   if (!bo || bo->base.is_virtual || offset + size > bo->base.size ||
-+       (bo->um_paged && cpu && (offset & ((1ull << bo->um_grain) - 1)))) {
++   const bool cpu = (prot & (PROT_READ | PROT_WRITE | VK_MEMORY_ALIAS_NOACCESS_BIT_RADV)) != 0;
++   if (!bo || bo->base.is_virtual || offset + size > bo->base.size) {
 +      radv_amdgpu_um_unlock(um);
 +      free(alias);
 +      free(tail);
@@ -2329,7 +2377,8 @@ index ea78270..b477a89 100644
 +   }
 +
 +   const int64_t mapping = os_time_get_nano();
-+   const bool mapped = !cpu || radv_amdgpu_um_cpu_map(ws, bo, offset, size, addr, prot & (PROT_READ | PROT_WRITE));
++   const int cpu_prot = (prot & VK_MEMORY_ALIAS_NOACCESS_BIT_RADV) ? PROT_NONE : (prot & (PROT_READ | PROT_WRITE));
++   const bool mapped = !cpu || radv_amdgpu_um_cpu_map(ws, bo, offset, size, addr, cpu_prot);
 +   if (cpu) {
 +      const uint64_t took = os_time_get_nano() - mapping;
 +      um->map_ns[2] += took;
@@ -2342,6 +2391,24 @@ index ea78270..b477a89 100644
 +      return VK_ERROR_MEMORY_MAP_FAILED;
 +   }
 +
++   const bool want_card = !(um->keep && (prot & VK_MEMORY_ALIAS_HIDDEN_BIT_RADV)) ||
++                          radv_amdgpu_um_plain_covers(um, start, start + size);
++   if (cpu) {
++      struct radv_amdgpu_um_alias *existing = radv_amdgpu_um_first_overlap(um, start, start + size);
++      if (existing && existing->start <= start && existing->start + existing->size >= start + size &&
++          existing->bo == bo && existing->bo_offset + (start - existing->start) == offset &&
++          existing->card == want_card) {
++         /* Identical GPU mapping already exists (e.g. a 2 MiB demand pool's
++          * eager GPU alias materialized on CPU 64 KiB at a time): keep the
++          * enclosing alias and its 2 MiB GPU PTEs intact without a GEM_VA. */
++         existing->cpu = true;
++         radv_amdgpu_um_unlock(um);
++         free(alias);
++         free(tail);
++         return VK_SUCCESS;
++      }
++   }
++
 +   free(radv_amdgpu_um_drop(um, start, start + size, false, tail));
 +
 +   alias->start = start;
@@ -2349,8 +2416,7 @@ index ea78270..b477a89 100644
 +   alias->bo_offset = offset;
 +   alias->bo = bo;
 +   alias->cpu = cpu;
-+   alias->card = !(um->keep && (prot & VK_MEMORY_ALIAS_HIDDEN_BIT_RADV)) ||
-+                 radv_amdgpu_um_plain_covers(um, start, start + size);
++   alias->card = want_card;
 +   bo->um_aliases++;
 +   rb_tree_insert(&um->aliases, &alias->node, radv_amdgpu_um_alias_cmp);
 +
@@ -2621,7 +2687,7 @@ index ea78270..b477a89 100644
  static void
  radv_amdgpu_winsys_virtual_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo *_bo)
  {
-@@ -355,6 +2630,11 @@ radv_amdgpu_winsys_virtual_bo_destroy(struct radeon_winsys *_ws, struct radeon_w
+@@ -355,6 +2693,11 @@ radv_amdgpu_winsys_virtual_bo_destroy(struct radeon_winsys *_ws, struct radeon_w
     struct radv_amdgpu_winsys_bo *bo = radv_amdgpu_winsys_bo(_bo);
     int r;
  
@@ -2633,7 +2699,7 @@ index ea78270..b477a89 100644
     r = radv_amdgpu_virtual_bo_clear_mapping(ws, bo);
     if (r) {
        fprintf(stderr, "radv/amdgpu: Failed to clear a PRT VA region (%d).\n", r);
-@@ -377,6 +2657,8 @@ radv_amdgpu_winsys_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo
+@@ -377,6 +2720,8 @@ radv_amdgpu_winsys_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo
        return;
     }
  
@@ -2642,7 +2708,7 @@ index ea78270..b477a89 100644
     if (bo->cpu_map)
        munmap(bo->cpu_map, bo->base.size);
  
-@@ -567,7 +2849,9 @@ radv_amdgpu_winsys_bo_create(struct radeon_winsys *_ws, uint64_t size, unsigned
+@@ -567,7 +2912,9 @@ radv_amdgpu_winsys_bo_create(struct radeon_winsys *_ws, uint64_t size, unsigned
     bo->va_handle = va_handle;
  
     request.alloc_size = size;
@@ -2653,7 +2719,7 @@ index ea78270..b477a89 100644
  
     if (initial_domain & RADEON_DOMAIN_VRAM) {
        request.preferred_heap |= AMDGPU_GEM_DOMAIN_VRAM;
-@@ -815,6 +3099,11 @@ radv_amdgpu_winsys_bo_from_ptr(struct radeon_winsys *_ws, void *pointer, uint64_
+@@ -815,6 +3162,11 @@ radv_amdgpu_winsys_bo_from_ptr(struct radeon_winsys *_ws, void *pointer, uint64_
      */
     *out_bo = NULL;
  
@@ -2665,7 +2731,7 @@ index ea78270..b477a89 100644
     bo = CALLOC_STRUCT(radv_amdgpu_winsys_bo);
     if (!bo)
        return VK_ERROR_OUT_OF_HOST_MEMORY;
-@@ -1212,7 +3501,7 @@ radv_amdgpu_winsys_bo_make_resident(struct radeon_winsys *_ws, struct radeon_win
+@@ -1212,7 +3564,7 @@ radv_amdgpu_winsys_bo_make_resident(struct radeon_winsys *_ws, struct radeon_win
     /* Do not add the BO to the global list if it's a local BO because the
      * kernel maintains a list for us.
      */
@@ -2674,7 +2740,7 @@ index ea78270..b477a89 100644
        return VK_SUCCESS;
  
     /* Do not add the BO twice to the global list if the allbos debug
-@@ -1324,6 +3613,8 @@ radv_amdgpu_bo_init_functions(struct radv_amdgpu_winsys *ws)
+@@ -1324,6 +3676,8 @@ radv_amdgpu_bo_init_functions(struct radv_amdgpu_winsys *ws)
     ws->base.buffer_virtual_bind = radv_amdgpu_winsys_bo_virtual_bind;
     ws->base.buffer_get_flags_from_fd = radv_amdgpu_bo_get_flags_from_fd;
     ws->base.buffer_make_resident = radv_amdgpu_winsys_bo_make_resident;
@@ -2861,7 +2927,7 @@ index 8d06821..7ded882 100644
  
     ws->chain_ib = !BITSET_TEST(debug_flags, RADV_DEBUG_NO_IB_CHAINING);
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h
-index bf1236b..f1caf87 100644
+index bf1236b..771e922 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h
 @@ -13,6 +13,7 @@
@@ -2872,7 +2938,7 @@ index bf1236b..f1caf87 100644
  #include "util/rwlock.h"
  #include "util/simple_mtx.h"
  #include "ac_gpu_info.h"
-@@ -37,6 +38,132 @@ struct radv_amdgpu_alloc_tracker {
+@@ -37,6 +38,139 @@ struct radv_amdgpu_alloc_tracker {
     uint32_t refcount;
  };
  
@@ -2965,6 +3031,13 @@ index bf1236b..f1caf87 100644
 +   uint32_t *aperture_free;
 +   uint32_t aperture_free_count;
 +   uint32_t aperture_free_capacity;
++   /* Large move aperture: 2 MiB slots of GPU VA for > 64 KiB (2 MiB demand-promoted) frames. */
++   uint64_t big_aperture_va;
++   amdgpu_va_handle big_aperture_handle;
++   uint32_t big_aperture_next;
++   uint32_t *big_aperture_free;
++   uint32_t big_aperture_free_count;
++   uint32_t big_aperture_free_capacity;
 +   /* The last copy submitted, and the newest one known to be done (both on move_ctx, GFX ring 0). */
 +   uint64_t move_seq;
 +   uint64_t move_done_seq;
@@ -3005,7 +3078,7 @@ index bf1236b..f1caf87 100644
  struct radv_amdgpu_winsys {
     struct radeon_winsys base;
     ac_drm_device *dev;
-@@ -53,6 +180,7 @@ struct radv_amdgpu_winsys {
+@@ -53,6 +187,7 @@ struct radv_amdgpu_winsys {
     uint64_t perftest;
  
     struct radv_amdgpu_alloc_tracker *alloc_tracker;

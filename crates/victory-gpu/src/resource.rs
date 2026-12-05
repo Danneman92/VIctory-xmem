@@ -2642,6 +2642,7 @@ fn move_out(waited: &[usize], budget: u64) {
     }
     NEXT.store(now + 1000, Relaxed);
     let members: Vec<usize> = sweep_members().iter().copied().collect();
+    let written = crate::texture::host_written_snapshot();
     let (mut bytes, mut n) = (0u64, 0u64);
     let mut starts = Vec::new();
     for chunk in members.chunks(CHUNK) {
@@ -2658,7 +2659,7 @@ fn move_out(waited: &[usize], budget: u64) {
             }
             // SAFETY: `all` (`textures()`) is held and contains `at`.
             let r = unsafe { &*(at as *const Resource) };
-            if !fills(&r.desc) || !r.host.placed.load(Relaxed) || crate::texture::host_wrote(at) {
+            if !fills(&r.desc) || !r.host.placed.load(Relaxed) || written.contains(&at) {
                 continue;
             }
             let Ok(mut made) = r.host.made.try_lock() else {
@@ -2899,18 +2900,41 @@ fn title_excess_plan(
     {
         return None;
     }
-    let base = base_level(desc, first);
+    let t = texture_layout(desc).filter(|t| t.planes.len() == 1)?;
+    let layout = &t.planes[0].layout;
+    if layout.desc.swizzle.xor() {
+        return None;
+    }
+    let first_eff = first.max(over_cap(desc));
+    let block = u64::from(layout.desc.block.max(1));
+    let mut base = read_from(layout, first_eff).min(u32::from(desc.mip_levels) - 1);
+    let whole_side = |side: u64| side != 0 && side.is_multiple_of(block);
+    while base > 0
+        && !(whole_side(desc.width >> base) && whole_side(u64::from(desc.height) >> base))
+    {
+        base -= 1;
+    }
     if base <= host_base {
+        return None;
+    }
+    let align = desc.alignment.max(t.alignment);
+    if !align.is_power_of_two() {
+        return None;
+    }
+    let whole = t.size.checked_next_multiple_of(align)?;
+    let bytes = if host_base == 0 {
+        whole
+    } else {
+        layout.bytes_from(read_from(layout, host_base)).min(whole)
+    };
+    let rest = layout.bytes_from(read_from(layout, base)).min(whole);
+    if bytes <= rest {
         return None;
     }
     let without = footprint(&desc.from_level(base))?.size;
     let saved = host_bytes.saturating_sub(without);
-    if saved < (64 << 10) || without.saturating_mul(2) > host_bytes {
-        return None;
-    }
-    let bytes = desc_bytes_from(desc, host_base)?;
-    let rest = desc_bytes_from(desc, base)?;
-    (bytes > rest).then_some((base, without, rest, bytes))
+    (saved >= (64 << 10) && without.saturating_mul(2) <= host_bytes)
+        .then_some((base, without, rest, bytes))
 }
 
 /// If `host` holds top mip levels that the title no longer views (`first_viewed`)
@@ -2961,6 +2985,7 @@ fn shrink_held(most: u64) {
         return;
     }
     let members: Vec<usize> = sweep_members().iter().copied().collect();
+    let written = crate::texture::host_written_snapshot();
     // Phase 1 (under `textures()`, zero syscalls): collect viewed textures whose
     // geometry would save >= 64 KiB and >= 50%.
     let mut to_probe: Vec<(usize, usize, u32, u64, u64, u64, u64)> = Vec::new();
@@ -2986,7 +3011,7 @@ fn shrink_held(most: u64) {
             let Some(&first) = viewed.get(&addr) else {
                 continue;
             };
-            if crate::texture::host_wrote(at) {
+            if written.contains(&at) {
                 continue;
             }
             let Ok(made) = r.host.made.try_lock() else {

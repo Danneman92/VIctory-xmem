@@ -21,6 +21,7 @@ static TABLE: [AtomicU64; PAGES] = [const { AtomicU64::new(0) }; PAGES];
 static CELLS: [AtomicU64; SPACE.1 / CELL / 64] = [const { AtomicU64::new(0) }; SPACE.1 / CELL / 64];
 static WINDOWS: [AtomicUsize; POOLS] = [const { AtomicUsize::new(0) }; POOLS];
 static SIZES: [AtomicU64; POOLS] = [const { AtomicU64::new(0) }; POOLS];
+static GRAINS: [AtomicUsize; POOLS] = [const { AtomicUsize::new(K64) }; POOLS];
 static WARMED: [AtomicU64; POOLS] = [const { AtomicU64::new(0) }; POOLS];
 static WARMING: RwLock<()> = RwLock::new(());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -233,6 +234,7 @@ fn reveal(page: usize) {
 
 pub(crate) fn want(at: usize, len: usize, who: Who) {
     asked(at, len);
+    super::demand::want(at, len);
     want_as(at, len, who);
 }
 
@@ -287,6 +289,7 @@ pub(crate) fn want_onward(at: usize, who: Who) {
         return;
     }
     asked(at, CELL - at % CELL);
+    super::demand::want_bounded(at);
     let (word, bit) = ((at >> 16) / 64, 1u64 << ((at >> 16) % 64));
     if ONWARD[word].load(Ordering::Relaxed) & bit != 0 {
         return;
@@ -702,6 +705,65 @@ pub fn bind(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
     Some(ok)
 }
 
+/// Binds a committed non-placeholder region `[at, at + len)` (e.g. pool `1w`
+/// from `xmem::back`) eagerly on the GPU (`SEEN = 1`, zero risk of missing a
+/// GPU mirror mapping) while keeping CPU mappings lazy via `PAGE_NOACCESS` +
+/// VEH so individual 2 MiB chunks can be promoted from GTT to 2 MiB VRAM
+/// atomically on demand.
+pub fn bind_committed(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
+    if !aligned(at, len) || offset as usize & (K64 - 1) != 0 || id as usize >= POOLS {
+        return None;
+    }
+    crate::watch::install();
+    let first = at >> 16;
+    let pages = len >> 16;
+    let was: Vec<u64> = (first..first + pages).map(lock).collect();
+    if was.iter().any(|&e| e & (HELD | BOUND | EAGER) != 0) {
+        for (k, &e) in was.iter().enumerate() {
+            unlock(first + k, e);
+        }
+        return None;
+    }
+    let mut old = 0;
+    let guarded = unsafe {
+        mem::VirtualProtect(at as *const c_void, len, mem::PAGE_NOACCESS, &mut old) != 0
+    };
+    if !guarded {
+        for (k, &e) in was.iter().enumerate() {
+            unlock(first + k, e);
+        }
+        return Some(false);
+    }
+    // Map eagerly into GPU mirrors (protection = 0: no CPU map, no HIDDEN).
+    let shown = super::map(id, offset, len, at, 0);
+    if !shown {
+        unsafe {
+            mem::VirtualProtect(at as *const c_void, len, old, &mut old);
+        }
+        for (k, &e) in was.iter().enumerate() {
+            unlock(first + k, e);
+        }
+        return Some(false);
+    }
+    mark(at, len);
+    let now_ms = crate::host::now_ms() as u32;
+    for (k, &e) in was.iter().enumerate() {
+        let page = first + k;
+        BOUND_AT[page].store(now_ms, Ordering::Relaxed);
+        let entry = (e & MOVING)
+            | BOUND
+            | SEEN
+            | (id as u64) << POOL
+            | ((offset >> 16) + k as u64) << INDEX;
+        unlock(page, entry);
+    }
+    count(BINDS, pages as u64);
+    count(NOW_BOUND, pages as u64);
+    count(NOW_SEEN, pages as u64);
+    count(SEEN_AT_ONCE, pages as u64);
+    Some(true)
+}
+
 pub fn unbind(at: usize, len: usize) -> Option<bool> {
     if !aligned(at, len) {
         return None;
@@ -739,13 +801,12 @@ pub fn unbind(at: usize, len: usize) -> Option<bool> {
             uncount(NOW_REAL);
         }
         if e & BOUND != 0 && e & (REAL | KEPT) != 0 {
-            ok &= unsafe {
-                mem::VirtualFree(
-                    (at + k * K64) as *mut c_void,
-                    K64,
-                    mem::MEM_RELEASE | mem::MEM_PRESERVE_PLACEHOLDER,
-                )
-            } != 0;
+            let flags = if e & HELD != 0 {
+                mem::MEM_RELEASE | mem::MEM_PRESERVE_PLACEHOLDER
+            } else {
+                mem::MEM_DECOMMIT
+            };
+            ok &= unsafe { mem::VirtualFree((at + k * K64) as *mut c_void, K64, flags) } != 0;
         }
         unlock(first + k, e & (HELD | EAGER | MOVING));
     }
@@ -789,6 +850,18 @@ pub(crate) fn make_times() -> [u64; 5] {
     std::array::from_fn(|i| MAKE_TIMES[i].swap(0, Ordering::Relaxed))
 }
 
+fn reserve_committed(base: usize) -> bool {
+    unsafe {
+        !mem::VirtualAlloc(
+            base as *const c_void,
+            K64,
+            mem::MEM_COMMIT,
+            mem::PAGE_NOACCESS,
+        )
+        .is_null()
+    }
+}
+
 fn make(entry: u64, base: usize) -> bool {
     let Some(um) = get() else {
         return false;
@@ -809,7 +882,12 @@ fn make(entry: u64, base: usize) -> bool {
     let Some(memory) = memory else {
         return false;
     };
-    if !reserve(base) {
+    let placeholder = entry & HELD != 0;
+    if !(if placeholder {
+        reserve(base)
+    } else {
+        reserve_committed(base)
+    }) {
         return false;
     }
     let protection = READ_WRITE | if entry & SEEN == 0 { HIDDEN } else { 0 };
@@ -820,17 +898,131 @@ fn make(entry: u64, base: usize) -> bool {
     MAKE_TIMES[4].fetch_max(took, Ordering::Relaxed);
     if !shown {
         unsafe {
-            mem::VirtualFree(
-                base as *mut c_void,
-                K64,
-                mem::MEM_RELEASE | mem::MEM_PRESERVE_PLACEHOLDER,
-            )
-        };
+            if placeholder {
+                mem::VirtualFree(
+                    base as *mut c_void,
+                    K64,
+                    mem::MEM_RELEASE | mem::MEM_PRESERVE_PLACEHOLDER,
+                );
+            } else {
+                let mut old = 0;
+                mem::VirtualProtect(base as *const c_void, K64, mem::PAGE_NOACCESS, &mut old);
+            }
+        }
         return false;
     }
     let mut old = 0;
     unsafe { mem::VirtualProtect(base as *const c_void, K64, mem::PAGE_READWRITE, &mut old) };
     true
+}
+
+/// Outcome of [`moving_begin_for`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Begin {
+    Begun,
+    NotBound,
+    Busy,
+}
+
+/// Atomically transitions every 64 KiB page of a contiguous committed 2 MiB
+/// chunk (`[first_at, first_at + pages * 64 KiB)`) into `MOVING`, decommitting
+/// the whole chunk once if any page was CPU-mapped (`KEPT`). All-or-nothing:
+/// if any page is busy or still `REAL`, zero pages are modified or decommitted.
+pub(super) fn moving_begin_chunk(first_at: usize, pages: usize, pool_id: usize) -> Begin {
+    if pages == 0 || first_at >= SPACE.1 || !ACTIVE.load(Ordering::Relaxed) {
+        return Begin::NotBound;
+    }
+    let first = first_at >> 16;
+    if first + pages > PAGES {
+        return Begin::NotBound;
+    }
+    let mut entries = Vec::with_capacity(pages);
+    for k in 0..pages {
+        let Some(entry) = try_lock(first + k) else {
+            for (j, &e) in entries.iter().enumerate() {
+                unlock(first + j, e);
+            }
+            return Begin::Busy;
+        };
+        entries.push(entry);
+    }
+    for &e in &entries {
+        if e & BOUND == 0 || ((e >> POOL) as usize & (POOLS - 1)) != pool_id {
+            for (j, &entry) in entries.iter().enumerate() {
+                unlock(first + j, entry);
+            }
+            return Begin::NotBound;
+        }
+        if e & (EAGER | REAL) != 0 {
+            for (j, &entry) in entries.iter().enumerate() {
+                unlock(first + j, entry);
+            }
+            return Begin::Busy;
+        }
+    }
+    let any_kept = entries.iter().any(|&e| e & KEPT != 0);
+    if any_kept
+        && unsafe {
+            mem::VirtualFree(
+                first_at as *mut c_void,
+                pages * K64,
+                mem::MEM_DECOMMIT,
+            )
+        } == 0
+    {
+        for (j, &entry) in entries.iter().enumerate() {
+            unlock(first + j, entry);
+        }
+        return Begin::Busy;
+    }
+    for (j, &e) in entries.iter().enumerate() {
+        let next = if any_kept {
+            (e & !KEPT) | ZAPPED
+        } else {
+            e
+        };
+        unlock(first + j, next | MOVING);
+    }
+    Begin::Begun
+}
+
+/// Like [`moving_begin`], checking that `at` is still bound to `pool_id` and
+/// supporting both placeholder (`HELD != 0`) and committed (`HELD == 0`) lazy
+/// bindings.
+pub(super) fn moving_begin_for(at: usize, pool_id: usize) -> Begin {
+    if at >= SPACE.1 || !ACTIVE.load(Ordering::Relaxed) {
+        return Begin::NotBound;
+    }
+    let page = at >> 16;
+    let Some(entry) = try_lock(page) else {
+        return Begin::Busy;
+    };
+    if entry & BOUND == 0 || ((entry >> POOL) as usize & (POOLS - 1)) != pool_id {
+        unlock(page, entry);
+        return Begin::NotBound;
+    }
+    if entry & (EAGER | REAL) != 0 {
+        unlock(page, entry);
+        return Begin::Busy;
+    }
+    if entry & KEPT != 0 {
+        let flags = if entry & HELD != 0 {
+            mem::MEM_RELEASE | mem::MEM_PRESERVE_PLACEHOLDER
+        } else {
+            mem::MEM_DECOMMIT
+        };
+        if unsafe { mem::VirtualFree((page << 16) as *mut c_void, K64, flags) } == 0 {
+            unlock(page, entry);
+            return Begin::Busy;
+        }
+    }
+    let entry = if entry & KEPT != 0 {
+        (entry & !KEPT) | ZAPPED
+    } else {
+        entry
+    };
+    unlock(page, entry | MOVING);
+    Begin::Begun
 }
 
 /// Marks the view of a pool page at title address `at` for a move of the
@@ -895,6 +1087,158 @@ pub(super) fn moving_end(at: usize) {
 /// page it touched ([`moving_begin`]), in microseconds.
 pub(crate) static MOVING_WAIT_LONGEST_US: AtomicU64 = AtomicU64::new(0);
 
+/// Materializes a contiguous multi-page chunk (e.g. a 2 MiB `1w` demand chunk)
+/// in one exact-offset `mmap(..., PROT_NONE)` call, unlocking only the faulting
+/// 64 KiB page (`REAL`) while marking its sibling pages `KEPT` (`PAGE_NOACCESS`)
+/// so subsequent faults in the chunk take the 1-syscall `VirtualProtect` fast
+/// path with zero race window on write-watch guards.
+fn materialize_chunk(page: usize, id: usize, grain: usize, hint_idx: usize) -> bool {
+    let grain_pages = grain >> 16;
+    let within = hint_idx % grain_pages;
+    if page < within {
+        return false;
+    }
+    let first_page = page - within;
+    let pool_pages = (SIZES[id].load(Ordering::Acquire) >> 16) as usize;
+    let chunk_first_idx = hint_idx - within;
+    let chunk_pages = grain_pages.min(pool_pages.saturating_sub(chunk_first_idx));
+    if chunk_pages == 0 || first_page + chunk_pages > PAGES {
+        return false;
+    }
+    let mut entries = Vec::with_capacity(chunk_pages);
+    loop {
+        entries.clear();
+        for k in 0..chunk_pages {
+            entries.push(lock(first_page + k));
+        }
+        if let Some(k) = entries.iter().position(|&e| e & MOVING != 0) {
+            for (j, &e) in entries.iter().enumerate() {
+                unlock(first_page + j, e);
+            }
+            wait_moving(first_page + k);
+            continue;
+        }
+        let ep = entries[within];
+        if ep & (BOUND | EAGER) != BOUND || ((ep >> POOL) as usize & (POOLS - 1)) != id {
+            for (j, &e) in entries.iter().enumerate() {
+                unlock(first_page + j, e);
+            }
+            return false;
+        }
+        if ep & REAL != 0 {
+            for (j, &e) in entries.iter().enumerate() {
+                unlock(first_page + j, e);
+            }
+            return true;
+        }
+        if ep & KEPT != 0 {
+            let mut old = 0;
+            let made = unsafe {
+                mem::VirtualProtect(
+                    (page << 16) as *const c_void,
+                    K64,
+                    mem::PAGE_READWRITE,
+                    &mut old,
+                ) != 0
+            };
+            for (j, &e) in entries.iter().enumerate() {
+                let next = if j == within && made {
+                    (e | REAL) & !(KEPT | ZAPPED)
+                } else {
+                    e
+                };
+                unlock(first_page + j, next);
+            }
+            if made {
+                count(NOW_REAL, 1);
+                super::residency::touched(page << 16);
+            }
+            return made;
+        }
+        let Some(um) = get() else {
+            for (j, &e) in entries.iter().enumerate() {
+                unlock(first_page + j, e);
+            }
+            return false;
+        };
+        let chunk_base = first_page << 16;
+        let chunk_bytes = chunk_pages * K64;
+        let chunk_offset = (chunk_first_idx as u64) * K64 as u64;
+        let committed = if entries.iter().any(|&e| e & ZAPPED != 0) {
+            unsafe {
+                !mem::VirtualAlloc(
+                    chunk_base as *const c_void,
+                    chunk_bytes,
+                    mem::MEM_COMMIT,
+                    mem::PAGE_NOACCESS,
+                )
+                .is_null()
+            }
+        } else {
+            true
+        };
+        let mut made = false;
+        if committed {
+            let began = crate::clock::Instant::now();
+            let state = um.state();
+            let waited = began.elapsed().as_nanos() as u64;
+            MAKE_TIMES[0].fetch_add(1, Ordering::Relaxed);
+            MAKE_TIMES[1].fetch_add(waited, Ordering::Relaxed);
+            MAKE_TIMES[2].fetch_max(waited, Ordering::Relaxed);
+            let memory = state
+                .pools
+                .get(id)
+                .and_then(|pool| pool.as_ref())
+                .map(|pool| (pool.memory, if pool.paged { pool.window } else { 0 }));
+            drop(state);
+            if let Some(memory) = memory {
+                let protection = NOACCESS | if ep & SEEN == 0 { HIDDEN } else { 0 };
+                let began = crate::clock::Instant::now();
+                let shown = um.show_as(memory, chunk_offset, chunk_bytes, chunk_base, protection);
+                let took = began.elapsed().as_nanos() as u64;
+                MAKE_TIMES[3].fetch_add(took, Ordering::Relaxed);
+                MAKE_TIMES[4].fetch_max(took, Ordering::Relaxed);
+                if shown {
+                    let mut old = 0;
+                    made = unsafe {
+                        mem::VirtualProtect(
+                            (page << 16) as *const c_void,
+                            K64,
+                            mem::PAGE_READWRITE,
+                            &mut old,
+                        ) != 0
+                    };
+                }
+            }
+        }
+        for (j, &e) in entries.iter().enumerate() {
+            let next = if made {
+                if j == within {
+                    (e | REAL) & !(KEPT | ZAPPED)
+                } else if e & BOUND != 0 && ((e >> POOL) as usize & (POOLS - 1)) == id {
+                    (e | KEPT) & !(REAL | ZAPPED)
+                } else {
+                    e
+                }
+            } else {
+                e
+            };
+            unlock(first_page + j, next);
+        }
+        if made {
+            count(NOW_REAL, 1);
+            super::residency::touched(page << 16);
+        } else if COUNTS[NOT_MADE].fetch_add(1, Ordering::Relaxed) < 8 {
+            tracing::warn!(
+                at = format_args!("{:#x}", page << 16),
+                error = %std::io::Error::last_os_error(),
+                "lazy pages: a 2 MiB demand chunk the title touched could not be mapped at its address"
+            );
+        }
+        return made;
+    }
+}
+
 pub(crate) fn materialize(at: usize) -> bool {
     if at >= SPACE.1 || !ACTIVE.load(Ordering::Relaxed) {
         return false;
@@ -916,6 +1260,15 @@ pub(crate) fn materialize(at: usize) -> bool {
         unlock(page, entry);
         wait_moving(page);
     };
+    if entry & (KEPT | HELD) == 0 {
+        let id = (entry >> POOL) as usize & (POOLS - 1);
+        let grain = GRAINS[id].load(Ordering::Acquire);
+        if grain > K64 {
+            let idx = index(entry) as usize;
+            unlock(page, entry);
+            return materialize_chunk(page, id, grain, idx);
+        }
+    }
     super::residency::reaching(at);
     // A retired view gets its access back; one whose mapping a move took
     // ([`moving_begin`]) is made again, as one never touched.
@@ -1033,7 +1386,12 @@ pub(crate) fn touched(rip: usize) {
 }
 
 pub(super) fn pool_opened(id: usize, window: usize, bytes: u64) {
+    pool_opened_grain(id, window, bytes, K64);
+}
+
+pub(super) fn pool_opened_grain(id: usize, window: usize, bytes: u64, grain: usize) {
     if id < POOLS {
+        GRAINS[id].store(grain.max(K64), Ordering::Release);
         SIZES[id].store(bytes, Ordering::Release);
         WINDOWS[id].store(window, Ordering::Release);
     }
@@ -1047,6 +1405,7 @@ pub(super) fn pool_closing(id: usize) -> Closed {
     }
     WINDOWS[id].store(0, Ordering::Release);
     SIZES[id].store(0, Ordering::Release);
+    GRAINS[id].store(K64, Ordering::Release);
     if WARMED[id].swap(0, Ordering::AcqRel) == 0 {
         return Closed(None);
     }
