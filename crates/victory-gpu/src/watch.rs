@@ -1919,6 +1919,7 @@ pub fn title_memory_allocated(at: usize, len: usize) {
     if len == 0 {
         return;
     }
+    crate::descriptor::host::remapped(at, len);
     let g = guards(Site::Allocated);
     let blocks: Vec<usize> = g
         .held
@@ -3076,8 +3077,18 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// `[at, at + len)`, or with no length the whole allocation at `at`: what
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
+/// The runtime finished inserting the new views (`title_memory_view`) or
+/// committing pages in `[at, at + len)`: wake placed texture slots covering
+/// the range now that `inplace::VIEWS` holds them.
+pub fn title_memory_views_ready(at: usize, len: usize) {
+    if len != 0 {
+        crate::descriptor::host::remapped(at, len);
+    }
+}
+
 pub fn title_memory_freed(at: usize, len: usize) {
     if len != 0 {
+        crate::descriptor::host::remapped(at, len);
         forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     } else if VIEWS.any(at / BLOCK, at / BLOCK + 1) {
         forget_views(

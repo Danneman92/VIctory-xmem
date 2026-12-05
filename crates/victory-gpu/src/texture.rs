@@ -1793,11 +1793,11 @@ impl Staging {
             // there, the usual state while it streams in. Read through the
             // copy, which stands unmapped pages (zeros), and upload what
             // is there; nothing at all mapped changes nothing.
-            // shortcut: read again at most every 30 frames (reading around
-            // unmapped pages is slow, and nothing tells us when pages
-            // arrive): a mip that streams in shows up to 30 frames late.
+            // shortcut: read again at most every 6 frames (~170 ms at 35 fps)
+            // so newly arriving mip pages on tabled partial textures are not
+            // delayed by ~1 s.
             let frame = crate::frame::current();
-            if last.partial.is_some_and(|at| frame < at + 30) {
+            if last.partial.is_some_and(|at| frame < at + 6) {
                 return 0;
             }
             last.partial = Some(frame);
@@ -2104,7 +2104,7 @@ pub(crate) fn compare_source(resource: This, first: u32) -> (bool, Option<Source
     if crate::um::touches_card(memory as usize, size) {
         return (false, None);
     }
-    let looked = layout.bytes_from(crate::resource::read_from(layout, first)) as usize;
+    let looked = layout.bytes_from(crate::resource::read_from(layout, first).max(copy.base)) as usize;
     with_read(size, |read| {
         let got = crate::host::read_there(memory, read);
         if got == 0 {

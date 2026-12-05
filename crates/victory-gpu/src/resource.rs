@@ -1338,6 +1338,94 @@ fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
     base
 }
 
+/// Effective first mip level a placed texture's host copy will read for a view
+/// starting at `first`, accounting for [`over_cap`] on single-slice 2D non-XOR
+/// textures.
+#[cfg(windows)]
+pub(crate) fn effective_first_mip(desc: &[u32; 14], first: u32) -> u32 {
+    // SAFETY: 56 bytes in the description's layout.
+    let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+    base_level(&d, first)
+}
+
+/// For a placed single-slice 2D non-XOR texture whose bytes from `base` on are
+/// only partly mapped, finds the sharpest block-aligned mip `m >= base` whose
+/// bytes `[address, address + bytes_from(m))` are all mapped (console tiled
+/// layouts place the tail at offset 0 and mip 0 last).
+///
+/// Returns `None` if the texture is not eligible for `base_level` clamping
+/// (e.g. `Texture2DArray`, 3D, MSAA, XOR swizzle), `Some(u32::MAX)` if even
+/// the tail block is not completely mapped yet, or `Some(m)` otherwise.
+#[cfg(windows)]
+fn mapped_mip_inner(desc: &ResourceDesc, address: u64, first: u32) -> Option<(u32, u32, bool)> {
+    const TEXTURE_2D: u32 = 3;
+    if address == 0
+        || !fills(desc)
+        || desc.dimension != TEXTURE_2D
+        || desc.depth_or_array_size != 1
+        || desc.mip_levels <= 1
+        || desc.sample_count > 1
+    {
+        return None;
+    }
+    let t = texture_layout(desc).filter(|t| t.planes.len() == 1)?;
+    let layout = &t.planes[0].layout;
+    if layout.desc.swizzle.xor() {
+        return None;
+    }
+    let base = base_level(desc, first);
+    let need = layout.bytes_from(base);
+    if need == 0 || crate::texture::gpu_mapped(address as *const u8, need as usize) {
+        return Some((base, base, true));
+    }
+    let tail = layout.first_tail_mip.min(u32::from(desc.mip_levels) - 1);
+    let block = u64::from(layout.desc.block.max(1));
+    let whole = |side: u64| side != 0 && side.is_multiple_of(block);
+    let mut fallback = base;
+    for m in (base + 1)..=tail {
+        if !(whole(desc.width >> m) && whole(u64::from(desc.height) >> m)) {
+            continue;
+        }
+        fallback = m;
+        let bytes = layout.bytes_from(m);
+        if bytes > 0 && crate::texture::gpu_mapped(address as *const u8, bytes as usize) {
+            return Some((m, fallback, true));
+        }
+    }
+    Some((u32::MAX, fallback, false))
+}
+
+/// Like [`base_level`], raising the starting level to the sharpest mapped
+/// block-aligned mip when sharper levels of a placed 2D texture have not
+/// finished mapping yet. Prevents destroying a valid coarse copy or uploading
+/// zero-filled mip 0 before its pages arrive.
+#[cfg(windows)]
+fn mapped_base_level(desc: &ResourceDesc, address: u64, first: u32) -> u32 {
+    match mapped_mip_inner(desc, address, first) {
+        Some((m, _, true)) => m,
+        Some((_, fallback, false)) => fallback,
+        None => base_level(desc, first),
+    }
+}
+
+/// Sharpest completely-mapped block-aligned mip for a placed 2D texture
+/// (`None` for textures that cannot clamp `base_level`, `Some(u32::MAX)` when
+/// not even the tail block is fully mapped yet).
+#[cfg(windows)]
+pub(crate) fn sharpest_mapped_mip(desc: &[u32; 14], address: u64, first: u32) -> Option<u32> {
+    // SAFETY: 56 bytes in the description's layout.
+    let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+    mapped_mip_inner(&d, address, first).map(|(m, _, _)| m)
+}
+
+/// Current host copy's `base` level for a placed texture, if a host copy
+/// already exists.
+#[cfg(windows)]
+pub(crate) fn current_base(address: u64, desc: &[u32; 14]) -> Option<u32> {
+    let placed = texture_at_made(address, desc)?;
+    made_copy(placed.this()).map(|copy| copy.base)
+}
+
 /// The bytes of title memory a placed texture with the resource description
 /// `desc` is read from for a view that starts at level `first`; `None` as
 /// [`placed_bytes`]. Remembered: asked for every slot that is looked at.
@@ -1391,15 +1479,24 @@ pub(crate) fn want_level(this: This, first: u32) {
     if r.desc.dimension == BUFFER || !r.host.placed.load(Relaxed) {
         return;
     }
-    if r.desc.mip_levels > 1 {
-        crate::texlate::viewed(this as usize, first);
-    }
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((host, _)) = made.as_ref()
+        && (host.base == 0 || host.base <= base_level(&r.desc, first))
+    {
+        if r.desc.mip_levels > 1 {
+            crate::texlate::viewed(this as usize, first);
+        }
+        return;
+    }
+    let target = mapped_base_level(&r.desc, r.data() as u64, first);
+    if r.desc.mip_levels > 1 {
+        crate::texlate::viewed(this as usize, target);
+    }
     let Some((host, _)) = made.as_ref() else {
-        r.host.wanted.fetch_min(first, Relaxed);
+        r.host.wanted.fetch_min(target, Relaxed);
         return;
     };
-    if host.base == 0 || host.base <= base_level(&r.desc, first) {
+    if host.base == 0 || host.base <= target {
         return;
     }
     // The texture of a view a copy went into holds what title memory does
@@ -1410,7 +1507,7 @@ pub(crate) fn want_level(this: This, first: u32) {
     if placed_copied() && crate::texture::host_wrote(this as usize) {
         return;
     }
-    r.host.wanted.store(first, Relaxed);
+    r.host.wanted.store(target, Relaxed);
     // Under the lock, as in `let_go_idle`.
     crate::texture::unstage(this);
     r.host.grown.store(true, Relaxed);
@@ -1657,12 +1754,13 @@ fn hosted_for(this: This, make: bool, fit: Option<(u32, &std::cell::Cell<bool>)>
         if !fills(&r.desc) {
             return None;
         }
+        let target = mapped_base_level(&r.desc, r.data() as u64, first);
         if let Some((h, _)) = &*made {
-            if h.base > base_level(&r.desc, first) {
+            if h.base > target {
                 return None;
             }
         } else {
-            r.host.wanted.fetch_min(first, Relaxed);
+            r.host.wanted.fetch_min(target, Relaxed);
         }
     }
     if made.is_none() {
@@ -1687,7 +1785,11 @@ fn hosted_for(this: This, make: bool, fit: Option<(u32, &std::cell::Cell<bool>)>
             let wanted = r.host.wanted.load(Relaxed);
             let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
             let first = wanted.min(viewed);
-            base = base_level(&r.desc, if first == u32::MAX { 0 } else { first });
+            base = mapped_base_level(
+                &r.desc,
+                r.data() as u64,
+                if first == u32::MAX { 0 } else { first },
+            );
         }
         let texture = match fit {
             Some(_) => host_texture_in(&r.desc.from_level(base), r.host.state, clear, false, false),
@@ -6059,5 +6161,56 @@ float4 lit() : SV_Target { return 1.0; }
         assert!(stand_in_room(mem(12, 86)));
         assert!(stand_in_room(mem(12, 91)));
         assert!(!stand_in_room(mem(12, 92)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mapped_mip_clamps_partially_mapped_placed_texture() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        // 512x512 BC7 with 10 mips (Xbox tiled layout: tail at offset 0, mip 0 last).
+        let desc = ResourceDesc {
+            dimension: 3, // TEXTURE_2D
+            alignment: 0,
+            width: 512,
+            height: 512,
+            depth_or_array_size: 1,
+            mip_levels: 10,
+            format: 98, // BC7_UNORM
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0x105, // 64 KiB tiled
+            flags: 0,
+        };
+        let layout = texture_layout(&desc).unwrap().planes[0].layout.clone();
+        let total = layout.size as usize;
+        let mip1_bytes = layout.bytes_from(1) as usize;
+        assert!(mip1_bytes > 0 && mip1_bytes < total);
+        // SAFETY: reserve full texture span, commit only up to mip 1 (leaving mip 0 unmapped).
+        let base = unsafe { VirtualAlloc(std::ptr::null(), total, MEM_RESERVE, PAGE_READWRITE) };
+        assert!(!base.is_null());
+        let committed = unsafe { VirtualAlloc(base, mip1_bytes, MEM_COMMIT, PAGE_READWRITE) };
+        assert_eq!(committed, base);
+        let addr = base as u64;
+        // With mip 0 unmapped and mips 1..9 mapped, clamping selects mip 1 instead of 0.
+        assert_eq!(mapped_base_level(&desc, addr, 0), 1);
+        assert_eq!(
+            mapped_mip_inner(&desc, addr, 0).map(|(m, _, ok)| (m, ok)),
+            Some((1, true))
+        );
+        // Once mip 0 is committed too, level 0 is selected immediately.
+        let rest = unsafe {
+            VirtualAlloc(
+                base.cast::<u8>().add(mip1_bytes).cast(),
+                total - mip1_bytes,
+                MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+        };
+        assert!(!rest.is_null());
+        assert_eq!(mapped_base_level(&desc, addr, 0), 0);
+        // SAFETY: freeing our own reservation.
+        unsafe { VirtualFree(base, 0, MEM_RELEASE) };
     }
 }

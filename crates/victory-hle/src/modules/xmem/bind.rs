@@ -65,6 +65,10 @@ fn run(physical: &mut Physical, ops: &[Op], mode: Mode) -> bool {
             (s.index * PAGE) as u64,
         );
     }
+    // Re-notify texture slots once every view in this run is populated in
+    // `inplace::VIEWS`, closing the race if the background texture pass
+    // consumed `REMAPPED` before `title_memory_view` finished.
+    victory_gpu::title_memory_views_ready(base, len);
     static CALLS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
     let pages = CALLS[0].fetch_add(ops.len() as u64, Ordering::Relaxed) + ops.len() as u64;
     if mode == Mode::Replace {

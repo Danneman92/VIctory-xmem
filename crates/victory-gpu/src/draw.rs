@@ -3671,21 +3671,26 @@ impl State {
         // (`VICTORY_CARD_ACCOUNTING=1`; a line when the card first has no
         // room, and every five seconds after it).
         Self::card_accounting(heap, host, frame, room);
-        // The frames in about four seconds, between 16 and 256: how long a
-        // slot with nothing to upload waits at most for its next look. In
-        // frames alone it was 120: four minutes at the opening cutscene's
-        // half a frame per second, while the title streams by the clock.
-        // (About a second before the runtime told of the memory it maps:
-        // the looks are now only for what that does not tell.)
-        static PASSED: AtomicU64 = AtomicU64::new(0);
-        let now = crate::host::now_ms();
-        let took = now
-            .saturating_sub(PASSED.swap(now, Ordering::Relaxed))
-            .max(1);
-        // (`took` is since the last pass, of any heap and list: several a
-        // frame, so this was often 256 frames, 13-18 s at 14-20 frames a
-        // second)
-        let most = (4000 / took).clamp(16, 256);
+        // The frames in about 1.5 s (between 12 and 48): how long a slot with
+        // nothing to upload waits at most for its next look. Track actual frame
+        // intervals (updating only when `frame` advances) so rapid multi-pass
+        // background ticks do not pin `most` at 256 frames (~7.4 s).
+        static LAST_FRAME: std::sync::Mutex<(u64, u64, u64)> = std::sync::Mutex::new((0, 0, 33));
+        let frame_ms = {
+            let now = crate::host::now_ms();
+            let mut last = LAST_FRAME.lock().unwrap_or_else(|e| e.into_inner());
+            if frame > last.0 {
+                let dt = now.saturating_sub(last.1);
+                if last.0 != 0 && dt > 0 && dt < 5000 {
+                    let df = (frame - last.0).max(1);
+                    last.2 = (dt / df).max(1);
+                }
+                last.0 = frame;
+                last.1 = now;
+            }
+            last.2.max(1)
+        };
+        let most = (1500 / frame_ms).clamp(12, 48);
         // What a table entry of a texture a shader samples says.
         let sampled = UsedResource {
             kind: ResourceType::Srv,
@@ -3938,7 +3943,8 @@ impl State {
             {
                 let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
                 let first = crate::resource::first_mip(&desc);
-                let len = crate::resource::placed_bytes_from(&resource, first).unwrap_or(1);
+                let effective = crate::resource::effective_first_mip(&resource, first);
+                let len = crate::resource::placed_bytes_from(&resource, effective).unwrap_or(1);
                 let mapped = phase(&mut measure, 2, || {
                     crate::texture::mapped_bytes(address as *const u8, len as usize)
                 });
@@ -3952,13 +3958,41 @@ impl State {
                 host.texture_slot_here(index);
                 there = Some(mapped);
                 if mapped < len {
+                    // Console layouts put the mip tail at offset 0: if page 0
+                    // is unmapped, `mapped > 0` came only from a neighboring
+                    // texture's pages. Defer instead of uploading zeros and
+                    // foreign bytes.
+                    if !crate::texture::gpu_mapped(address as *const u8, 1) {
+                        HEAP_TEXTURES_PARTLY[2].fetch_add(1, Ordering::Relaxed);
+                        host.texture_slot_later(index, write, frame, most);
+                        continue;
+                    }
                     if mapped <= host.texture_slot_mapped(index) {
                         HEAP_TEXTURES_PARTLY[0].fetch_add(1, Ordering::Relaxed);
                         host.texture_slot_later(index, write, frame, most);
                         continue;
                     }
-                    if !crate::texture::gpu_mapped(address as *const u8, 1) {
-                        HEAP_TEXTURES_PARTLY[2].fetch_add(1, Ordering::Relaxed);
+                    // For single-slice 2D non-XOR textures, avoid uploading an
+                    // incomplete tail or needlessly tearing down a valid coarse
+                    // copy before sharper mip pages finish mapping.
+                    if let Some(mapped_mip) =
+                        crate::resource::sharpest_mapped_mip(&resource, address, effective)
+                    {
+                        if mapped_mip == u32::MAX {
+                            host.texture_slot_later(index, write, frame, most);
+                            continue;
+                        }
+                        if mapped_mip > effective
+                            && crate::resource::current_base(address, &resource)
+                                .is_some_and(|base| base <= mapped_mip)
+                            && heap.handle(index).is_some_and(|h| {
+                                host.texture_slot_made_from(index, h)
+                                    || host.texture_slot_shows_other(index, h)
+                            })
+                        {
+                            host.texture_slot_later(index, write, frame, most);
+                            continue;
+                        }
                     }
                     partly = Some(mapped);
                 }
@@ -4115,7 +4149,9 @@ impl State {
                     at_once();
                 }
                 let again = partly.map(|mapped| (frame + 1, mapped));
-                if let Some(((at, len), (print, blank))) = print {
+                if again.is_none()
+                    && let Some(((at, len), (print, blank))) = print
+                {
                     if let Some(m) = measure.as_mut() {
                         m.reused += 1;
                     }

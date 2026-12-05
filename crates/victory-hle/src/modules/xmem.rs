@@ -1389,6 +1389,7 @@ extern "system" fn title_virtual_alloc(
     let at = unsafe { VirtualAlloc(address, size, kind, protect) };
     if !at.is_null() && !address.is_null() && kind & MEM_COMMIT != 0 {
         victory_gpu::um::lazy::eager(at as usize, size, true);
+        victory_gpu::title_memory_views_ready(at as usize, size);
     }
     at
 }

@@ -440,21 +440,56 @@ fn neutral() -> Option<&'static ID3D12Resource> {
         .as_ref()
 }
 
+/// Composes a channel-appropriate neutral swizzle for `format` on top of the
+/// 1x1 `0x80` `R8G8B8A8_UNORM` [`neutral`] texture with the view's own
+/// `Shader4ComponentMapping`.
+///
+/// 1-channel (`BC4`/`R8`/`R16`/`R32`) views read `(0.5, 0, 0, 1)`, 2-channel
+/// (`BC5`/`R8G8`/`R16G16`/`R32G32`) views read `(0.5, 0.5, 0, 1)`, 3-channel
+/// (`BC6H`/`R11G11B10`/`R9G9B9E5`/`R32G32B32`) views read `(0.5, 0.5, 0.5, 1)`,
+/// and 4-channel views keep `(0.5, 0.5, 0.5, 0.5)`, respecting any custom view
+/// swizzle.
+fn neutral_mapping(format: u32, mapping: u32) -> u32 {
+    let src: [u32; 4] = match format {
+        // 1-channel: R32, R16, R8, BC4
+        39..=43 | 53..=58 | 60..=64 | 79..=81 => [0, 4, 4, 5],
+        // 2-channel: R32G32, R16G16, R8G8, BC5
+        15..=18 | 33..=38 | 48..=52 | 82..=84 => [0, 1, 4, 5],
+        // 3-channel: R32G32B32, R11G11B10, R9G9B9E5, BC6H
+        5..=8 | 26 | 67 | 94..=96 => [0, 1, 2, 5],
+        // 4-channel or unspecified (0)
+        _ => [0, 1, 2, 3],
+    };
+    let mapping = if mapping == 0 {
+        D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+    } else {
+        mapping
+    };
+    let mut out = 1u32 << 12;
+    for i in 0..4 {
+        let sel = (mapping >> (3 * i)) & 7;
+        let mapped = if sel < 4 { src[sel as usize] } else { sel.min(5) };
+        out |= mapped << (3 * i);
+    }
+    out
+}
+
 /// Makes the descriptor of [`neutral`] for a slot of `view` at `at`, if the
 /// view is a 2D texture's or an array's; else a null one of its kind.
 fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
     const TEXTURE2D: u32 = 4;
     const TEXTURE2D_ARRAY: u32 = 5;
-    let dimension = match view {
-        View::Shader(_, Some(desc)) => desc[1],
-        View::Placed(false, resource, desc) if resource[0] != 1 => desc[1],
-        _ => 0,
+    let (dimension, format, mapping) = match view {
+        View::Shader(_, Some(desc)) => (desc[1], desc[0], desc[2]),
+        View::Placed(false, resource, desc) if resource[0] != 1 => (desc[1], desc[0], desc[2]),
+        _ => (0, 0, 0),
     };
+    let component_mapping = neutral_mapping(format, mapping);
     let desc = match dimension {
         TEXTURE2D => D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Shader4ComponentMapping: component_mapping,
             Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                 Texture2D: D3D12_TEX2D_SRV {
                     MipLevels: 1,
@@ -465,7 +500,7 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
         TEXTURE2D_ARRAY => D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Shader4ComponentMapping: component_mapping,
             Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                 Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
                     MipLevels: 1,
@@ -1320,7 +1355,9 @@ impl TextureQueue {
         if self.release_frame.replace(frame) == Some(frame) {
             return;
         }
-        let limit = if room { 192 } else { 32 };
+        const WAKE_ROOM: usize = 1024;
+        const WAKE_FULL: usize = 32;
+        let limit = if room { WAKE_ROOM } else { WAKE_FULL };
         for _ in 0..limit {
             use std::ops::Bound::{Excluded, Unbounded};
             let next = self
@@ -3049,14 +3086,23 @@ impl HostHeap {
                 // view's description, after format, dimension, mapping
                 // and a pad.)
                 let at = u64::from(desc[10]) | u64::from(desc[11]) << 32;
-                let held =
-                    crate::resource::placed_bytes_from(resource, crate::resource::first_mip(desc));
-                Some((
-                    resource,
-                    at,
-                    desc[4],
-                    held.map_or(u64::MAX, |held| at.saturating_add(held)),
-                ))
+                // Views at address 0 have no memory yet: indexing them in
+                // `Spans` poisons `SPANNED[0] = 0` and makes address-0 views
+                // mark earlier address-0 slots stale (black).
+                if at == 0 {
+                    None
+                } else {
+                    let held = crate::resource::placed_bytes_from(
+                        resource,
+                        crate::resource::first_mip(desc),
+                    );
+                    Some((
+                        resource,
+                        at,
+                        desc[4],
+                        held.map_or(u64::MAX, |held| at.saturating_add(held)),
+                    ))
+                }
             }
             _ => None,
         };
@@ -5152,11 +5198,15 @@ fn kin(old: &View, new: &View) -> Kin {
             return Kin::None;
         }
         // (Width, 64 bits, height, depth and levels, format: words 4 to 8.)
-        if a[0] == b[0] && a[2..13] == b[2..13] {
+        if a[0] == b[0] && a[2..13] == b[2..13] && from[0] == to[0] && from[2] == to[2] {
             return Kin::Moved;
         }
         let (wide, high) = ([a[4], b[4]].map(u64::from), [a[6], b[6]].map(u64::from));
-        return if from[0] == to[0] && a[0] == b[0] && wide[0] * high[1] == wide[1] * high[0] {
+        return if from[0] == to[0]
+            && from[2] == to[2]
+            && a[0] == b[0]
+            && wide[0] * high[1] == wide[1] * high[0]
+        {
             Kin::Sized
         } else {
             Kin::Other
@@ -5743,6 +5793,12 @@ mod tests {
         buffer[0] = 1;
         assert_eq!(kin(&old, &view(texture, 98, 4, 0x1000_0000)), Kin::Same);
         assert_eq!(kin(&old, &view(texture, 98, 4, 0x2000_0000)), Kin::Moved);
+        assert_eq!(kin(&old, &view(texture, 99, 4, 0x2000_0000)), Kin::Other);
+        let mut swizzled = view(texture, 98, 4, 0x2000_0000);
+        if let View::Placed(_, _, ref mut d) = swizzled {
+            d[2] = 0x1000 | (4 << 3) | (4 << 6) | (5 << 9);
+        }
+        assert_eq!(kin(&old, &swizzled), Kin::Other);
         assert_eq!(kin(&old, &view(twice, 98, 4, 0x2000_0000)), Kin::Sized);
         assert_eq!(kin(&old, &view(square, 98, 4, 0x2000_0000)), Kin::Other);
         assert_eq!(kin(&old, &view(twice, 83, 4, 0x2000_0000)), Kin::Other);
@@ -6152,22 +6208,27 @@ mod tests {
     #[test]
     fn held_texture_slots_wake_once_per_frame_and_on_material_demand() {
         let mut q = TextureQueue::default();
-        for i in 0..240 {
+        let total = 1072u32;
+        for i in 0..total {
             q.written(i, 1, 0, false);
             q.hold(i, q.writes);
         }
         q.wake(2, false, &[]);
-        assert_eq!(q.held.len(), 240 - 32);
-        q.wake(2, true, &[(239, 239)]);
-        assert_eq!(q.held.len(), 240 - 32, "stale request and same frame");
-        q.wake(2, false, &[(239, 240)]);
-        assert!(!q.held.contains_key(&239));
+        assert_eq!(q.held.len(), (total - 32) as usize);
+        q.wake(2, true, &[(total - 1, u64::from(total - 1))]);
+        assert_eq!(
+            q.held.len(),
+            (total - 32) as usize,
+            "stale request and same frame"
+        );
+        q.wake(2, false, &[(total - 1, u64::from(total))]);
+        assert!(!q.held.contains_key(&(total - 1)));
         q.wake(3, true, &[]);
-        assert_eq!(q.held.len(), 240 - 33 - 192);
+        assert_eq!(q.held.len(), (total - 33 - 1024) as usize);
         q.wake(4, false, &[]);
         assert!(q.held.is_empty());
         assert!(q.sleepers.is_empty());
-        assert_eq!(q.due(4, 240).len(), 240);
+        assert_eq!(q.due(4, total as usize).len(), total as usize);
     }
 
     /// Textures of which only the smallest levels are held, packed into
@@ -6533,5 +6594,49 @@ mod tests {
         let last = first + heap.dynamic - 1;
         heap.release(last, 1);
         assert_eq!(heap.dynamic(2), None);
+    }
+
+    #[test]
+    fn neutral_mapping_respects_channel_count_and_swizzle() {
+        let enc = |r: u32, g: u32, b: u32, a: u32| (1 << 12) | r | (g << 3) | (b << 6) | (a << 9);
+        let def = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        // 4-channel BC7 / unspecified keeps default mapping.
+        assert_eq!(neutral_mapping(98, 0), def);
+        assert_eq!(neutral_mapping(98, def), def);
+        assert_eq!(neutral_mapping(0, 0), def);
+        // 1-channel BC4 (80) / R8 (61) forces (0.5, 0, 0, 1).
+        assert_eq!(neutral_mapping(80, def), enc(0, 4, 4, 5));
+        assert_eq!(neutral_mapping(61, 0), enc(0, 4, 4, 5));
+        // 2-channel BC5 (83) forces (0.5, 0.5, 0, 1) — flat tangent normal.
+        assert_eq!(neutral_mapping(83, def), enc(0, 1, 4, 5));
+        // 3-channel BC6H (95) forces (0.5, 0.5, 0.5, 1).
+        assert_eq!(neutral_mapping(95, def), enc(0, 1, 2, 5));
+        // Custom swizzle on 1-channel (R, R, R, 1) stays (0.5, 0.5, 0.5, 1).
+        assert_eq!(neutral_mapping(80, enc(0, 0, 0, 5)), enc(0, 0, 0, 5));
+        // Custom swizzle on 2-channel (G, R, 0, 1) maps cleanly.
+        assert_eq!(neutral_mapping(83, enc(1, 0, 4, 5)), enc(1, 0, 4, 5));
+    }
+
+    #[test]
+    fn address_zero_placed_views_do_not_stale_each_other() {
+        let Some(heap) = HostHeap::new(false, 4) else {
+            return; // no host GPU
+        };
+        let view = |width: u32| {
+            let mut resource = [0u32; 14];
+            resource[0] = 3; // Texture2D
+            resource[4] = width;
+            resource[6] = width;
+            resource[7] = (1 << 16) | 1;
+            resource[8] = 98; // BC7
+            let mut desc = [0u32; 16];
+            desc[0] = 98;
+            desc[1] = 4; // Texture2D SRV
+            View::Placed(false, resource, desc)
+        };
+        assert!(heap.note_buffer(1, Some(&view(64)), false).is_empty());
+        assert!(heap.note_buffer(2, Some(&view(128)), false).is_empty());
+        assert!(heap.note_buffer(1, None, false).is_empty());
+        assert!(heap.note_buffer(2, None, false).is_empty());
     }
 }

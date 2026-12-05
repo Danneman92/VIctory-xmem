@@ -291,9 +291,15 @@ pub(crate) fn want_onward(at: usize, who: Who) {
     if ONWARD[word].load(Ordering::Relaxed) & bit != 0 {
         return;
     }
-    let end = (super::reach(at as u64) as usize).min(at.saturating_add(onward()));
+    let target = at.saturating_add(onward());
+    let end = (super::reach(at as u64) as usize).min(target);
     want_as(at, end.saturating_sub(at).max(CELL - at % CELL), who);
-    ONWARD[word].fetch_or(bit, Ordering::Release);
+    // Only memoize permanently when `reach(at)` covered the full onward window;
+    // if it stopped early at a span boundary, a later adjacent allocation within
+    // the window must still be revealed.
+    if end >= target {
+        ONWARD[word].fetch_or(bit, Ordering::Release);
+    }
 }
 
 fn marked(at: usize) -> bool {
