@@ -1597,6 +1597,7 @@ pub fn span(at: usize, len: usize) {
     state.spans.insert(at, len);
     recover(&state, at, len);
     drop(state);
+    lazy::span_added(at);
     tracing::debug!(
         at = format_args!("{at:#x}"),
         kb = len >> 10,

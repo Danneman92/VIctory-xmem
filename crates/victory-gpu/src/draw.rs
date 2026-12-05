@@ -3963,8 +3963,9 @@ impl State {
                     // texture's pages. Defer instead of uploading zeros and
                     // foreign bytes.
                     if !crate::texture::gpu_mapped(address as *const u8, 1) {
-                        HEAP_TEXTURES_PARTLY[2].fetch_add(1, Ordering::Relaxed);
-                        host.texture_slot_later(index, write, frame, most);
+                        if host.texture_slot_later(index, write, frame, most) {
+                            HEAP_TEXTURES_PARTLY[2].fetch_add(1, Ordering::Relaxed);
+                        }
                         continue;
                     }
                     if mapped <= host.texture_slot_mapped(index) {

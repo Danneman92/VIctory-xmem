@@ -291,14 +291,24 @@ pub(crate) fn want_onward(at: usize, who: Who) {
     if ONWARD[word].load(Ordering::Relaxed) & bit != 0 {
         return;
     }
-    let target = at.saturating_add(onward());
-    let end = (super::reach(at as u64) as usize).min(target);
+    let end = (super::reach(at as u64) as usize).min(at.saturating_add(onward()));
     want_as(at, end.saturating_sub(at).max(CELL - at % CELL), who);
-    // Only memoize permanently when `reach(at)` covered the full onward window;
-    // if it stopped early at a span boundary, a later adjacent allocation within
-    // the window must still be revealed.
-    if end >= target {
-        ONWARD[word].fetch_or(bit, Ordering::Release);
+    ONWARD[word].fetch_or(bit, Ordering::Release);
+}
+
+/// Clears `ONWARD` memoization bits within `onward()` bytes before a newly
+/// registered span at `at`, so root views whose prior `want_onward` stopped at
+/// the old span boundary will reveal the newly adjacent span on next use.
+pub(crate) fn span_added(at: usize) {
+    let end = at.min(SPACE.1);
+    let start = end.saturating_sub(onward());
+    if start >= end {
+        return;
+    }
+    let first = (start >> 16) / 64;
+    let last = ((end - 1) >> 16) / 64;
+    for word in first..=last.min(ONWARD.len() - 1) {
+        ONWARD[word].store(0, Ordering::Release);
     }
 }
 

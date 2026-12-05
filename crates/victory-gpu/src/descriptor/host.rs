@@ -1303,13 +1303,16 @@ impl TextureQueue {
     }
 
     /// Nothing to upload at slot `index` now: looked at again after 1, 2,
-    /// 4, ... frames, at most `most`.
-    fn later(&mut self, index: u32, write: u64, frame: u64, most: u64) {
+    /// 4, ... frames, at most `most`. Returns true if this was the first look.
+    fn later(&mut self, index: u32, write: u64, frame: u64, most: u64) -> bool {
+        let mut first = false;
         self.edit_wait(index, write, |w| {
+            first = w.looks == 0;
             w.due = frame + (1u64 << w.looks.min(16)).min(most.max(1));
             w.looks = w.looks.saturating_add(1);
             w.away = crate::host::now_ms();
         });
+        first
     }
 
     /// The card has no room for the host copy slot `index` needs: it is
@@ -2422,10 +2425,10 @@ impl HostHeap {
 
     /// Nothing to upload at title slot `index` now (its memory is not
     /// mapped, or no more of it than before): looked at again after 1, 2,
-    /// 4, ... frames, at most `most`.
-    pub(crate) fn texture_slot_later(&self, index: u32, write: u64, frame: u64, most: u64) {
+    /// 4, ... frames, at most `most`. Returns true if this was the first look.
+    pub(crate) fn texture_slot_later(&self, index: u32, write: u64, frame: u64, most: u64) -> bool {
         let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
-        textures.later(index, write, frame, most);
+        textures.later(index, write, frame, most)
     }
 
     /// See [`TextureQueue::hold`].
@@ -2913,13 +2916,20 @@ impl HostHeap {
         if key == 0 {
             return;
         }
-        match view_at(key as u32, (key >> 32) as u32) {
-            Some(view) => null_for(&view, self.at(index)),
-            None => null_view(self.at(index)),
-        }
+        let kept = match view_at(key as u32, (key >> 32) as u32) {
+            Some(view) if is_texture_view(&view) => neutral_for(&view, self.at(index)),
+            Some(view) => {
+                null_for(&view, self.at(index));
+                None
+            }
+            None => {
+                null_view(self.at(index));
+                None
+            }
+        };
         self.put(index);
         self.clear_twin(index);
-        self.keep(index, None);
+        self.keep(index, kept);
     }
 
     /// The slots [`HostHeap::note_buffer`] found stale for slot `index`, with
@@ -3700,7 +3710,14 @@ impl HostHeap {
             self.quick_is(index, 0);
             self.made.set(index, if later { 0 } else { key });
             let kept = if later {
-                None
+                // Use channel-aware neutral grey/flat-normal instead of black
+                // null while a fresh streaming texture slot waits for its
+                // pages to map or upload.
+                if !self.sampler && is_texture_view(&view) {
+                    neutral_for(&view, self.at(index)).map(Some)
+                } else {
+                    None
+                }
             } else {
                 make_descriptor(&view, self.at(index), self.twin(index), true)
             };
