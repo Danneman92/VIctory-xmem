@@ -75,11 +75,11 @@ unsafe impl Sync for Host {}
 /// In parts, a thread always in the same one: the list threads and those of
 /// the heaps' records retire some 10,000 views a frame, and stood 12 ms a frame
 /// for one lock of them all (run city1).
-static RETIRED: [Mutex<std::collections::VecDeque<(u64, Retired)>>; 16] =
+static RETIRED: [Mutex<std::collections::VecDeque<(u64, u64, Retired)>>; 16] =
     [const { Mutex::new(std::collections::VecDeque::new()) }; 16];
 
 /// The calling thread's part of [`RETIRED`].
-fn retired() -> std::sync::MutexGuard<'static, std::collections::VecDeque<(u64, Retired)>> {
+fn retired() -> std::sync::MutexGuard<'static, std::collections::VecDeque<(u64, u64, Retired)>> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     thread_local! {
         static PART: usize = NEXT.fetch_add(1, Ordering::Relaxed) % RETIRED.len();
@@ -405,6 +405,12 @@ fn sweep() {
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
     crate::resource::let_go_idle();
+    static LAST_TRIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if now >= LAST_TRIM.load(Ordering::Relaxed) + 10_000 {
+        LAST_TRIM.store(now, Ordering::Relaxed);
+        crate::card_pool::trim(2);
+        crate::texture::trim_through();
+    }
 }
 
 /// Starts the background idle-sweep thread once.
@@ -432,16 +438,25 @@ pub(crate) fn submissions() -> (u64, u64) {
 }
 
 /// Drops `object` once every submission begun by now, or in the line, has
-/// finished, and [`BURY_LAG`] more.
+/// finished, plus [`BURY_LAG_FRAMES`] frames (at least [`BURY_LAG_MIN`] and at
+/// most [`BURY_LAG`] submissions).
 pub(crate) fn retire<T: 'static>(object: T) {
     RETIREMENTS.fetch_add(1, Ordering::Relaxed);
-    retired().push_back((newest_submission(), Retired::Any(Box::new(object))));
+    retired().push_back((
+        newest_submission(),
+        crate::frame::current(),
+        Retired::Any(Box::new(object)),
+    ));
 }
 
 /// [`retire`] for a resource.
 pub(crate) fn retire_resource(object: ID3D12Resource) {
     RETIREMENTS.fetch_add(1, Ordering::Relaxed);
-    retired().push_back((newest_submission(), Retired::Resource(object)));
+    retired().push_back((
+        newest_submission(),
+        crate::frame::current(),
+        Retired::Resource(object),
+    ));
 }
 
 /// The number of the newest submission that may name what is alive now:
@@ -450,23 +465,46 @@ fn newest_submission() -> u64 {
     STARTED.load(Ordering::Acquire) + crate::queue::queued()
 }
 
-/// How many submissions later than it could (the last one that may use it has
-/// finished) an object let go is dropped, and a host list that has run is
-/// reset, about two frames: the device losses of the night of 2026-11-25 were
-/// page faults in memory nothing of ours named any more, at no command in
-/// particular. Objects let go while nothing runs wait as well: lists recorded
-/// and not yet sent may name them.
+/// Maximum submissions an object let go or landed host list waits after its
+/// submission finishes (hard upper bound during loading/0-fps pauses).
 const BURY_LAG: u64 = 128;
 
-/// Drops what waited for submissions up to `finished` ([`BURY_LAG`]). The
+/// Minimum submissions kept behind completion even when frames advance slowly.
+const BURY_LAG_MIN: u64 = 16;
+
+/// Target frame lag after completion (~3 frames, matching the original "about
+/// two frames" margin from 60-submits/frame days after submission joining cut
+/// submissions to ~6.5/frame, where a fixed 128-flight lag held ~20 frames /
+/// ~5,200 dead host lists in VRAM).
+const BURY_LAG_FRAMES: u64 = 3;
+
+/// Whether a retired entry from `(at, retired_frame)` is past the bury lag.
+fn bury_ready(at: u64, retired_frame: u64, finished: u64, current_frame: u64) -> bool {
+    at <= finished.saturating_sub(BURY_LAG)
+        || (at <= finished.saturating_sub(BURY_LAG_MIN)
+            && current_frame.saturating_sub(retired_frame) >= BURY_LAG_FRAMES)
+}
+
+/// Whether the oldest entry of `remaining` landed flights (stamped with
+/// `landed_frame`) should be drained for recycling at `current_frame`.
+fn land_should_drain(remaining: usize, landed_frame: u64, current_frame: u64) -> bool {
+    remaining > BURY_LAG as usize
+        || (remaining > BURY_LAG_MIN as usize
+            && current_frame.saturating_sub(landed_frame) >= BURY_LAG_FRAMES)
+}
+
+/// Drops what waited for submissions up to `finished` ([`bury_ready`]). The
 /// numbers come in order, but for threads that overtake each other: one of
 /// those is dropped a little later than it could be.
 fn bury(finished: u64) {
-    let finished = finished.saturating_sub(BURY_LAG);
+    let frame = crate::frame::current();
     for part in &RETIRED {
-        let done: Vec<(u64, Retired)> = {
+        let done: Vec<(u64, u64, Retired)> = {
             let mut retired = part.lock().unwrap_or_else(|e| e.into_inner());
-            let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
+            let n = retired
+                .iter()
+                .take_while(|(at, retired_frame, _)| bury_ready(*at, *retired_frame, finished, frame))
+                .count();
             if n == 0 {
                 continue;
             }
@@ -2483,7 +2521,9 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 /// list that did took 4 MiB of the PC's memory for it.
 const SCRATCH_FIRST: u64 = 256 << 10;
 /// The most bytes of scratch chunks kept for the next list ([`SPARE`]).
-const SPARE_KEPT: u64 = 1 << 30;
+/// Upload chunks land in HVV VRAM on ReBAR GPUs, so cap spares at 128 MiB
+/// instead of 1 GiB.
+const SPARE_KEPT: u64 = 128 << 20;
 
 /// Things of some sizes that nothing holds now, kept for whoever next asks
 /// for one of the same size.
@@ -3066,10 +3106,10 @@ struct Line {
     /// Something was settled away from a queue's own calls: the helper
     /// thread looks at what queues stand at.
     poke: bool,
-    /// Host lists of settled flights, reset and given back outside the
-    /// submission lock ([`land`]: a settle may run under a caller's own
-    /// locks).
-    landed: Vec<(Vec<crate::list::Detached>, Vec<usize>)>,
+    /// Host lists of settled flights, stamped with their landing frame, reset
+    /// and given back outside the submission lock ([`land`]: a settle may run
+    /// under a caller's own locks).
+    landed: Vec<(u64, Vec<crate::list::Detached>, Vec<usize>)>,
     /// The bottom-of-pipe writes of the flights being
     /// landed (taken out of `line`, not done yet), for [`late_met`].
     in_hand: Vec<(usize, crate::queue::Written, usize)>,
@@ -3528,12 +3568,17 @@ pub(crate) fn settle_for_present() {
 /// Resets the host lists of settled flights and keeps them for reuse, as
 /// a queue does for the lists it ran (`crate::list::recycle`).
 fn land() {
+    let frame = crate::frame::current();
     let landed: Vec<_> = {
         let mut line = line();
-        let n = line.landed.len().saturating_sub(BURY_LAG as usize);
+        let len = line.landed.len();
+        let mut n = 0;
+        while n < len && land_should_drain(len - n, line.landed[n].0, frame) {
+            n += 1;
+        }
         line.landed.drain(..n).collect()
     };
-    for (lists, order) in landed {
+    for (_, lists, order) in landed {
         crate::list::recycle(lists, &order);
     }
 }
@@ -4330,7 +4375,7 @@ impl Host {
                     for detached in &mut flight.lists {
                         detached.release_tables();
                     }
-                    landed.push((flight.lists, flight.order));
+                    landed.push((crate::frame::current(), flight.lists, flight.order));
                     relay_spent(4, telling)
                 }
                 Late::Write(at, what, bytes) => {
@@ -10502,5 +10547,24 @@ mod batch {
         assert_eq!(ram_idle_ms(Some(0)), 2_000);
         // Missing falls back to normal
         assert_eq!(ram_idle_ms(None), 10_000);
+    }
+
+    #[test]
+    fn frame_paced_bury_lag_bounds_retired_and_landed_flights() {
+        use super::{BURY_LAG, BURY_LAG_FRAMES, BURY_LAG_MIN, bury_ready, land_should_drain};
+        // Below minimum submission floor: never ready even if many frames elapsed.
+        assert!(!bury_ready(100, 1, 100 + BURY_LAG_MIN - 1, 1000));
+        // At minimum submission floor, needs BURY_LAG_FRAMES frames elapsed.
+        assert!(!bury_ready(100, 10, 100 + BURY_LAG_MIN, 10 + BURY_LAG_FRAMES - 1));
+        assert!(bury_ready(100, 10, 100 + BURY_LAG_MIN, 10 + BURY_LAG_FRAMES));
+        // Past hard BURY_LAG cap: ready even when frames have not advanced (loading).
+        assert!(bury_ready(100, 10, 100 + BURY_LAG, 10));
+
+        // Landed flights: keep at least BURY_LAG_MIN; drain past BURY_LAG_FRAMES;
+        // always drain above BURY_LAG cap even at 0 fps.
+        assert!(!land_should_drain(BURY_LAG_MIN as usize, 1, 100));
+        assert!(!land_should_drain(BURY_LAG_MIN as usize + 1, 10, 10 + BURY_LAG_FRAMES - 1));
+        assert!(land_should_drain(BURY_LAG_MIN as usize + 1, 10, 10 + BURY_LAG_FRAMES));
+        assert!(land_should_drain(BURY_LAG as usize + 1, 10, 10));
     }
 }

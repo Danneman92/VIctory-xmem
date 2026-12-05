@@ -1045,7 +1045,10 @@ fn wait_for(resource: usize, handle: u64) {
         }
         slots.len() > MOST
     };
-    if many {
+    // Only materialize eagerly on >64 waiting slots for textures the title
+    // fills from RAM. Targets/depth/UAVs made before any pass renders or writes
+    // them hold nothing and stay pinned in VRAM permanently.
+    if many && crate::resource::title_fills(resource as This) {
         // Makes it, and notes it made.
         let _ = crate::resource::host_copy(resource as This);
     } else if !crate::resource::host_waits(resource as This) {

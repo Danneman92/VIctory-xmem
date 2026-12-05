@@ -403,6 +403,7 @@ VICTORY_FRAME_INTERVAL_MS=10
 | `VICTORY_QUAD_GUARD=1` | Pixel quad reads give 0 from lanes that did not run the block, for glass that flashes colored blocks. Changes the shader cache key. Off by default |
 | `VICTORY_POOL_MOVE=1` | Drain occupied texture blocks under VRAM pressure |
 | `VICTORY_PLACED_COPIED=1` | A GPU copy into a texture also goes into the views the title placed over it before (baked prints, tattoos, make-up). Off by default |
+| `VICTORY_DIRECT_ALIAS=0` | Disable zero-copy `R32_UINT` / `R32_TYPELESS` → `R9G9B9E5_SHAREDEXP` relaxed format casting (`CreateCommittedResource3`) and fall back to duplicate host alias textures + copies. On by default when the driver supports it |
 | `NOSAM=1` | RADV keeps its command buffers and uploads in system memory (`RADV_PERFTEST=nosam`). Off by default: the picture flickers less without it |
 | `KEEP_FREE=<MiB>` | RAM left to the system when the game's memory cap is set (8192) |
 | `MUTE=1` | No sound |

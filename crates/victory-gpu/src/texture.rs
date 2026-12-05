@@ -142,6 +142,8 @@ static STAGING: Mutex<Option<HashMap<usize, Arc<Staging>>>> = Mutex::new(None);
 struct Through {
     source: usize,
     buffer: Option<ID3D12Resource>,
+    bytes: u64,
+    used: std::sync::atomic::AtomicU64,
     parts: Vec<(
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
@@ -164,6 +166,37 @@ unsafe impl Sync for Through {}
 
 /// The copy buffers of [`alias`], by the placed view's texture.
 static THROUGH: Mutex<Option<HashMap<usize, Arc<Through>>>> = Mutex::new(None);
+
+/// Retires idle alias copy buffers ([`THROUGH`]) not used for 10 s and 60 frames.
+pub(crate) fn trim_through() {
+    use std::sync::atomic::Ordering::Relaxed;
+    const IDLE_MS: u64 = 10_000;
+    let gone: Vec<Arc<Through>> = {
+        let mut map = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = map.as_mut() else { return };
+        let idle: Vec<usize> = map
+            .iter()
+            .filter(|(_, t)| {
+                t.buffer.is_some()
+                    && Arc::strong_count(t) == 1
+                    && crate::host::long_ago(t.used.load(Relaxed), IDLE_MS, 60)
+            })
+            .map(|(&placed, _)| placed)
+            .collect();
+        idle.iter().filter_map(|placed| map.remove(placed)).collect()
+    };
+    if !gone.is_empty() {
+        let freed_mb: u64 = gone.iter().map(|t| t.bytes).sum::<u64>() >> 20;
+        tracing::info!(
+            count = gone.len(),
+            freed_mb,
+            "alias copy buffers: idle buffers returned"
+        );
+        for through in gone {
+            crate::host::retire(through);
+        }
+    }
+}
 
 /// Brings `placed`, the texture of a view the title placed in the memory
 /// of `source` in another format (`crate::resource::alias_of`), up to date
@@ -266,6 +299,8 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                 let [of_written, of_read] = rows;
                 let through = Arc::new(Through {
                     source: from.as_raw() as usize,
+                    bytes: if buffer.is_some() { bytes[0] } else { 0 },
+                    used: std::sync::atomic::AtomicU64::new(crate::host::moment()),
                     buffer,
                     parts: of_written.into_iter().zip(of_read).collect(),
                 });
@@ -274,6 +309,9 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             }
         }
     };
+    through
+        .used
+        .store(crate::host::moment(), std::sync::atomic::Ordering::Relaxed);
     list.first_use(placed as usize);
     let new_source = list.alias_source_changed(to, from);
     // The source's first use in the list records nothing (its prelude

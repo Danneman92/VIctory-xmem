@@ -476,7 +476,9 @@ impl HostList {
 
     /// A buffer on the card for this recording alone.
     fn between(&self, host: &Host, len: u64) -> Option<ID3D12Resource> {
-        let buffer = host.uav_buffer(len.next_multiple_of(1 << 16))?;
+        let alloc = len.next_multiple_of(1 << 16);
+        let buffer =
+            crate::card_pool::buffer(&host.device, alloc).or_else(|| host.uav_buffer(alloc))?;
         name(&buffer, || "bytes between copies".into());
         self.keep(&buffer);
         Some(buffer)
