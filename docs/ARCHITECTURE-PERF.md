@@ -3769,6 +3769,68 @@ What Phases 1–2 settled (and where expectations differed):
   2. In Stage 2B, `picked_textures` lock waits dropped across all 4 locks (`[11.3, 25.9, 4.2, 22.1] → [7.1, 25.0, 2.8, 19.7] ms`) and `given_back` doubled (`20 → 40`), but background `victory-sweep` duration remained `36.82 ms` (vs. `2–5 ms` expected) because `title_excess_plan` recomputes `texture_layout()` 6 times per viewed texture and `move_out`/`shrink_held` lock `HOST_WRITTEN` per texture across all `sweep_members()`. Timestamp correlation showed 10/12 `>= 60 ms` frames in Stage 2B had no nearby sweep event (and the remaining 2 occurred `170–200 ms` after `shrink_held`), so `victory-sweep` CPU cleanup is deferred to fold into Phase 3 rather than spending another run on it.
 - **Next frontier (Phase 3):** Static write-combined UM pools `1w` (`2,199 MiB`) + `5w` (`710 MiB`) still pin `2,909 MiB` of monolithic VRAM where the GPU only reads `~493 MiB` (`1w:2199/243/0/2199 5w:710/250/0/710` above) — potential for another `~1.5–2.2 GiB` VRAM reduction via demand-allocated 2 MiB chunks while preserving the `-3.2 ms` RDNA 3 2 MiB TLB win `[inference]`.
 
+---
+
+## Branch `perf/vram-static-pools` (VRAM Phase 3): Demand-Promoted Write-Combined UM Pools (`1w` 2 MiB + `5w` 64 KiB) & Sweep CPU Cleanup
+
+### Goal & design
+
+In Stage A (`perf-v3`), static write-combined UM pools `1w` (`2,199 MiB` committed contiguous at `0xf00400000`) and `5w` (`710 MiB` physical pages) moved to monolithic 2 MiB-aligned VRAM BOs, cutting `UTCL2_BUSY` from `16.0 % → 11.6 %` and delivering `-3.16 ms` walk / `-3.31 ms` drive, but pinning all `2,909 MiB` in VRAM even though the GPU only reads `~493 MiB` of it (`1w:2199/243/0/2199 5w:710/250/0/710`).
+
+Phase 3 replaces monolithic static VRAM with hybrid demand-promoted VRAM (`VICTORY_DEMAND_VRAM=0` restores static VRAM) while preserving `VM_ALWAYS_VALID` (zero per-submit CS BO-list overhead) and 2 MiB huge-page GPU PTEs on `1w`:
+
+- **Mesa RADV winsys (`patches/mesa.patch`, `radv_amdgpu_bo.c`, `radv_amdgpu_winsys.h`, `radv_um.h`; `RADV_BUILD_ID` unchanged, zero pipeline rebuild):**
+  - Added an `8 GiB` big move aperture (`4096 × 2 MiB` slots) and bumped `RADV_AMDGPU_UM_SLOT_DW` `2048 → 4096` so CP DMA moves up to `4 × 2 MiB = 8 MiB` per slot.
+  - Aligned `card && bytes >= 2 MiB` frames to `2 MiB` (`radv_amdgpu_um_frame_create`) so promoted `1w` chunks get 2 MiB RDNA 3 PTEs; closed `> 64 KiB` old GTT frames immediately in `radv_amdgpu_um_frame_put`.
+  - Added an existing-alias fast path in `radv_amdgpu_winsys_bo_alias_map` that preserves `1w`'s eager 2 MiB GPU PTEs without a `GEM_VA` when CPU materialization maps over an identical GPU alias.
+  - Added `VK_MEMORY_ALIAS_NOACCESS_BIT_RADV` (`0x00400000`) so whole-chunk 2 MiB CPU materialization maps the DRM VMA with `PROT_NONE` (satisfying Linux `drm_gem_mmap` exact-BO-start lookup with zero race window on sibling write-watch-guarded pages).
+- **Demand promoter & lazy chunk bindings (`crates/victory-gpu/src/um/demand.rs`, `um/lazy.rs`, `um.rs`, `watch.rs`, `crates/victory-hle/src/modules/xmem.rs`, `README.md`):**
+  - `1w` (`2,199 MiB`, committed contiguous): opens as a 2 MiB-grain GTT pool (`um.paged_grain(bytes, 2 MiB, false)`), bound via `lazy::bind_committed` (`PAGE_NOACCESS` + eager GPU `SEEN = 1`). First CPU touch in a chunk maps the whole 2 MiB (or trailing 1 MiB) BO `PROT_NONE` and unlocks only the faulting 64 KiB page (`REAL`), marking sibling pages `KEPT` so later faults take a 1-syscall `VirtualProtect` fast path. Promotion atomically transitions all 32 pages via `lazy::moving_begin_chunk` (single `MEM_DECOMMIT`) and copies GTT → 2 MiB VRAM.
+  - `5w` (`710 MiB`, physical pages): `um::pool_to_card` reuses its existing 64 KiB GTT pool in-place and promotes only exact GPU-read 64 KiB pages on demand (avoiding 32× amplification of cold render-target guest backing and keeping exact BO-start `mmap` at arbitrary placeholder offsets).
+  - Lock-free `FORWARD` + `ASKED` bitmaps keep repeated `demand::want` / `demand::want_bounded` (using `shadow::in_buffer` on first root-view hit to avoid the 64 MiB `want_onward` smear) at ~1 ns.
+  - `watch::retire_guarded` retires `PROTECTED` pages under `guards_shared` + block `Claims` so write-watch-guarded textures in `1w`/`5w` do not stall promotion (only deferring on active `g.kernel` I/O).
+- **`victory-sweep` CPU cleanup (`crates/victory-gpu/src/resource.rs`, `texture.rs`):** added single-lock `texture::host_written_snapshot()` for `move_out` / `shrink_held` and computed `texture_layout(desc)` once instead of 6× in `title_excess_plan`.
+
+### Offline verification (`b448675`)
+
+- Live RX 7900 XT card tests (`--ignored --nocapture --test-threads=1`): **5/5 passed** — `demand_2mib_pools_promote_and_preserve_bytes` (0.46 s, testing both `1w` committed `MEM_WRITE_WATCH` 2 MiB promotion + `MEM_DECOMMIT` + post-promotion writes and `5w` placeholder 64 KiB selective promotion), `static_write_combined_pools_use_contiguous_vram` default (0.77 s) and `VICTORY_DEMAND_VRAM=0` fallback (0.57 s), `pages_move_between_ram_and_card_with_their_bytes`, and `pages_get_a_copy_on_the_card_and_lose_it`.
+- Unit test suites under Wine (`MemoryMax=20G`): `victory-gpu` **378 passed** / exact 6 known failures; `victory-hle` **170 passed** / exact 5 known failures; `victory-core` **35/35 passed**.
+- Release `victory.exe` built cleanly (`0` compiler warnings, `victory.source = b417d6cc73dbb7ba`, reusing `6cee4edfd12ca2c9`).
+
+### Measured run (`VICTORY_PRESENT_TIMING=1`, 1-min walk + 1-min drive)
+
+- **Phase 3 (`b448675`):** `play-20261205-042502.log` + `samples-20261205-042503.csv`, go `2026-12-05T03:26:59Z` (`24` 5 s windows, `4,268` real frames, menu cutoff `03:29:03.9Z`).
+
+| Figure (matched 2-min mark) | Baseline (`-020125`, 2m / full) | Stage 2B (`-033325`) | Phase 3 expected `[inference]` | **Phase 3 (`-042502`)** |
+|---|---:|---:|---|---:|
+| **`demand VRAM pools` (`1w` + `5w` on card)** | `2,909 / 2,909` (static) | `2,909 / 2,909` (static) | `~600–1,200 / 2,909 MiB` | **`690 / 2,909 MiB` (`2,218 MiB` saved)**: `1w(2M) 412/2199`, `5w(64K) 278/710` |
+| **DXGI `vram` end / peak** | `15,461` / `16,108 MiB` | `13,165 MiB` | `~10,800–11,800 MiB` | **`10,844` / `10,978 MiB`** (`-2.27 GiB` vs 2B / **`-4.51 GiB` at 2m / `-5.14 GiB` vs peak**) |
+| **Texture `pool` (`blocks` / `given back`)** | `7,104` / `7,296` (`111–114` / `4–5`) | `6,080` (`95` / `40`) | `~6,080 MiB` | **`6,144 MiB` (`96` / `53` = `3,392 MiB` returned)** |
+| **Non-texture VRAM (`vram - pool`)** | `8,357` / `8,855 MiB` | `7,085` / `7,117 MiB` | `~4,800–5,600 MiB` | **`4,700` / `4,838 MiB`** (`-2.33 GiB` vs 2B / **`-3.57 GiB` at 2m / `-4.06 GiB` vs peak**) |
+| **Card free VRAM (end)** | `2,431` / `2,003 MiB` | `4,775 MiB` | `~6,000–7,000 MiB` | **`6,754 MiB`** (`+1,979 MiB` vs 2B / **`+4,323 MiB` vs baseline 2m**) |
+| **DXGI `shared` (system GTT/RAM)** | — | `10,670 MiB` | `~12,900 MiB` | **`12,921 MiB`** (`+2,251 MiB` cold `1w`+`5w` in GTT) |
+| **`HostList`s alive (peak) / `card_pool` / `list scratch`** | `4,337 (7,064)` / `177+` / `288` | `2,084 (2,111)` / `49` / `78` | hold | **`1,683 (2,082)` / `49` (`196 MiB`) / `83 MiB`** |
+| **`R9G9B9E5` alias copies / direct hits** | `59` / `0` | `0` / `524k+` | `0` / `524k+` | **`0` / `524k+`** (`0` `CreateCommittedResource3` warns) |
+| **Walk M1 `fps` / `norm@9500`** | `37.7` / `27.71 ms` | `39.1` / `26.26 ms` | `~26.2 ms` | **`37.4` / `26.64 ms`** (`+0.38 ms` vs 2B, **`-1.07 ms` vs baseline**) |
+| **Drive M2 `fps` / `norm@9500`** | `32.5` / `30.93 ms` | `34.1` / `29.27 ms` | `~29.3 ms` | **`34.1` / `29.61 ms`** (`+0.34 ms` vs 2B, **`-1.32 ms` vs baseline**) |
+| **`gpu_wait` / `preparing` / `copy` ms** | — | `11.24` / `4.93` / `1.22` | hold | **`11.31` / `4.98` / `1.28 ms`** (all within `+0.07 ms`) |
+| **Frames `>= 60 ms` / `>= 100 ms`** | `0.40 %` / `0.02 %` | `0.26 % (12)` / `0.02 % (1)` | hold | **`0.23 % (10)` / `0.02 % (1)`** (Walk: `1` frame `>= 60 ms`) |
+| **`1% low` / `0.1% low` (present)** | `16.6` / `11.5 fps` | `17.4` / `12.1 fps` | hold | **`17.0` / `11.1 fps`** (worst-10% window **`32.7 fps`**) |
+| **`written_to_shown` (`>50 ms` wins)** | `18.02 ms` (`4`) | `13.41 ms` (`1`) | hold | **`9.22 ms` (`0` windows `>50 ms`)** |
+| **`picked_textures` lock waits (4 locks max)** | — | `[7.1, 25.0, 2.8, 19.7]` | hold | **`[7.8, 34.1, 4.5, 17.0] ms`** (med `[5.0, 0.8, 1.4, 11.6]`) |
+| **Background `victory-sweep` avg / max** | `6.93` / `58.1 ms` | `36.82` / `70.3 ms` | `~3–8 ms` | **`31.75` / `62.6 ms`** (`-5.1 ms` avg / `-7.7 ms` max) |
+| **`page residency` (go → end)** | `5,590` up / `1,487` down | — | clean | **`5,185` up (`0` seen-only), `1,080` down CPU, `6.10 s` moving, `0` not moved, `0` wait room** |
+| **RADV page moves (play)** | — | — | clean | **`5,324` pages / `316` copies (`16.8` p/c), settle `5,666 ms`, copies-taken-away `med 0.3 ms/10s (max 0.0 ms)`** |
+| **Card busy / errors / refused / gaps `>1.4 s`** | `99.0 %` / `0 / 0 / 0` | `99.2 %` / `0 / 0 / 0` | `0 / 0 / 0` | **`99.2 %` / `0 / 0 / 0`** (`0` demand failed, `0` deferred hold, `12` deferred watch, `0` copies `>= 1 s`) |
+
+What Phase 3 settled (and where expectations differed):
+
+- **Hit the top of the VRAM target (`-2.27 GiB` on top of Phases 1–2; `-4.51 GiB` at 2m / `-5.14 GiB` below Baseline peak):** `demand VRAM pools` promoted only **`690 MiB` of `2,909 MiB`** (`1w(2M)` `412 / 2,199 MiB` = `1,787 MiB` saved; `5w(64K)` `278 / 710 MiB` = `432 MiB` saved) in **`0.53 s` total during loading** — with **0 chunks promoted during the 2-minute walk/drive** (`690 → 690 MiB`, `4,657 → 4,657` chunks), `0` failed, `0` deferred hold, and only `12` deferred watch. DXGI `vram` dropped under **11 GiB** (`10,844 MiB` end / `10,978 MiB` peak) with **`6,754 MiB` free VRAM** (`+4.22 GiB` free vs. Baseline).
+- **Where expectations differed:**
+  1. **Walk / Drive `norm@9500` landed `+0.38 / +0.34 ms` above Stage 2B** (`26.64 / 29.61 ms` vs. `26.26 / 29.27 ms`), while `gpu_wait_ms` (`11.24 → 11.31 ms`), `preparing_ms` (`4.93 → 4.98 ms`), `copy_ms` (`1.22 → 1.28 ms`), and `radv` `copies taken away` (`0.3 ms/10s`) all held within `0.07 ms`, `>= 60 ms` frames improved (`0.26 % → 0.23 %`), and both walk (`-1.07 ms`) and drive (`-1.32 ms`) remained well ahead of Baseline (`27.71 / 30.93 ms`). The small `~0.35 ms` delta is within run-to-run route/streaming variance plus any minor TLB cost from `5w`'s `278 MiB` using 64 KiB PTEs rather than 2 MiB PTEs `[inference]`.
+  2. **Background `victory-sweep` dropped `-5.1 ms` avg (`36.82 → 31.75 ms`) and `-7.7 ms` max (`70.3 → 62.6 ms`), rather than down to `3–8 ms`:** removing 6× `texture_layout()` and per-texture `HOST_WRITTEN` locks trimmed `~14 %`, while the remaining ~31 ms comes from scanning all `~50k` `sweep_members()` (`made.try_lock()`, `backing_gone_raw`, `first_viewed_positive()` lookup) on the background thread `[inference]`. It did not impair frame pacing (`written_to_shown` improved `13.41 → 9.22 ms` with `0` windows `> 50 ms`, `>= 60 ms` fell `0.26 % → 0.23 %`).
+
+
 
 
 
