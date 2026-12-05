@@ -3635,6 +3635,75 @@ What Stage 1 settled (and what remains):
   2. *Black/grey ground textures on new-area load:* fresh slots (`shown == 0`) or `address 0` views have no stand-in and show `neutral()` grey (`+171,954` slots in 4 min) or `null` black while large terrain/ground textures wait on unmapped pages (`not-all-mapped +43,737`, `no first page +3,585`, `after_memory 4,760 ms`, `part_to_whole 4,611 ms`, `away_to_upload 325 ms`) `[inference]`.
   3. *Distant light flickers:* correlates with `lazy pages: REVEALED ON 1ST READ +2,838` (`RADV SHOWN WHEN READ +2,393`, distant buffers outside `VICTORY_ONWARD_MB=64`) and/or `VICTORY_SSBO_VECTORIZE` `[inference]`.
 
+## Stage 2 streaming, visual-stability & RADV winsys fixes (`perf/streaming-visuals-stage2`)
+
+Three measured iterations (`6f22413` Stage 2A, `d850c55` Stage 2B, `ab4c773` Stage 2C; zero shader/pipeline cache rebuild on `6cee4edfd12ca2c9`, zero `RADV_BUILD_ID` change) targeting the three visual issues left after Stage 1: green medium-distance textures, distant light flickering, and area-load texture pops, without regressing frame pacing.
+
+### Diagnosis
+
+Code inspection traced the remaining Stage 1 visual artifacts to five mechanisms:
+
+1. **Unmapped sharper mips uploaded as zeros (`crates/victory-gpu/src/resource.rs`, `draw.rs`, `texture.rs`):** When a streaming texture's coarse tail mips were mapped in title memory but sharper mips (e.g. mip 0) were not yet mapped, `hosted_for` / `want_level` still allocated and uploaded from mip 0, filling unmapped BCn blocks with all-zero bytes (`0x00` decodes to green in BC7/BC1/YCoCg-like material encodings `[inference]`) and destroying valid coarse host textures (`not-all-mapped +43,737`, `uploaded 64.5 GB`). Furthermore, `draw.rs:4118` fell out of `partly` mode into full `recheck` on partial-same slots, and `placed_bytes_from` did not match `over_cap`.
+2. **Address-0 placed views poisoning `SPANNED[0]` (`crates/victory-gpu/src/descriptor/host.rs`):** `HostHeap::note_buffer` registered unplaced (`at == 0`) texture views in `SPANNED[0]`, pinning the first span bucket to `0` and triggering `~450k` bogus stale evictions (`STALE`) that wiped earlier unplaced views to black.
+3. **Pinned 256-frame backoff and slow wakeups (`draw.rs`, `texture.rs`, `descriptor/host.rs`, `watch.rs`, `crates/victory-hle/src/modules/xmem.rs`, `xmem/bind.rs`):** `TextureQueue::later` computed `most` from the inter-pass interval rather than the actual frame interval, pinning max backoff to `256` frames (`~7.4 s`); tabled partial re-reads throttled to `30` frames (`~0.9 s`); `wake_texture_stream` thawed only `192` held slots/frame; and `xmem` view insertions/allocations/commits/frees did not call `descriptor::host::remapped`.
+4. **Over-permissive `kin()` stand-in matching (`descriptor/host.rs`):** `Kin::Moved` and `Kin::Sized` did not require matching view format (`from[0] == to[0]`) and component mapping (`from[2] == to[2]`).
+5. **Hidden RADV `um_shown_longest` O(N) lock hazard exposed by Stage 2A (`deps/mesa/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c`):** `radv_amdgpu_um_reshow_pool` scanned `pool->um_shown_by_offset` starting at `low - pool->um_shown_longest`, where `um_shown_longest` was a never-shrunk high-water mark of any alias ever linked into that pool. Once a single large contiguous pool-15 bind enlarged `um_shown_longest` so `low - reach == 0`, every page collapse walked the entire RB-tree (~90k nodes) under `um->lock`.
+
+### What changed across Stage 2A → 2B → 2C
+
+- **Stage 2A (`6f22413`):**
+  - Added mapped-mip clamping (`effective_first_mip`, `mapped_mip_inner`, `mapped_base_level`, `sharpest_mapped_mip`, `current_base`) for single-slice 2D non-XOR placed textures; wired `mapped_base_level` into `want_level` and `hosted_for`; deferred `no first page` foreign-neighbor uploads and redundant already-shown coarse copies in `draw.rs`; aligned `placed_bytes_from` with `over_cap`; fixed `draw.rs:4118` (`if again.is_none()`) to keep partial-same slots in `partly` mode; clamped `compare_source` `looked` with `.max(copy.base)`.
+  - Skipped `at == 0` in `HostHeap::note_buffer`.
+  - Measured actual frame intervals for `TextureQueue::later` `most` (`(1500 / frame_ms).clamp(12, 48)`), lowered tabled partial throttle `30 → 6` frames, raised `wake_texture_stream` room thaw `192 → 1024/frame`, exported `title_memory_views_ready` and notified `descriptor::host::remapped` after `xmem` view insertion, allocation, commit, and free.
+  - Required matching format and swizzle in `Kin::Moved` and `Kin::Sized`.
+- **Stage 2B (`d850c55`, Mesa winsys rebuilt via `./setup.sh mesa`, `RADV_BUILD_ID` unchanged):**
+  - Bounded `um_shown` bookkeeping records on `bo->um_paged` pools to `<= 2 MiB` chunks in `radv_amdgpu_um_show` (`patches/mesa.patch`, `radv_amdgpu_bo.c`) *after* the single `radv_amdgpu_um_mirrors_update` call — zero extra `GEM_VA` syscalls, keeping `pool->um_shown_longest <= 2 MiB` permanently.
+  - Restored unconditional `ONWARD[word].fetch_or(bit)` in `um/lazy.rs` and added `lazy::span_added(at)` called from `um::span` to invalidate only the 64 MiB window before newly added spans (zero hot-path overhead).
+  - Counted `no first page` deferrals once on first look (`texture_slot_later` returns `bool`).
+  - *(Reverted in Stage 2C below)*: Also tested replacing `null_for` with channel-aware `neutral_for` in `HostHeap::mirror(later=true)` and `HostHeap::unmake`.
+- **Stage 2C (`ab4c773`):**
+  - Reverted `HostHeap::mirror(later=true)` and `HostHeap::unmake` back to `null_for`, and restored `D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING` in `neutral_for` (matching `main`). Installing `0x80` (`0.5` linear / `~0.73` sRGB light grey-white) on waiting/stale texture slots turned dark materials (car tires, car trunk) white and caused highway shadow flickering `[inference]`, while channel-zeroing `neutral_mapping` (`BC4`→red, `BC5`→yellow) caused colored startup ground flashes `[inference]`.
+
+Offline verification (final Stage 2C `ab4c773` + Mesa winsys `d850c55`):
+
+- `victory-gpu` unit tests under Wine (`MemoryMax=20G`): **372 passed**, exact 6 known failures (`indirect::tests::host_list_*` ×2, `watch` ×4), including new mapped-mip clamping, address-0 span, `kin()`, and `1024`-slot wake tests.
+- `victory-hle` unit tests under Wine: **170 passed**, exact 5 known failures.
+- RX 7900 XT card tests (`--ignored`): **3/3 passed** (`16 copies taken away in 0 us` with the `<= 2 MiB` chunk cap).
+- `victory` release binary built cleanly (`0` compiler warnings, `victory.source = 7a79574653926f5b`, reusing warmed pipeline cache `6cee4edfd12ca2c9`, `0` to make).
+
+### Measured runs (`VICTORY_PRESENT_TIMING=1`, 4-min high-speed drives, `run.conf` unchanged)
+
+- **Stage 2A (`play-20261205-011427`, go `2026-12-05T00:20:34` UTC, `46` w, `7,696` f):** Cut partial uploads `-85 %` (`+43.7k → +6.6k`), upload volume `-36 %` (`64.5 → 41.1 GB`), `away_to_upload` `-31 %` (`325 → 224 ms`), and `preparing_ms` `-0.65 ms`; user reported "barely any green textures left" and "flickering in the sky or distance drastically reduced." Exposed the RADV `um_shown_longest` RB-tree walk bug: `copies taken away` exploded `88–129 ms → 2,190–3,176 ms / 10 s` (`3.41 ms/call`), causing `115` frames `>=60 ms` (`1.49 %`), `max 196.2 ms`, `1% low 13.1 fps`.
+- **Stage 2B (`play-20261205-014040`, go `2026-12-05T00:43:11` UTC, `48` w, `8,328` f):** The `<= 2 MiB` `um_shown` chunk cap cut `copies taken away` **50× vs 2A and 2× vs Stage 1** (`46–68 ms / 10 s`, `0.06 ms/call`), delivering `1% low 16.6 fps`, `0.1% low 13.3 fps`, `worst-10% 29.0 fps`, `p99.9 69.9 ms`, `max 88.9 ms`, `>=60 ms 0.41 %` (`34`), `>=80 ms 1`, `>=100 ms 0`. User reported zero green textures and strongly reduced texture flickering, but spotted white car tires/trunk, highway shadow flickering, and brief colored ground flashes at startup (traced to `neutral_for` on `mirror(later)`/`unmake` and `neutral_mapping`).
+- **Stage 2C (`play-20261205-020125`, `samples-20261205-020126.csv`, go `2026-12-05T01:04:37` UTC, `49` w, `8,441` real frames):** Final shipped configuration.
+
+| Figure | Baseline (`-234455`) | Stage 1 (`-001841`) | Stage 2A (`-011427`) | Stage 2B (`-014040`) | **Stage 2C (`-020125`)** |
+|---|---:|---:|---:|---:|---:|
+| FPS mean / med (`worst-10%`) | `33.9 / 32.7` (`28.5`) | `34.6 / 35.0` (`28.2`) | `33.7 / 33.9` (`27.8`) | `34.4 / 33.7` (`29.0`) | **`34.6 / 34.0` (`28.7`, peak `45.6`)** |
+| `norm@9500` mean / med | `31.11 / 30.83 ms` | `30.87 / 30.26 ms` | `31.48 / 31.13 ms` | `31.06 / 31.07 ms` | **`30.93 / 30.39 ms`** (`4–6k: 40.6`, `6–8k: 36.5`, `8–10k: 33.8`, `10–12k: 30.3 fps`) |
+| `preparing_ms` / `copy_ms` | `5.61 / 1.3 ms` | `5.31 / 1.3 ms` | `5.0 / 1.3 ms` | `5.04 / 1.30 ms` | **`4.99 / 1.31 ms`** |
+| `1% low` / `0.1% low` (present) | `15.9 / 12.0 fps` | `16.2 / 12.1 fps` | `13.1 / 8.9 fps` | `16.6 / 13.3 fps` | **`16.6 / 12.4 fps`** |
+| `p99` / `p99.9` / `max` (present) | `53.6 / 75.1 / 99.6` | `52.3 / 73.6 / 98.4` | `~63 / 89.6 / 196.2` | `53.2 / 69.9 / 88.9` | **`52.9 / 68.1 / 101.7 ms`** |
+| `>=60` / `>=80` / `>=100 ms` | `43 (0.54 %) / 4 / 0` | `36 (0.43 %) / 3 / 0` | `115 (1.49 %) / 20 / 3` | `34 (0.41 %) / 1 / 0` | **`35 (0.41 %, pres 0.40 %) / 4 / 1`** |
+| Card busy (`clock`) / `sysfs gpu_busy` | `98.9 % / 94.4 %` | `98.8 % / 94.6 %` | `97.9 % / —` | `98.9 % / —` | **`99.0 % / 94.5 %`** (`203.1 W`, `2,708 MHz`) |
+| RADV `copies taken away` / 10 s | `~90–130 ms` | `88–129 ms (0.12 ms/c)` | `2,190–3,176 ms (3.41 ms/c)` | `46–68 ms (0.06 ms/c)` | **`11.9–68.5 ms, med 34.7 ms (0.048 ms/c)`** |
+| RADV `um->lock` max wait / hold | `52.3 / 54.6 ms` | `45.0 / 47.3 ms` | `69.5 / 47.5 ms` | `39.9 / 43.5 ms` | **`43.0 / 44.2 ms`** |
+| `written_to_shown` (`>50 ms` wins) | `50.34 ms (12)` | `15.57 ms (1)` | `17.20 ms (1)` | `16.22 ms (3)` | **`18.02 ms` (4: `108.5`, `64.2`, `51.6`, `54.7`)** |
+| `away_to_upload` | `299 ms` | `325 ms` | `224 ms` | `232.7 ms` | **`252.4 ms`** |
+| `not-all-mapped` / `uploaded` | `+42.0k` / `64.0 GB` | `+43.7k` / `64.5 GB` | `+6.6k` / `41.1 GB` | `+6.6k` / `44.9 GB` | **`+5.7k (-87 %)` / `41.6 GB (-35 %)`** |
+| `page residency` (go → end) | `3,847 → 2,723 MB` free, `+18,931` up, `+2,458` down | `3,986 → 2,284 MB` free, `+18,367` up, `+2,262` down | — | — | **`3,083 → 2,003 MB` free (min `1,808`), `+18,245` up (`0` seen-only), `+2,489` down, `+21.0 s` moving** |
+| RADV moves (10 s lines sum) | `18,452` p / `873` c | `18,471` p / `842` c | — | — | **`18,170` p / `888` c (`20.5 p/c`), settle `17,053 ms`, point `3,126 ms`, `79,769` GEM_VA** |
+| `picked_textures` maxima | `39.5 / 63.8 / 12.3` | `31.6 / 62.6 / 22.8` | — | — | **`touch 30.02 / settle 71.8 / pmove 25.4 / print_parts [11.96, 9.32, 25.31] ms`** |
+| Errors / refused / `>=1 s` / gaps `>1.4 s` | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | **`0 / 0 / 0 / 0`** |
+
+What Stage 2 settled (and where expectations differed):
+
+- **Visuals & streaming confirmed clean:** User confirmed Stage 2C was "much better" and ready to merge — green medium-distance textures eliminated, texture & distant flickering drastically reduced, and all Stage 2B neutral-placeholder artifacts (white tires/trunk, highway shadow flickering, colored startup ground) gone. Partial uploads dropped **-87 % (`+43.7k → +5.7k`)**, texture upload traffic dropped **-35 % (`64.5 → 41.6 GB`)**, and `away_to_upload` fell **-22 % (`325 → 252 ms`)**.
+- **RADV lock & tail-latency win:** Bounding paged-pool `um_shown` chunks to `<= 2 MiB` cut `copies taken away` lock time **2.5× below Stage 1 (`0.12 → 0.048 ms/call`, `med 34.7 ms / 10 s`)**, bringing `p99.9` to an all-time best **`68.1 ms`** (`-7.0 ms` vs Baseline), `1% low` to **`16.6 fps`**, `>=60 ms` to **`0.40 %`**, `preparing_ms` to **`4.99 ms`**, and `card busy` to **`99.0 %`**.
+- **Where expectations differed:** Stage 2A unexpectedly tripped RADV's pre-existing `um_shown_longest` high-water-mark bug (requiring Stage 2B's Mesa winsys fix); Stage 2B's attempt to neutral-fill waiting/stale slots (`mirror(later=true)` and `unmake`) turned dark surfaces white and flickered shadows (reverted in Stage 2C); and Stage 2C saw one dense city spike at `01:07:49` (`11,558` draws, `101.7 ms` single frame vs `<=95 ms` expected) while beating Stage 2B on `p99.9`, `card busy`, `preparing_ms`, and `copies taken away`.
+- **Bonus source finding (for future follow-up, not touched in Stage 2):** `deps/mesa/src/compiler/nir/nir_opt_load_store_vectorize.c:1423-1461` shows that Stage B's `VICTORY_SSBO_VECTORIZE=1` clears `vectorize_opts.robust_modes = 0`, disabling NIR's 32-bit address wrap-around guard (`x - 4` at `x = 0`, documented in `lower.rs:10324-10328`) — primary suspect for Stage B's minor clothing glitch (`[inference]`, testable with `VICTORY_SSBO_VECTORIZE=0` reusing `c8aafe266217eaf1`).
+
+
 
 
 
