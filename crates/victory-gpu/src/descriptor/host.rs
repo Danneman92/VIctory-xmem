@@ -440,56 +440,21 @@ fn neutral() -> Option<&'static ID3D12Resource> {
         .as_ref()
 }
 
-/// Composes a channel-appropriate neutral swizzle for `format` on top of the
-/// 1x1 `0x80` `R8G8B8A8_UNORM` [`neutral`] texture with the view's own
-/// `Shader4ComponentMapping`.
-///
-/// 1-channel (`BC4`/`R8`/`R16`/`R32`) views read `(0.5, 0, 0, 1)`, 2-channel
-/// (`BC5`/`R8G8`/`R16G16`/`R32G32`) views read `(0.5, 0.5, 0, 1)`, 3-channel
-/// (`BC6H`/`R11G11B10`/`R9G9B9E5`/`R32G32B32`) views read `(0.5, 0.5, 0.5, 1)`,
-/// and 4-channel views keep `(0.5, 0.5, 0.5, 0.5)`, respecting any custom view
-/// swizzle.
-fn neutral_mapping(format: u32, mapping: u32) -> u32 {
-    let src: [u32; 4] = match format {
-        // 1-channel: R32, R16, R8, BC4
-        39..=43 | 53..=58 | 60..=64 | 79..=81 => [0, 4, 4, 5],
-        // 2-channel: R32G32, R16G16, R8G8, BC5
-        15..=18 | 33..=38 | 48..=52 | 82..=84 => [0, 1, 4, 5],
-        // 3-channel: R32G32B32, R11G11B10, R9G9B9E5, BC6H
-        5..=8 | 26 | 67 | 94..=96 => [0, 1, 2, 5],
-        // 4-channel or unspecified (0)
-        _ => [0, 1, 2, 3],
-    };
-    let mapping = if mapping == 0 {
-        D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
-    } else {
-        mapping
-    };
-    let mut out = 1u32 << 12;
-    for i in 0..4 {
-        let sel = (mapping >> (3 * i)) & 7;
-        let mapped = if sel < 4 { src[sel as usize] } else { sel.min(5) };
-        out |= mapped << (3 * i);
-    }
-    out
-}
-
 /// Makes the descriptor of [`neutral`] for a slot of `view` at `at`, if the
 /// view is a 2D texture's or an array's; else a null one of its kind.
 fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
     const TEXTURE2D: u32 = 4;
     const TEXTURE2D_ARRAY: u32 = 5;
-    let (dimension, format, mapping) = match view {
-        View::Shader(_, Some(desc)) => (desc[1], desc[0], desc[2]),
-        View::Placed(false, resource, desc) if resource[0] != 1 => (desc[1], desc[0], desc[2]),
-        _ => (0, 0, 0),
+    let dimension = match view {
+        View::Shader(_, Some(desc)) => desc[1],
+        View::Placed(false, resource, desc) if resource[0] != 1 => desc[1],
+        _ => 0,
     };
-    let component_mapping = neutral_mapping(format, mapping);
     let desc = match dimension {
         TEXTURE2D => D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-            Shader4ComponentMapping: component_mapping,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
             Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                 Texture2D: D3D12_TEX2D_SRV {
                     MipLevels: 1,
@@ -500,7 +465,7 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
         TEXTURE2D_ARRAY => D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-            Shader4ComponentMapping: component_mapping,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
             Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                 Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
                     MipLevels: 1,
@@ -2916,20 +2881,13 @@ impl HostHeap {
         if key == 0 {
             return;
         }
-        let kept = match view_at(key as u32, (key >> 32) as u32) {
-            Some(view) if is_texture_view(&view) => neutral_for(&view, self.at(index)),
-            Some(view) => {
-                null_for(&view, self.at(index));
-                None
-            }
-            None => {
-                null_view(self.at(index));
-                None
-            }
-        };
+        match view_at(key as u32, (key >> 32) as u32) {
+            Some(view) => null_for(&view, self.at(index)),
+            None => null_view(self.at(index)),
+        }
         self.put(index);
         self.clear_twin(index);
-        self.keep(index, kept);
+        self.keep(index, None);
     }
 
     /// The slots [`HostHeap::note_buffer`] found stale for slot `index`, with
@@ -3710,14 +3668,7 @@ impl HostHeap {
             self.quick_is(index, 0);
             self.made.set(index, if later { 0 } else { key });
             let kept = if later {
-                // Use channel-aware neutral grey/flat-normal instead of black
-                // null while a fresh streaming texture slot waits for its
-                // pages to map or upload.
-                if !self.sampler && is_texture_view(&view) {
-                    neutral_for(&view, self.at(index)).map(Some)
-                } else {
-                    None
-                }
+                None
             } else {
                 make_descriptor(&view, self.at(index), self.twin(index), true)
             };
@@ -6611,27 +6562,6 @@ mod tests {
         let last = first + heap.dynamic - 1;
         heap.release(last, 1);
         assert_eq!(heap.dynamic(2), None);
-    }
-
-    #[test]
-    fn neutral_mapping_respects_channel_count_and_swizzle() {
-        let enc = |r: u32, g: u32, b: u32, a: u32| (1 << 12) | r | (g << 3) | (b << 6) | (a << 9);
-        let def = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        // 4-channel BC7 / unspecified keeps default mapping.
-        assert_eq!(neutral_mapping(98, 0), def);
-        assert_eq!(neutral_mapping(98, def), def);
-        assert_eq!(neutral_mapping(0, 0), def);
-        // 1-channel BC4 (80) / R8 (61) forces (0.5, 0, 0, 1).
-        assert_eq!(neutral_mapping(80, def), enc(0, 4, 4, 5));
-        assert_eq!(neutral_mapping(61, 0), enc(0, 4, 4, 5));
-        // 2-channel BC5 (83) forces (0.5, 0.5, 0, 1) — flat tangent normal.
-        assert_eq!(neutral_mapping(83, def), enc(0, 1, 4, 5));
-        // 3-channel BC6H (95) forces (0.5, 0.5, 0.5, 1).
-        assert_eq!(neutral_mapping(95, def), enc(0, 1, 2, 5));
-        // Custom swizzle on 1-channel (R, R, R, 1) stays (0.5, 0.5, 0.5, 1).
-        assert_eq!(neutral_mapping(80, enc(0, 0, 0, 5)), enc(0, 0, 0, 5));
-        // Custom swizzle on 2-channel (G, R, 0, 1) maps cleanly.
-        assert_eq!(neutral_mapping(83, enc(1, 0, 4, 5)), enc(1, 0, 4, 5));
     }
 
     #[test]
