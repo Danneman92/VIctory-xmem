@@ -3703,6 +3703,73 @@ What Stage 2 settled (and where expectations differed):
 - **Where expectations differed:** Stage 2A unexpectedly tripped RADV's pre-existing `um_shown_longest` high-water-mark bug (requiring Stage 2B's Mesa winsys fix); Stage 2B's attempt to neutral-fill waiting/stale slots (`mirror(later=true)` and `unmake`) turned dark surfaces white and flickered shadows (reverted in Stage 2C); and Stage 2C saw one dense city spike at `01:07:49` (`11,558` draws, `101.7 ms` single frame vs `<=95 ms` expected) while beating Stage 2B on `p99.9`, `card busy`, `preparing_ms`, and `copies taken away`.
 - **Bonus source finding (for future follow-up, not touched in Stage 2):** `deps/mesa/src/compiler/nir/nir_opt_load_store_vectorize.c:1423-1461` shows that Stage B's `VICTORY_SSBO_VECTORIZE=1` clears `vectorize_opts.robust_modes = 0`, disabling NIR's 32-bit address wrap-around guard (`x - 4` at `x = 0`, documented in `lower.rs:10324-10328`) — primary suspect for Stage B's minor clothing glitch (`[inference]`, testable with `VICTORY_SSBO_VECTORIZE=0` reusing `c8aafe266217eaf1`).
 
+## VRAM reduction Phases 1–2 (`perf/reduce-vram`)
+
+Three commits (`e4e4c97` Stage 1, `e0cb7b9` Stage 2, `ba58d18` Stage 2B; zero shader/pipeline cache rebuild on `6cee4edfd12ca2c9`, zero Mesa rebuild) targeting a >= 2 GiB VRAM reduction on RX 7900 XT (20 GB) without sacrificing visual quality or frame rate, informed by a forensic breakdown of baseline `play-20261205-020125.log` (`15,461 MiB` DXGI `vram` at 2 min, `16,108 MiB` peak, `2,003 MiB` free) and a review of `ReVIctory` (`8f78f14`) plus upstream/ecosystem patterns.
+
+### Baseline VRAM audit (`play-20261205-020125.log`, `15,868 MiB` end / `16,108 MiB` peak)
+
+- `TEXTURES` pool (`pool.rs`, `113 × 64 MiB`): `7,232 MiB` (`~2,317` active, `4,072` idle unshown, `843` free holes, only `4–5` blocks ever given back).
+- Unified memory (`um.rs`): `3,344 MiB` (`1w` `2,199` + `5w` `710` static 2 MiB contiguous VRAM, `records` `188`, paged `7+15` `247`).
+- Non-pooled committed textures (RTs, depth, UAVs + `154` depth twins): `~2,400–2,850 MiB` (`403 MiB` exact for `154` depth+twins).
+- RADV command allocators (`5,695` alive `HostList`s, `7,064` peak, `NOSAM=0`): `~950–1,200 MiB` — inflated because fixed `BURY_LAG = 128` flights became `~20` frames (`~5,200` dead `HostList`s) after cross-queue submission joining reduced `ExecuteCommandLists` to `~6.5/frame`.
+- `card_pool` small UAV heaps (`card_pool.rs`): `708–768 MiB` (`177+ × 4 MiB` blocks, first-fit fragmentation, never trimmed).
+- HVV / ReBAR `UPLOAD` buffers: `~328 MiB` (`list scratch` `288` / peak `387` with `SPARE_KEPT = 1 GiB`; `SLOT_STRIDES` `24`; `send` `16`). (`staging` `1,472 MiB` and `shared` buffers live in L0 system RAM via `D3D12_HEAP_TYPE_CUSTOM`, not VRAM.)
+- Fixed GPU overhead: restored pipelines (`~180–280`), `Canon` descriptor heap (`128`), FSR (`~100–200` `[inference]`), swapchain (`30`), `shadow` (`16`).
+
+### What changed
+
+- **Stage 1 (`e4e4c97`, non-texture VRAM + alias plumbing):**
+  - **Frame-paced `BURY_LAG` (`crates/victory-gpu/src/host.rs`):** replaced fixed 128-flight bury/land delay with `BURY_LAG_FRAMES = 3`, `BURY_LAG_MIN = 16` flights, `BURY_LAG = 128` cap (`bury_ready`, `land_should_drain`, stamping `RETIRED` and `Line::landed` with `crate::frame::current()`).
+  - **`card_pool` & HVV scratch (`crates/victory-gpu/src/card_pool.rs`, `host.rs`, `host/place.rs`):** fullest-block-first placement in `card_pool::Pool::room()`, added `card_pool::trim(2)` (retiring empty 4 MiB heaps every 10 s in `host::sweep()`), lowered HVV `list scratch` `SPARE_KEPT` `1 GiB → 128 MiB`, routed `<= 256 KiB` `HostList::between()` UAVs through `card_pool`.
+  - **Zero-copy `CreateCommittedResource3` (`R32_UINT ↔ R9G9B9E5_SHAREDEXP`) & dead-target guards (`resource.rs`, `descriptor.rs`, `descriptor/host.rs`, `draw.rs`, `external.rs`, `texture.rs`, `README.md`):** added `relaxed_format_casting()`, `direct_alias_of()`, `VICTORY_DIRECT_ALIAS=0` opt-out, `texture::trim_through()` (10 s idle), guarded `descriptor::wait_for` eager creation with `title_fills()`, and added `reap_dead_targets()` in `let_go_idle()`.
+- **Stage 2 (`e0cb7b9`, texture pool packing, proactive eviction, mip shrinking, and alias fix):**
+  - **Texture pool (`crates/victory-gpu/src/pool.rs`):** lowered `SPARE_WITH_ROOM` `6 → 2` (`384 → 128 MiB`), enabled fullest-first packing with small (`<= 256 KiB`) vs. large block size-class segregation (`Pool::new_fullest(64)`) so tiny textures stop pinning large 64 MiB heaps.
+  - **Fixed direct alias cast fallbacks (`crates/victory-gpu/src/resource.rs`):** allowed `TARGET | UNORDERED` in `can_cast_r9g9b9e5` (Stage 1 required `UNORDERED` only), split non-materializing `direct_alias_ready` for `host_waits`, and materialized eligible castable sources on first read in `direct_alias_of` so all 59 `R32_UINT → R9G9B9E5_SHAREDEXP` aliases (`140.9 MiB` raw inside `pool`) cast zero-copy.
+  - **Proactive `Backing::Gone` reaping, `shrink_held`, and `VICTORY_POOL_MOVE=1` (`resource.rs`, `README.md`, `run.conf.default`):** reaped placed filled textures with `mapped_bytes == 0` after 15 s idle even below the 84 % pressure line (and prioritized them first under pressure); added `shrink_held(64 MiB/s)` to rebuild still-held placed textures once two checks `>= 1 s` apart confirm the title unmapped and stopped viewing top mips; enabled `VICTORY_POOL_MOVE` by default (`=0` to disable), marked moved/shrunk pieces `leaving` in `pool.rs`, and gently drained `<= 2` sparse (`< 35 %` full) blocks below 84 % once non-empty holes reach `256 MiB`.
+- **Stage 2B (`ba58d18`, sweep lock-contention polish):**
+  - Added single-lock `descriptor::host::first_viewed_positive()` snapshot (replacing per-texture `PLACED_SPANS` + `Spans` locks under `textures()`), moved `Backing::Gone` and `top_mips_unmapped` (fast-pathed via `inplace::shown_bytes`) probes outside `textures()`, fast-pathed `backing_gone_raw` on `um::resident` / `inplace::shown_bytes(addr, 1)`, and checked block membership before `gpu_mapped()` in `move_out`.
+
+Offline verification (final `ba58d18`):
+
+- `victory-gpu` under Wine (`MemoryMax=20G`): **378 passed**, exact 6 known failures (`indirect::tests::host_list_*` ×2, `watch` ×4), including live RX 7900 XT `castable_r32_uav_texture_supports_r9g9b9e5_srv` (`flags = 4, 1, 5`), `fullest_first_segregates_small_and_packs_fullest_block`, `sparse_blocks_to_drain_only_fires_past_threshold`, and `collect_first_viewed_merges_min_across_heaps`.
+- `victory-core` under Wine: **35/35 passed** (validating `run.conf.default` `VICTORY_POOL_MOVE=1`).
+- `victory` release binary built cleanly (`0` compiler warnings, `victory.source = c6d6b5b3e6424910`, reusing `6cee4edfd12ca2c9`, `0` to make).
+
+### Measured runs (`VICTORY_PRESENT_TIMING=1`, 1-min walk + 1-min drive, matched 2-min mark)
+
+- **Baseline:** `play-20261205-020125.log` + `samples-20261205-020126.csv`, go `2026-12-05T01:04:37Z` (2-min mark `24w` / full 4-min `49w`).
+- **Stage 1 (`e4e4c97`):** `play-20261205-025424.log` + `samples-20261205-025424.csv`, go `2026-12-05T01:55:44Z` (`24w`, `4,361` real frames).
+- **Stage 2 (`e0cb7b9`):** `play-20261205-031638.log` + `samples-20261205-031640.csv`, go `2026-12-05T02:18:45Z` (`24w`, `4,427` real frames).
+- **Stage 2B (`ba58d18`):** `play-20261205-033325.log` + `samples-20261205-033327.csv`, go `2026-12-05T02:35:35Z` (`26w`, `4,676` real frames).
+
+| Figure (matched 2-min mark) | Baseline (`-020125`, 2m / full) | Stage 1 (`-025424`) | Stage 2 (`-031638`) | **Stage 2B (`-033325`)** |
+|---|---:|---:|---:|---:|
+| **DXGI `vram` end / peak** | `15,461` / `16,108 MiB` | `14,091 MiB` | **`12,828 MiB`** | **`13,165 MiB`** (`-2.24 GiB` at 2m / **`-2.87 GiB` vs. peak**) |
+| **Texture `pool` (`blocks` / `given back`)** | `7,104` / `7,296` (`111–114` / `4–5`) | `7,104` (`111` / `1`) | **`5,824` (`91` / `20`)** | **`6,080 MiB` (`95` / `40` = `2,560 MiB` returned)** |
+| **Non-texture VRAM (`vram - pool`)** | `8,357` / `8,855 MiB` | `6,987` / `7,047 MiB` | `7,004` / `7,031 MiB` | **`7,085` / `7,117 MiB`** (`-1.24 GiB` at 2m / **`-1.70 GiB` peak**) |
+| **Card free VRAM (end)** | `2,431` / `2,003 MiB` | `3,387 MiB` | **`4,974 MiB`** | **`4,775 MiB`** (`+2,344 MiB` at 2m / `+2,772 MiB` vs. full) |
+| **`HostList`s alive (peak) / total made** | `4,337` (`7,064`) / `94,850` | `2,060` (`2,086`) / `4,082` | `2,117` (`2,117`) / `5,109` | **`2,084` (`2,111`) / `5,327`** (`-70 %` peak, `-94 %` churn) |
+| **`card_pool` blocks / `list scratch` HVV** | `177+` (`708+ MiB`) / `288 (387 pk)` | `49` (`196 MiB`) / `83 (86 pk)` | `49` (`196 MiB`) / `80 (80 pk)` | **`49` (`196 MiB`) / `78 (83 pk)`** (`-512+` / `-304 MiB`) |
+| **`R9G9B9E5` alias copies / direct hits** | `59` / `0` | `59` / `0` | **`0` / `524k+`** | **`0` / `524k+`** (`0` `CreateCommittedResource3` warns) |
+| **Walk M1 `fps` / `norm@9500`** | `37.7` / `27.71 ms` | `39.7` / `26.14 ms` | `38.8` / `26.14 ms` | **`39.1` / `26.26 ms`** (`-1.45 ms` vs. baseline) |
+| **Drive M2 `fps` / `norm@9500`** | `32.5` / `30.93 ms` | `34.1` / `29.60 ms` | `34.6` / `29.41 ms` | **`34.1` / `29.27 ms`** (**best drive yet**, `-1.66 ms`) |
+| **Frames `>= 60 ms` / `>= 100 ms`** | `0.40 %` / `0.02 %` | `0.14 % (6)` / `0` | `0.27 % (12)` / `0` | **`0.26 % (12)` / `0.02 % (1)`** |
+| **`1% low` / `0.1% low` (present)** | `16.6` / `11.5 fps` | `18.7` / `12.9 fps` | `17.5` / `12.8 fps` | **`17.4` / `12.1 fps`** |
+| **`written_to_shown` (`>50 ms` wins)** | `18.02 ms` (`4`) | `8.74 ms` (`0`) | `8.38 ms` (`0`) | **`13.41 ms` (`1`: `82.7 ms`)** |
+| **`picked_textures` lock waits (4 locks)** | — | `[12.9, 28.6, 6.6, 30.4]` | `[11.3, 25.9, 4.2, 22.1]` | **`[7.1, 25.0, 2.8, 19.7] ms`** |
+| **Background `victory-sweep` avg / max** | `6.93` / `58.1 ms` | `3.84` / `55.5 ms` | `33.51` / `65.0 ms` | **`36.82` / `70.3 ms`** |
+| **Card busy / errors / refused / gaps `>1.4 s`** | `99.0 %` / `0 / 0 / 0` | `99.3 %` / `0 / 0 / 0` | `99.1 %` / `0 / 0 / 0` | **`99.2 %` / `0 / 0 / 0`** |
+
+What Phases 1–2 settled (and where expectations differed):
+
+- **Exceeded the 2 GiB VRAM goal with faster frame times:** Combined Stages 1–2B cut matched 2-min DXGI VRAM by **`-2.24 to -2.57 GiB`** (`-2.87 to -3.20 GiB` below baseline's `16,108 MiB` peak), increased free VRAM by **`+2.34 to +2.90 GiB`**, returned **`20–40` whole 64 MiB texture heaps (`1.25–2.5 GiB`)** to RADV (never even crossing the 84 % pressure line: `0 MB` idle under pressure vs. `4,087 MB` in Stage 1), and improved both walk (`27.71 → 26.14–26.26 ms`) and drive (`30.93 → 29.27–29.41 ms`) normalized frame time while user confirmed visuals and feel remained clean.
+- **Where expectations differed:**
+  1. In Stage 1, all `59` `R32_UINT → R9G9B9E5_SHAREDEXP` aliases fell back to copies because `TARGETS_AT` registered sources before materialization and `host_texture_in` required `UNORDERED` only — fixed in Stage 2 (`524k+` direct hits, `0` copies). Because those SRV-only placed views lived *inside* `TEXTURES` `pool` (`140.9 MiB` raw), eliminating them reduced `pool` rather than `vram - pool`.
+  2. In Stage 2B, `picked_textures` lock waits dropped across all 4 locks (`[11.3, 25.9, 4.2, 22.1] → [7.1, 25.0, 2.8, 19.7] ms`) and `given_back` doubled (`20 → 40`), but background `victory-sweep` duration remained `36.82 ms` (vs. `2–5 ms` expected) because `title_excess_plan` recomputes `texture_layout()` 6 times per viewed texture and `move_out`/`shrink_held` lock `HOST_WRITTEN` per texture across all `sweep_members()`. Timestamp correlation showed 10/12 `>= 60 ms` frames in Stage 2B had no nearby sweep event (and the remaining 2 occurred `170–200 ms` after `shrink_held`), so `victory-sweep` CPU cleanup is deferred to fold into Phase 3 rather than spending another run on it.
+- **Next frontier (Phase 3):** Static write-combined UM pools `1w` (`2,199 MiB`) + `5w` (`710 MiB`) still pin `2,909 MiB` of monolithic VRAM where the GPU only reads `~493 MiB` (`1w:2199/243/0/2199 5w:710/250/0/710` above) — potential for another `~1.5–2.2 GiB` VRAM reduction via demand-allocated 2 MiB chunks while preserving the `-3.2 ms` RDNA 3 2 MiB TLB win `[inference]`.
+
+
 
 
 
