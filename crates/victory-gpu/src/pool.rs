@@ -30,7 +30,7 @@ pub(crate) const BLOCK: u64 = 64 << 20;
 /// Blocks with nothing in them that are kept even under high VRAM pressure
 /// (overflow blocks are retired asynchronously via host::retire()).
 const SPARE: usize = 2;
-const SPARE_WITH_ROOM: usize = 6;
+const SPARE_WITH_ROOM: usize = 2;
 /// The same of blocks of staging buffers, which are the PC's memory: run
 /// crash-1 held 5.2 GB of them.
 const STAGING_KEPT: usize = 2;
@@ -239,6 +239,11 @@ impl Piece {
     }
 }
 
+/// Pieces of this many bytes and less are small: with [`Pool::fullest`] they
+/// go to dedicated small-piece blocks first so tiny textures do not fragment
+/// and pin large-texture 64 MiB heaps.
+const SMALL: u64 = 256 << 10;
+
 struct Block<B> {
     memory: B,
     free: Ranges,
@@ -256,6 +261,9 @@ struct Block<B> {
     /// When it was found empty (ms; 0: it holds pieces, or was not looked
     /// at since its last one came back).
     empty_since: u64,
+    /// Whether this block currently holds small pieces ([`SMALL`]), set when
+    /// the first piece is cut from an empty block and cleared when emptied.
+    small: Option<bool>,
 }
 
 struct Pool<B> {
@@ -279,12 +287,22 @@ struct Pool<B> {
     /// No new block is asked for before this time after one was refused
     /// ([`Pool::grow`]).
     retry_growth_at: u64,
+    /// Prefer fullest matching-size-class non-empty block first so sparse
+    /// blocks naturally drain and return to the driver.
+    fullest: bool,
 }
 
 impl<B: Clone> Pool<B> {
+    #[allow(dead_code)]
     const fn new(most: usize) -> Pool<B> {
         let mut pool = Pool::lingering(most, 0, 0, BLOCK);
         pool.piece_most = BLOCK / 2;
+        pool
+    }
+
+    const fn new_fullest(most: usize) -> Pool<B> {
+        let mut pool = Pool::new(most);
+        pool.fullest = true;
         pool
     }
 
@@ -302,6 +320,7 @@ impl<B: Clone> Pool<B> {
             block,
             piece_most: block,
             retry_growth_at: 0,
+            fullest: false,
         }
     }
 
@@ -350,10 +369,34 @@ impl<B: Clone> Pool<B> {
         }
         dropped.extend(self.rested(now));
         let ready = |block: &Block<B>| ripe.is(block) && (grow || block.made <= ripe.finished);
-        let mut found = self.blocks.iter_mut().enumerate().find_map(|(i, block)| {
-            let block = block.as_mut().filter(|b| !b.draining && ready(b))?;
-            Some((i, block.free.take(len, align)?))
-        });
+        let mut found = if self.fullest {
+            let small = len <= SMALL;
+            let mut order: Vec<(u8, std::cmp::Reverse<u64>, usize)> = self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    let b = b.as_ref().filter(|b| !b.draining && ready(b))?;
+                    let tier = if b.small == Some(small) {
+                        0
+                    } else if b.out == 0 {
+                        1
+                    } else {
+                        2
+                    };
+                    Some((tier, std::cmp::Reverse(b.out), i))
+                })
+                .collect();
+            order.sort_unstable();
+            order
+                .into_iter()
+                .find_map(|(.., i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)))
+        } else {
+            self.blocks.iter_mut().enumerate().find_map(|(i, block)| {
+                let block = block.as_mut().filter(|b| !b.draining && ready(b))?;
+                Some((i, block.free.take(len, align)?))
+            })
+        };
         if found.is_none() {
             let mut draining: Vec<(std::cmp::Reverse<u64>, usize)> = self
                 .blocks
@@ -414,6 +457,9 @@ impl<B: Clone> Pool<B> {
         }
         let block = self.blocks[i].as_mut()?;
         let again = start < block.used_to;
+        if block.out == 0 {
+            block.small = Some(len <= SMALL);
+        }
         block.used_to = block.used_to.max(start + len);
         block.out += len;
         block.empty_since = 0;
@@ -463,6 +509,7 @@ impl<B: Clone> Pool<B> {
             leaving: 0,
             draining: false,
             empty_since: 0,
+            small: None,
         });
         i
     }
@@ -506,6 +553,7 @@ impl<B: Clone> Pool<B> {
                 if let Some(b) = block.as_mut().filter(|b| b.free.whole(self.block)) {
                     b.draining = false;
                     b.leaving = 0;
+                    b.small = None;
                     if b.empty_since == 0 {
                         b.empty_since = now.max(1);
                     }
@@ -587,7 +635,7 @@ fn staging_pool() -> Mutex<Pool<Upload>> {
     ))
 }
 
-static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(64));
+static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new_fullest(64));
 static STAGING: std::sync::LazyLock<Mutex<Pool<Upload>>> =
     std::sync::LazyLock::new(staging_pool);
 
@@ -1904,5 +1952,44 @@ void main() {
             assert!(compared > 100);
             assert!(failures.is_empty(), "{failures:#?}");
         }
+    }
+
+    #[test]
+    fn fullest_first_segregates_small_and_packs_fullest_block() {
+        let mut pool: Pool<u32> = Pool::new_fullest(8);
+        let mut next = 0u32;
+        let mut make = || {
+            next += 1;
+            Some(next)
+        };
+        // First big piece opens block 0 (large class).
+        let (b0_a, _, _) = pool.take(1 << 20, 64 << 10, 0, &mut make).unwrap();
+        assert_eq!(b0_a.block, 0);
+        // Second big piece packs into block 0 rather than opening a new block.
+        let (b0_b, _, _) = pool.take(1 << 20, 64 << 10, 0, &mut make).unwrap();
+        assert_eq!(b0_b.block, 0);
+        // Force a second large block (block 1) by taking a 32 MiB piece twice.
+        let (b0_big, _, _) = pool.take(32 << 20, 64 << 10, 0, &mut make).unwrap();
+        assert_eq!(b0_big.block, 0);
+        let (b1_big, _, _) = pool.take(32 << 20, 64 << 10, 0, &mut make).unwrap();
+        assert_eq!(b1_big.block, 1);
+        // Block 0 has 34 MiB out, block 1 has 32 MiB out: next 1 MiB big piece
+        // goes into fuller block 0.
+        let (b0_c, _, _) = pool.take(1 << 20, 64 << 10, 0, &mut make).unwrap();
+        assert_eq!(b0_c.block, 0);
+        // Free b1_big so block 1 becomes empty after REST and clears its size class.
+        pool.give(b1_big, 0);
+        let _ = pool.reclaim(REST, 8, true);
+        assert_eq!(pool.blocks[1].as_ref().unwrap().small, None);
+        // A small piece takes empty block 1 (starting a dedicated small-piece block)
+        // instead of fragmenting large block 0, and subsequent small pieces pack
+        // into block 1 while large pieces continue packing into block 0.
+        let (s1, _, _) = pool.take(64 << 10, 64 << 10, REST, &mut make).unwrap();
+        assert_eq!(s1.block, 1, "small piece claims empty block instead of fragmenting large block");
+        assert_eq!(pool.blocks[1].as_ref().unwrap().small, Some(true));
+        let (s2, _, _) = pool.take(128 << 10, 64 << 10, REST, &mut make).unwrap();
+        assert_eq!(s2.block, 1, "subsequent small pieces pack into small block");
+        let (b0_d, _, _) = pool.take(1 << 20, 64 << 10, REST, &mut make).unwrap();
+        assert_eq!(b0_d.block, 0, "large pieces keep packing into fullest large block");
     }
 }
