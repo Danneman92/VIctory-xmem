@@ -28,3 +28,8 @@ VICTORY_BVH_BUILDER=0
 # Frame pacing in ms: 10 leaves the frame rate uncapped (measured runs),
 # 33 caps it at about 30 fps for steadier frame times (play).
 VICTORY_FRAME_INTERVAL_MS=10
+
+# Cross-queue submission joining is on by default (1). It helps on the test
+# machine (7800X3D + RDNA 3), but can hurt frame rate badly on Ryzen 5800X3D
+# and RDNA 4 (RX 9000) setups. Uncomment to turn it off:
+# VICTORY_CROSS_QUEUE_JOIN=0
